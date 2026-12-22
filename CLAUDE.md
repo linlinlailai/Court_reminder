@@ -116,7 +116,10 @@ const players = [...]; // 34 players: { id: "<card no><name><suffix>", label: "<
 | GET | `/ban-records` | Fetch banned-card records |
 | POST | `/ban-records` | Add a record (`playerId`, `playerLabel`, `banDate`, `availDate`) |
 | DELETE | `/ban-records/:id` | Delete a banned-card record |
-| POST | `/line-webhook` | LINE Messaging API webhook: `記點 <卡號> [M/D]`, `取消記點 <卡號>`, `禁用名單` in the group read/write `ban_records` and reply |
+| POST | `/line-webhook` | LINE Messaging API webhook: `記點 <卡號> [M/D]`, `取消記點 <卡號>`, `禁用名單` (ban records); `+1` / `++` / `<名字>也+1` / registered stickers (sign-ups), `-1`, `報名名單`; `我是 <卡號>` (self-bind, only if the card is unbound); admin replies `算+1` / `取消貼圖` to a sticker. Only replies, never pushes |
+| GET | `/line-signups?date=YYYY-MM-DD` | Today's LINE sign-ups for the site (no LINE userIds returned) |
+| POST | `/line-signups/bind` | `{ date, id, playerId }` — pair a sign-up with a player; for a self sign-up this also binds that LINE user permanently |
+| DELETE | `/line-signups/:date/:id` | Remove a sign-up (and its duplicates) |
 
 **KV keys:**
 - `ball_purchases` — array of purchase objects
@@ -125,6 +128,16 @@ const players = [...]; // 34 players: { id: "<card no><name><suffix>", label: "<
 - `ball_inventory` — `{ purchases: [...], inventoryLogs: [...] }` for ball distribution & stock tracking
 - `public_account` — array of club fund ledger records
 - `ban_records` — array of `{ id, playerId, playerLabel, banDate, availDate, source? }`. Matching is by card number = first 7 chars of `playerId` (the bot stores only the card if it can't load the player list). `source: 'line'` marks records the bot added. `POST /ban-records` skips a duplicate (same card, same `banDate`).
+
+- `line_members` — `{ userId: { playerId, label } }` LINE user → player binding. Bot admins = users bound to a card in `ADMIN_CARDS` (worker.js).
+- `line_names` — `{ userId: displayName }` cache from the LINE group-member profile API.
+- `line_stickers` — `[{ packageId, stickerId }]` stickers that count as +1.
+- `line_msg:<messageId>` — one key per received message (TTL 3 days), so reply-based commands can look up the quoted message's author/sticker.
+- `line_signup:<date>:<id>` — one key per sign-up (TTL 14 days), data in KV **metadata** so `list({prefix})` returns it without extra reads; one key per entry avoids lost writes when many people +1 at once. Read with `loadSignups()`, which sorts by time and de-duplicates per player.
+
+Time + court replies like `730a` / `6:30 b` are booking reports, not sign-ups, and are ignored.
+
+On the site, the 🙋 今天 LINE 報名 panel (`renderSignups()`) sits at the top of 👥 選擇參與者 and is hidden if the Worker lacks `/line-signups`. Tapping a matched name clicks that player's button; unmatched entries get a player `<select>` + 配對. Player buttons of signed-up players get `.signed-up` (🙋).
 
 The bot reads the player list by fetching the live `index.html` from GitHub Pages and regex-parsing `const players = [...]` (`id: "...", label: "..."`), so keep that shape when editing the array.
 

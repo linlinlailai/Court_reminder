@@ -119,8 +119,14 @@ export default {
 
             // === LINE 秘書 ===
             if (url.pathname === '/line-webhook' && request.method === 'POST') return await handleLineWebhook(request, env);
+            if (url.pathname === '/line-signups' && request.method === 'GET') return await getLineSignups(env, url, origin);
+            if (url.pathname === '/line-signups/bind' && request.method === 'POST') return await bindLineSignup(env, await request.json(), origin);
+            if (url.pathname.startsWith('/line-signups/') && request.method === 'DELETE') {
+                const [, , date, id] = url.pathname.split('/');
+                return await deleteLineSignup(env, date, decodeURIComponent(id || ''), origin);
+            }
 
-            return jsonResp({ message: 'API ready', endpoints: ['GET /captcha', 'POST /login', 'GET /test', 'GET /ball-purchases', 'POST /ball-purchases', 'DELETE /ball-purchases/:id', 'GET /frequency-tiers', 'POST /frequency-tiers', 'GET /payment-status', 'POST /payment-status', 'GET /ball-inventory', 'POST /ball-inventory/purchase', 'PUT /ball-inventory/purchase/:id', 'DELETE /ball-inventory/purchase/:id', 'POST /ball-inventory/update-stock', 'GET /public-account', 'POST /public-account', 'DELETE /public-account/:id', 'GET /ban-records', 'POST /ban-records', 'DELETE /ban-records/:id', 'POST /line-webhook'] }, origin);
+            return jsonResp({ message: 'API ready', endpoints: ['GET /captcha', 'POST /login', 'GET /test', 'GET /ball-purchases', 'POST /ball-purchases', 'DELETE /ball-purchases/:id', 'GET /frequency-tiers', 'POST /frequency-tiers', 'GET /payment-status', 'POST /payment-status', 'GET /ball-inventory', 'POST /ball-inventory/purchase', 'PUT /ball-inventory/purchase/:id', 'DELETE /ball-inventory/purchase/:id', 'POST /ball-inventory/update-stock', 'GET /public-account', 'POST /public-account', 'DELETE /public-account/:id', 'GET /ban-records', 'POST /ban-records', 'DELETE /ban-records/:id', 'POST /line-webhook', 'GET /line-signups', 'POST /line-signups/bind', 'DELETE /line-signups/:date/:id'] }, origin);
         } catch (error) {
             return jsonResp({ success: false, error: error.message, stack: error.stack }, origin, 500);
         }
@@ -613,9 +619,8 @@ async function handleLineWebhook(request, env) {
     try { body = JSON.parse(bodyText); } catch (e) { return new Response('bad json', { status: 400 }); }
 
     for (const event of body.events || []) {
-        if (event.type !== 'message' || !event.message || event.message.type !== 'text' || !event.replyToken) continue;
-        const replyText = await handleLineCommand(env, event.message.text);
-        if (replyText) await lineReply(env, event.replyToken, replyText);
+        const replyText = await handleLineEvent(env, event);
+        if (replyText && event.replyToken) await lineReply(env, event.replyToken, replyText);
     }
     // LINE 只要求回 200；後台「Verify」按鈕送的是空 events，也會走到這裡。
     return new Response('OK', { status: 200 });
@@ -802,5 +807,275 @@ async function updateBallStock(env, body, origin) {
         source: 'manual',
     });
     await saveInventoryData(env, data);
+    return jsonResp({ success: true }, origin);
+}
+
+// === LINE 秘書：報名（+1）、貼圖登記、LINE 帳號綁定 ===
+// 群組裡：
+//   +1、++、我也+1         → 自己報名今天（要先綁定才知道是誰；沒綁定的會在網站上顯示 LINE 名字，團主可以在網站綁定）
+//   Will 也+1、德謙+1      → 幫網站名單裡的那個人報名
+//   -1                     → 取消自己今天的報名
+//   登記過的貼圖           → 算 +1
+//   報名名單               → 列出今天報名的人
+// LINE 帳號 ↔ 球員的對應由團主在網站上配對（POST /line-signups/bind），配一次就記住。
+// 團主自己要先綁：私訊 bot 打「我是 CK17671」（只有卡號還沒被綁過時才有效）。
+// 只有團主（ADMIN_CARDS 裡的卡綁定的 LINE 帳號）能做：
+//   長按貼圖「回覆」打「算+1」 → 以後這張貼圖算報名；「取消貼圖」反過來
+// 時間＋場地的回覆（730a、6:30 b、19:30 A）是搶到場地的回報，不算報名。
+// bot 不會主動發訊息，只在指令時回覆（回覆不算 LINE 免費額度）。
+const ADMIN_CARDS = ['CK17671']; // 團主的卡號，要新增管理員就加在這裡
+const KV_MEMBERS = 'line_members';   // { userId: { playerId, label } }
+const KV_NAMES = 'line_names';       // { userId: LINE 顯示名稱 }
+const KV_STICKERS = 'line_stickers'; // 算 +1 的貼圖 [{ packageId, stickerId }]
+// 每則訊息、每筆報名各存一個 key（同時有很多人 +1 也不會互相蓋掉）：
+//   line_msg:<訊息id>              → { userId, type, packageId, stickerId }，3 天後自動刪，給「回覆」指令查是誰、哪張貼圖
+//   line_signup:<日期>:<報名id>    → 值是空的，資料放在 metadata：{ id, userId, playerId?, label?, displayName?, rawName?, via, at }，14 天後自動刪
+const MSG_TTL = 3 * 86400;
+const SIGNUP_TTL = 14 * 86400;
+
+async function kvGetJson(env, key, fallback) {
+    const raw = await env.BALL_KV.get(key);
+    return raw ? JSON.parse(raw) : fallback;
+}
+async function kvPutJson(env, key, value) {
+    await env.BALL_KV.put(key, JSON.stringify(value));
+}
+
+async function handleLineEvent(env, event) {
+    if (event.type !== 'message' || !event.message) return null;
+    const msg = event.message;
+    const userId = event.source && event.source.userId;
+    const groupId = event.source && (event.source.groupId || event.source.roomId);
+
+    // 先把這則訊息記下來，之後有人回覆它時才查得到
+    if (msg.id && userId) {
+        await env.BALL_KV.put(`line_msg:${msg.id}`, JSON.stringify({ id: msg.id, userId, type: msg.type, packageId: msg.packageId, stickerId: msg.stickerId }), { expirationTtl: MSG_TTL });
+    }
+
+    if (msg.type === 'sticker') {
+        const stickers = await kvGetJson(env, KV_STICKERS, []);
+        if (userId && stickers.some(s => s.packageId === msg.packageId && s.stickerId === msg.stickerId)) {
+            await addSignup(env, { userId, groupId, msgId: msg.id, via: 'sticker' });
+        }
+        return null;
+    }
+    if (msg.type !== 'text') return null;
+
+    const text = String(msg.text || '').trim();
+    const compact = text.replace(/\s+/g, '').replace(/＋/g, '+').replace(/[１1]/g, '1').replace(/－/g, '-');
+
+    // 記點類指令（原本的功能）
+    const banReply = await handleLineCommand(env, text);
+    if (banReply !== null) return banReply;
+
+    if (/^報名名單$/.test(compact)) return await lineListSignups(env);
+
+    const bindMe = text.match(/^我是\s*([A-Za-z]{2}[0-9A-Za-z]{5})$/);
+    if (bindMe && userId) return await bindLineUser(env, userId, bindMe[1].toUpperCase());
+
+    // 團主用「回覆」做的指令
+    if (msg.quotedMessageId && /^(算\+1|取消貼圖)$/.test(compact)) {
+        if (!(await isAdmin(env, userId))) return '這個指令只有團主可以用';
+        const quoted = await kvGetJson(env, `line_msg:${msg.quotedMessageId}`, null);
+        if (!quoted) return '找不到你回覆的那則訊息（bot 只記得加入後的最近訊息），請回覆比較新的訊息';
+        if (quoted.type !== 'sticker') return '要長按「貼圖」回覆才能登記喔';
+        const stickers = await kvGetJson(env, KV_STICKERS, []);
+        const same = s => s.packageId === quoted.packageId && s.stickerId === quoted.stickerId;
+        if (compact === '取消貼圖') {
+            if (!stickers.some(same)) return '這張貼圖本來就沒有登記';
+            await kvPutJson(env, KV_STICKERS, stickers.filter(s => !same(s)));
+            return '已取消，這張貼圖不再算 +1';
+        }
+        if (stickers.some(same)) return '這張貼圖已經登記過了';
+        stickers.push({ packageId: quoted.packageId, stickerId: quoted.stickerId });
+        await kvPutJson(env, KV_STICKERS, stickers);
+        // 被回覆的那張貼圖本身也算報名
+        await addSignup(env, { userId: quoted.userId, groupId, msgId: quoted.id, via: 'sticker' });
+        return '已登記，以後這張貼圖算 +1';
+    }
+
+    if (!userId) return null;
+    // -1：取消自己今天的報名
+    if (/^-1$/.test(compact)) {
+        await removeSignup(env, userId);
+        return null;
+    }
+    // +1 / ++ / 我也+1
+    if (/^(我也?)?(\+1|\+\+)$/.test(compact)) {
+        await addSignup(env, { userId, groupId, msgId: msg.id, via: 'text' });
+        return null;
+    }
+    // Will 也+1、德謙+1：幫別人報名
+    const proxy = compact.match(/^(.+?)也?(\+1|\+\+)$/);
+    if (proxy) {
+        const rawName = proxy[1];
+        // 「今天打球的+1+1」這種長句或沒有字的就不當成幫人報名
+        if (rawName.length > 12 || !/[A-Za-z\u4e00-\u9fff]/.test(rawName)) return null;
+        const players = await loadSitePlayers();
+        const matches = players.filter(p => playerNameTokens(p).includes(rawName.toLowerCase()));
+        await addSignup(env, {
+            userId, groupId, msgId: msg.id, via: 'proxy',
+            player: matches.length === 1 ? matches[0] : null,
+            rawName: matches.length === 1 ? null : rawName,
+        });
+        return null;
+    }
+    return null;
+}
+
+// 球員可以被叫的名字：label 的每個字詞 + 卡號後面的中文全名（小寫比對）
+function playerNameTokens(p) {
+    const tokens = String(p.label || '').split(/\s+/).filter(Boolean);
+    const full = String(p.id || '').slice(7).replace(/[0-9\s]+/g, '');
+    if (full) tokens.push(full);
+    return tokens.map(t => t.toLowerCase());
+}
+
+async function isAdmin(env, userId) {
+    if (!userId) return false;
+    const members = await kvGetJson(env, KV_MEMBERS, {});
+    const m = members[userId];
+    return !!(m && ADMIN_CARDS.includes(cardOf(m.playerId)));
+}
+
+async function bindLineUser(env, userId, card) {
+    const players = await loadSitePlayers();
+    const player = players.find(p => cardOf(p.id) === card);
+    if (!player) return `網站名單裡找不到 ${card}，請確認卡號`;
+    const members = await kvGetJson(env, KV_MEMBERS, {});
+    const owner = Object.keys(members).find(uid => cardOf(members[uid].playerId) === card);
+    if (owner && owner !== userId) return `${card} 已經綁定別的 LINE 了，要改請找團主在網站上配對`;
+    members[userId] = { playerId: player.id, label: player.label };
+    await kvPutJson(env, KV_MEMBERS, members);
+    await relinkTodaySignups(env, userId, player);
+    return `已綁定：${player.label}（${card}）`;
+}
+
+// 綁定後，把今天這個人之前的報名補上名字
+async function relinkTodaySignups(env, userId, player) {
+    for (const s of await loadSignups(env, taipeiToday(), false)) {
+        if (s.userId === userId && s.via !== 'proxy' && s.playerId !== player.id) {
+            await saveSignup(env, s.date, { ...s, playerId: player.id, label: player.label, displayName: undefined });
+        }
+    }
+}
+
+function signupKey(s) {
+    return s.playerId ? 'p:' + cardOf(s.playerId)
+        : s.rawName ? 'n:' + s.userId + ':' + s.rawName
+        : 'u:' + s.userId;
+}
+
+// 讀某天的報名（依時間排序）；dedupe=true 時同一個人只留第一筆
+async function loadSignups(env, date, dedupe = true) {
+    const prefix = `line_signup:${date}:`;
+    let list = [];
+    let cursor;
+    do {
+        const page = await env.BALL_KV.list({ prefix, cursor });
+        for (const k of page.keys) if (k.metadata) list.push({ ...k.metadata, date, key: k.name });
+        cursor = page.list_complete ? null : page.cursor;
+    } while (cursor);
+    list.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
+    if (!dedupe) return list;
+    const seen = new Set();
+    return list.filter(s => { const k = signupKey(s); if (seen.has(k)) return false; seen.add(k); return true; });
+}
+
+async function saveSignup(env, date, s) {
+    const meta = { id: s.id, userId: s.userId, via: s.via, at: s.at };
+    for (const f of ['playerId', 'label', 'displayName', 'rawName']) if (s[f]) meta[f] = s[f];
+    await env.BALL_KV.put(`line_signup:${date}:${s.id}`, '', { metadata: meta, expirationTtl: SIGNUP_TTL });
+}
+
+async function lineDisplayName(env, groupId, userId) {
+    const names = await kvGetJson(env, KV_NAMES, {});
+    if (names[userId]) return names[userId];
+    try {
+        const url = groupId
+            ? `https://api.line.me/v2/bot/group/${groupId}/member/${userId}`
+            : `https://api.line.me/v2/bot/profile/${userId}`;
+        const resp = await fetch(url, { headers: { 'Authorization': `Bearer ${env.LINE_CHANNEL_ACCESS_TOKEN}` } });
+        if (!resp.ok) return null;
+        const prof = await resp.json();
+        if (prof.displayName) {
+            names[userId] = prof.displayName;
+            await kvPutJson(env, KV_NAMES, names);
+        }
+        return prof.displayName || null;
+    } catch (e) {
+        return null;
+    }
+}
+
+async function addSignup(env, { userId, groupId, msgId, via, player = null, rawName = null }) {
+    const today = taipeiToday();
+    if (!player && !rawName) {
+        const members = await kvGetJson(env, KV_MEMBERS, {});
+        if (members[userId]) player = { id: members[userId].playerId, label: members[userId].label };
+    }
+    const entry = { id: String(msgId || Date.now()), userId, via, at: new Date().toISOString() };
+    if (player) { entry.playerId = player.id; entry.label = player.label; }
+    if (rawName) entry.rawName = rawName;
+    const existing = await loadSignups(env, today);
+    if (existing.some(s => signupKey(s) === signupKey(entry))) return; // 已經報名過
+    if (!player && !rawName) entry.displayName = await lineDisplayName(env, groupId, userId);
+    await saveSignup(env, today, entry);
+}
+
+async function removeSignup(env, userId) {
+    for (const s of await loadSignups(env, taipeiToday(), false)) {
+        if (s.userId === userId && s.via !== 'proxy') await env.BALL_KV.delete(s.key);
+    }
+}
+
+async function lineListSignups(env) {
+    const list = await loadSignups(env, taipeiToday());
+    if (list.length === 0) return '今天還沒有人報名';
+    return `今天報名 ${list.length} 人：\n` + list.map(s => s.label || (s.rawName ? `${s.rawName}（名字對不到）` : `${s.displayName || 'LINE 用戶'}（未綁定）`)).join('\n');
+}
+
+// === 網站用的 API ===
+// GET /line-signups?date=YYYY-MM-DD：不回傳 LINE userId
+async function getLineSignups(env, url, origin) {
+    const date = url.searchParams.get('date') || taipeiToday();
+    const signups = (await loadSignups(env, date)).map(s => ({
+        id: s.id, playerId: s.playerId || null, label: s.label || null,
+        displayName: s.displayName || null, rawName: s.rawName || null, via: s.via, at: s.at,
+    }));
+    return jsonResp({ success: true, date, signups }, origin);
+}
+
+// POST /line-signups/bind { date, id, playerId }：團主在網站上把一筆報名對應到球員。
+// 自己 +1 的那筆會一併把這個 LINE 帳號綁定到該球員（以後自動認得）。
+async function bindLineSignup(env, body, origin) {
+    const { date, id, playerId } = body || {};
+    if (!date || !id || !playerId) return jsonResp({ success: false, error: '缺少必要欄位' }, origin, 400);
+    const players = await loadSitePlayers();
+    const player = players.find(p => p.id === playerId) || players.find(p => cardOf(p.id) === cardOf(playerId));
+    const realId = player ? player.id : playerId;
+    const label = player ? player.label : (body.playerLabel || cardOf(playerId));
+    const list = await loadSignups(env, date, false);
+    const entry = list.find(s => s.id === id);
+    if (!entry) return jsonResp({ success: false, error: '找不到這筆報名' }, origin, 404);
+    if (entry.via !== 'proxy') {
+        const members = await kvGetJson(env, KV_MEMBERS, {});
+        for (const uid of Object.keys(members)) if (uid !== entry.userId && cardOf(members[uid].playerId) === cardOf(realId)) delete members[uid];
+        members[entry.userId] = { playerId: realId, label };
+        await kvPutJson(env, KV_MEMBERS, members);
+        for (const s of list) if (s.userId === entry.userId && s.via !== 'proxy') {
+            await saveSignup(env, date, { ...s, playerId: realId, label, displayName: undefined });
+        }
+    } else {
+        await saveSignup(env, date, { ...entry, playerId: realId, label, rawName: undefined });
+    }
+    return jsonResp({ success: true }, origin);
+}
+
+// DELETE /line-signups/:date/:id：團主在網站上刪掉一筆報名（同一個人的重複報名一起刪）
+async function deleteLineSignup(env, date, id, origin) {
+    const list = await loadSignups(env, date, false);
+    const target = list.find(s => s.id === id);
+    if (target) for (const s of list) if (signupKey(s) === signupKey(target)) await env.BALL_KV.delete(s.key);
     return jsonResp({ success: true }, origin);
 }

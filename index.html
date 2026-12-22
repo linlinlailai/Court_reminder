@@ -856,6 +856,63 @@
 
         /* === 計分板樣式結束 === */
 
+        /* === LINE 報名 === */
+        .signup-panel {
+            background: #f0fbf4;
+            border: 1px solid #b7e4c7;
+            border-radius: 10px;
+            padding: 12px;
+            margin-bottom: 16px;
+        }
+        .signup-head {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 8px;
+            font-weight: bold;
+            color: #1b7a3d;
+        }
+        .signup-refresh {
+            background: white;
+            border: 1px solid #b7e4c7;
+            border-radius: 6px;
+            padding: 4px 10px;
+            font-size: 0.85em;
+            color: #1b7a3d;
+            cursor: pointer;
+        }
+        .signup-hint { font-size: 0.8em; color: #6b8f78; margin: 4px 0 10px; }
+        #signupList { display: flex; flex-wrap: wrap; gap: 8px; }
+        .signup-chip {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            background: white;
+            border: 1px solid #b7e4c7;
+            border-radius: 18px;
+            padding: 6px 6px 6px 12px;
+            font-size: 0.95em;
+        }
+        .signup-chip.assigned { background: #667eea; color: white; border-color: #667eea; }
+        .signup-chip .chip-name { background: none; border: none; color: inherit; font: inherit; cursor: pointer; padding: 0; }
+        .signup-chip .chip-x { background: none; border: none; color: #aaa; cursor: pointer; font-size: 0.9em; padding: 2px 6px; }
+        .signup-chip.assigned .chip-x { color: #dfe3ff; }
+        .signup-unmatched {
+            width: 100%;
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 6px;
+            background: #fff8e1;
+            border: 1px dashed #f0c000;
+            border-radius: 8px;
+            padding: 8px 10px;
+            font-size: 0.9em;
+        }
+        .signup-unmatched select { padding: 5px; border-radius: 6px; border: 1px solid #ccc; font-size: 16px; max-width: 100%; }
+        .signup-unmatched button { padding: 6px 12px; border-radius: 6px; border: none; background: #1b7a3d; color: white; cursor: pointer; }
+        .player-grid button.signed-up::after { content: ' 🙋'; }
+
         /* === 人頭卡區塊 === */
         .head-card-title {
             color: #333;
@@ -2193,6 +2250,14 @@
 
             <div class="section">
                 <h2>👥 選擇參與者</h2>
+                <div class="signup-panel" id="signupPanel" hidden>
+                    <div class="signup-head">
+                        <span>🙋 今天 LINE 報名 <span id="signupCount"></span></span>
+                        <button type="button" class="signup-refresh" onclick="renderSignups()">🔄 重新整理</button>
+                    </div>
+                    <div class="signup-hint">點名字＝排進目前選的時段；還沒對應的人選一次是誰，之後 bot 就認得</div>
+                    <div id="signupList"></div>
+                </div>
                 <div class="player-grid" id="playerButtons"></div>
 
                 <div class="head-card-title">👤 人頭卡<span>排進名單、按複製或分享就會自動記點</span></div>
@@ -2839,6 +2904,7 @@
                     btn.textContent = player.label;
                 }
             });
+            if (typeof updateSignupChips === 'function') updateSignupChips();
         }
 
         // 更新輸出訊息
@@ -3017,6 +3083,109 @@
             if (failed.length > 0) {
                 alert(`這幾張人頭卡沒有記點成功，請到 🚫 禁用卡號紀錄 手動新增：${failed.map(p => p.label).join('、')}`);
             }
+        }
+
+        // === LINE 報名（bot 收到的 +1） ===
+        // 讀 GET /line-signups?date=今天。Worker 還沒部署這個功能時整塊隱藏，不影響其他功能。
+        let todaySignups = [];
+
+        async function renderSignups() {
+            const panel = document.getElementById('signupPanel');
+            const listEl = document.getElementById('signupList');
+            const date = localDateStr(new Date());
+            let data;
+            try {
+                const res = await fetch(`${WORKER_URL}/line-signups?date=${date}`);
+                data = await res.json();
+            } catch (e) { data = null; }
+            if (!data || !Array.isArray(data.signups)) { panel.hidden = true; return; }
+            panel.hidden = false;
+            todaySignups = data.signups;
+            document.getElementById('signupCount').textContent = `(${todaySignups.length})`;
+            listEl.innerHTML = '';
+            if (todaySignups.length === 0) {
+                listEl.innerHTML = '<span style="color:#888;font-size:0.9em;">今天還沒有人 +1</span>';
+            }
+            const signedIds = new Set();
+            todaySignups.forEach(s => {
+                const player = s.playerId && players.find(p => p.id === s.playerId || p.id.slice(0, 7) === s.playerId.slice(0, 7));
+                if (player) {
+                    signedIds.add(player.id);
+                    const chip = document.createElement('span');
+                    chip.className = 'signup-chip';
+                    chip.dataset.playerId = player.id;
+                    const nameBtn = document.createElement('button');
+                    nameBtn.className = 'chip-name';
+                    nameBtn.onclick = () => {
+                        const btn = document.getElementById('btn_' + player.id);
+                        if (btn) btn.click(); // 和點下面的球員按鈕一樣（會更新 chip 狀態）
+                    };
+                    chip.appendChild(nameBtn);
+                    chip.appendChild(makeSignupDeleteBtn(s, player.label));
+                    listEl.appendChild(chip);
+                } else {
+                    const row = document.createElement('div');
+                    row.className = 'signup-unmatched';
+                    const who = document.createElement('span');
+                    who.textContent = s.rawName
+                        ? `有人幫「${s.rawName}」+1，對不到是誰：`
+                        : `${s.displayName || 'LINE 用戶'} 還沒對應：`;
+                    const sel = document.createElement('select');
+                    sel.innerHTML = '<option value="">-- 選擇是誰 --</option>';
+                    players.forEach(p => {
+                        const o = document.createElement('option');
+                        o.value = p.id;
+                        o.textContent = `${p.label}（${p.id.slice(0, 7)}）`;
+                        sel.appendChild(o);
+                    });
+                    const ok = document.createElement('button');
+                    ok.textContent = '配對';
+                    ok.onclick = async () => {
+                        if (!sel.value) return;
+                        ok.disabled = true;
+                        await apiWrite('/line-signups/bind', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ date, id: s.id, playerId: sel.value })
+                        });
+                        renderSignups();
+                    };
+                    row.appendChild(who);
+                    row.appendChild(sel);
+                    row.appendChild(ok);
+                    row.appendChild(makeSignupDeleteBtn(s, s.rawName || s.displayName || 'LINE 用戶'));
+                    listEl.appendChild(row);
+                }
+            });
+            players.forEach(p => {
+                const btn = document.getElementById('btn_' + p.id);
+                if (btn) btn.classList.toggle('signed-up', signedIds.has(p.id));
+            });
+            updateSignupChips();
+        }
+
+        // 排人後更新 chip 上的 ✅ 時段（updatePlayerButtons 會呼叫）
+        function updateSignupChips() {
+            document.querySelectorAll('#signupList .signup-chip').forEach(chip => {
+                const p = players.find(x => x.id === chip.dataset.playerId);
+                if (!p) return;
+                const t = playerStatus[p.id];
+                chip.classList.toggle('assigned', !!t);
+                chip.querySelector('.chip-name').textContent = p.label + (t ? ` ✅ ${t}` : '');
+            });
+        }
+
+        function makeSignupDeleteBtn(s, name) {
+            const x = document.createElement('button');
+            x.className = 'chip-x';
+            x.textContent = '✕';
+            x.title = '刪除這筆報名';
+            x.onclick = async () => {
+                if (!confirm(`刪除「${name}」今天的報名？`)) return;
+                await apiWrite(`/line-signups/${localDateStr(new Date())}/${encodeURIComponent(s.id)}`, { method: 'DELETE' });
+                renderSignups();
+            };
+            return x;
         }
 
         function initBanBlock() {
@@ -5225,6 +5394,7 @@
             updateSplitCalc(); // 預先渲染計算結果
             restoreGeneratorState(); // 還原當日通知產生器狀態
             initBanBlock();
+            renderSignups();
             initFullscreen();
             initCompactTabs();
         });
