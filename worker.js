@@ -937,6 +937,7 @@ const HELP_TEXT = '我是可愛球經 🏸 我會這些：\n' +
     '\n【報名】\n' +
     '• +1、++、我也+1：報名今天\n' +
     '• -1：取消自己今天的報名\n' +
+    '• 明天+1、明天-1：先報名／取消明天的（要講「明天」才算明天）\n' +
     '• 宇溢也+1：幫別人報名\n' +
     '• 開團問「打球嗎」的人也算 +1\n' +
     '• 報名名單：看今天誰報名\n' +
@@ -1057,18 +1058,26 @@ async function handleLineEventCore(env, event) {
     }
 
     if (!userId) return null;
-    // -1：取消自己今天的報名
-    if (/^-1$/.test(compact)) {
-        await removeSignup(env, userId);
+    // 明確說「明天」才算明天的報名：明天+1、我明天也+1、宇溢明天+1、明天打球嗎、明天-1（0 點換日不變）
+    let day = null;
+    let sc = compact;
+    if ((compact.match(/明天/g) || []).length === 1 && /(\+1|\+\+|-1|打球)/.test(compact)) {
+        day = addDays(taipeiToday(), 1);
+        sc = compact.replace('明天', '');
+    }
+    const dayWord = day ? '明天' : '';
+    // -1：取消自己今天（或明天）的報名
+    if (/^(我)?-1$/.test(sc)) {
+        await removeSignup(env, userId, day);
         return null;
     }
     // +1 / ++ / 我也+1；開團問「打球嗎」「打球不？」的人也算 +1
-    if (/^(我也?)?(\+1|\+\+)$/.test(compact) || /^(今天|今晚)?(有人)?(要)?打球(嗎|不|嘛|ㄇ|沒|否)[?？!！~～]*$/.test(compact)) {
-        await addSignup(env, { userId, groupId, msgId: msg.id, via: 'text' });
-        return await unbanSelfHead(env, userId);
+    if (/^(我也?)?(\+1|\+\+)$/.test(sc) || /^(今天|今晚)?(有人)?(要)?打球(嗎|不|嘛|ㄇ|沒|否)[?？!！~～]*$/.test(sc)) {
+        await addSignup(env, { userId, groupId, msgId: msg.id, via: 'text', date: day });
+        return day ? null : await unbanSelfHead(env, userId);
     }
     // Will 也+1、德謙+1：幫別人報名
-    const proxy = compact.match(/^(.+?)也?(\+1|\+\+)$/);
+    const proxy = sc.match(/^(.+?)也?(\+1|\+\+)$/);
     if (proxy) {
         const rawName = proxy[1];
         // 「今天打球的+1+1」這種長句或沒有字的就不當成幫人報名
@@ -1081,8 +1090,8 @@ async function handleLineEventCore(env, event) {
         if (matches.length === 0) {
             return rawName.length <= 6 ? `名單裡找不到「${rawName}」，要幫誰 +1？請打網站上的名字` : null;
         }
-        await addSignup(env, { userId, groupId, msgId: msg.id, via: 'proxy', player: matches[0] });
-        return bySound ? `已幫${fullNameOf(matches[0])}報名（「${rawName}」照讀音對到）` : null;
+        await addSignup(env, { userId, groupId, msgId: msg.id, via: 'proxy', player: matches[0], date: day });
+        return bySound ? `已幫${fullNameOf(matches[0])}報名${dayWord}（「${rawName}」照讀音對到）` : null;
     }
     return null;
 }
@@ -1340,8 +1349,8 @@ async function lineDisplayName(env, groupId, userId) {
     }
 }
 
-async function addSignup(env, { userId, groupId, msgId, via, player = null, rawName = null }) {
-    const today = taipeiToday();
+async function addSignup(env, { userId, groupId, msgId, via, player = null, rawName = null, date = null }) {
+    const today = date || taipeiToday();
     if (via !== 'proxy' && (await kvGetJson(env, KV_IGNORED, {}))[userId]) return; // 不是球員的人不算
     if (!player && !rawName) {
         const members = await kvGetJson(env, KV_MEMBERS, {});
@@ -1357,8 +1366,8 @@ async function addSignup(env, { userId, groupId, msgId, via, player = null, rawN
     await saveSignup(env, today, entry);
 }
 
-async function removeSignup(env, userId) {
-    for (const s of await loadSignups(env, taipeiToday(), false)) {
+async function removeSignup(env, userId, date = null) {
+    for (const s of await loadSignups(env, date || taipeiToday(), false)) {
         if (s.userId === userId && s.via !== 'proxy') await env.BALL_KV.delete(s.key);
     }
 }
