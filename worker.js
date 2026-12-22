@@ -120,13 +120,17 @@ export default {
             // === LINE 秘書 ===
             if (url.pathname === '/line-webhook' && request.method === 'POST') return await handleLineWebhook(request, env);
             if (url.pathname === '/line-signups' && request.method === 'GET') return await getLineSignups(env, url, origin);
+            if (url.pathname === '/line-notice' && request.method === 'GET') {
+                const date = url.searchParams.get('date') || taipeiToday();
+                return jsonResp({ success: true, date, notice: await kvGetJson(env, noticeKey(date), null) }, origin);
+            }
             if (url.pathname === '/line-signups/bind' && request.method === 'POST') return await bindLineSignup(env, await request.json(), origin);
             if (url.pathname.startsWith('/line-signups/') && request.method === 'DELETE') {
                 const [, , date, id] = url.pathname.split('/');
                 return await deleteLineSignup(env, date, decodeURIComponent(id || ''), origin);
             }
 
-            return jsonResp({ message: 'API ready', endpoints: ['GET /captcha', 'POST /login', 'GET /test', 'GET /ball-purchases', 'POST /ball-purchases', 'DELETE /ball-purchases/:id', 'GET /frequency-tiers', 'POST /frequency-tiers', 'GET /payment-status', 'POST /payment-status', 'GET /ball-inventory', 'POST /ball-inventory/purchase', 'PUT /ball-inventory/purchase/:id', 'DELETE /ball-inventory/purchase/:id', 'POST /ball-inventory/update-stock', 'GET /public-account', 'POST /public-account', 'DELETE /public-account/:id', 'GET /ban-records', 'POST /ban-records', 'DELETE /ban-records/:id', 'POST /line-webhook', 'GET /line-signups', 'POST /line-signups/bind', 'DELETE /line-signups/:date/:id'] }, origin);
+            return jsonResp({ message: 'API ready', endpoints: ['GET /captcha', 'POST /login', 'GET /test', 'GET /ball-purchases', 'POST /ball-purchases', 'DELETE /ball-purchases/:id', 'GET /frequency-tiers', 'POST /frequency-tiers', 'GET /payment-status', 'POST /payment-status', 'GET /ball-inventory', 'POST /ball-inventory/purchase', 'PUT /ball-inventory/purchase/:id', 'DELETE /ball-inventory/purchase/:id', 'POST /ball-inventory/update-stock', 'GET /public-account', 'POST /public-account', 'DELETE /public-account/:id', 'GET /ban-records', 'POST /ban-records', 'DELETE /ban-records/:id', 'POST /line-webhook', 'GET /line-signups', 'GET /line-notice', 'POST /line-signups/bind', 'DELETE /line-signups/:date/:id'] }, origin);
         } catch (error) {
             return jsonResp({ success: false, error: error.message, stack: error.stack }, origin, 500);
         }

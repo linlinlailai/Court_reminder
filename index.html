@@ -2253,9 +2253,12 @@
                 <div class="signup-panel" id="signupPanel" hidden>
                     <div class="signup-head">
                         <span>🙋 今天 LINE 報名 <span id="signupCount"></span></span>
-                        <button type="button" class="signup-refresh" onclick="renderSignups()">🔄 重新整理</button>
+                        <span>
+                            <button type="button" class="signup-refresh" onclick="rearrangeFromSignups()">↺ 照報名重排</button>
+                            <button type="button" class="signup-refresh" onclick="renderSignups()">🔄 重新整理</button>
+                        </span>
                     </div>
-                    <div class="signup-hint">點名字＝排進目前選的時段；還沒對應的人選一次是誰，之後 bot 就認得</div>
+                    <div class="signup-hint">+1 的人會自動排進 19:00 起的時段（兩人一組），18:30 自動排兩張可用的人頭卡。點名字＝改到目前選的時段或取消；還沒對應的人選一次是誰，之後就認得。</div>
                     <div id="signupList"></div>
                 </div>
                 <div class="player-grid" id="playerButtons"></div>
@@ -3161,7 +3164,77 @@
                 const btn = document.getElementById('btn_' + p.id);
                 if (btn) btn.classList.toggle('signed-up', signedIds.has(p.id));
             });
+            await autoArrange(todaySignups);
             updateSignupChips();
+        }
+
+        // === 自動排進通知 ===
+        // 每個配對好的報名者只自動排一次（記在 autoPlaced），你手動拿掉的人不會再被加回來。
+        // bot 已經「生通知」過的話，照 bot 排的時段；否則從 19:00 起兩人一組補空位。
+        // 18:30：bot 排過就用 bot 的兩張，否則挑兩張沒在禁用中、最久沒用的人頭卡（按複製／分享時才記點）。
+        const AUTO_FIRST_SLOT = '19:00';
+        const AUTO_HEAD_SLOT = '18:30';
+        const autoPlaced = new Set();
+        let headAutoDone = false;
+
+        function placePlayer(id, t) {
+            if (playerStatus[id]) {
+                const old = playerStatus[id];
+                assignments[old] = (assignments[old] || []).filter(x => x !== id);
+            }
+            if (!assignments[t]) assignments[t] = [];
+            assignments[t].push(id);
+            playerStatus[id] = t;
+        }
+
+        async function autoArrange(signups) {
+            await banListReady;
+            let notice = null;
+            try {
+                const res = await fetch(`${WORKER_URL}/line-notice?date=${localDateStr(new Date())}`);
+                const data = await res.json();
+                if (data && data.notice) notice = data.notice;
+            } catch (e) { /* 沒有就自己排 */ }
+            const findP = id => players.find(p => p.id === id || p.id.slice(0, 7) === String(id).slice(0, 7));
+            let changed = false;
+
+            if (!headAutoDone && signups.length > 0) {
+                headAutoDone = true;
+                if (!(assignments[AUTO_HEAD_SLOT] || []).length) {
+                    let heads = notice && notice.head ? notice.head.map(findP).filter(Boolean) : [];
+                    if (!heads.length) {
+                        const lastBan = p => banRecordsCache.filter(r => r.playerId.slice(0, 7) === p.id.slice(0, 7)).map(r => r.banDate).sort().pop() || '';
+                        heads = players.filter(p => p.headCard && !activeBannedIds.has(p.id.slice(0, 7)) && !playerStatus[p.id])
+                            .sort((a, b) => lastBan(a).localeCompare(lastBan(b))).slice(0, 2);
+                    }
+                    heads.forEach(p => placePlayer(p.id, AUTO_HEAD_SLOT));
+                    changed = changed || heads.length > 0;
+                }
+            }
+
+            const noticeSlotOf = id => notice && notice.slots ? Object.keys(notice.slots).find(t => notice.slots[t].some(x => x.slice(0, 7) === id.slice(0, 7))) : null;
+            for (const s of signups) {
+                const p = s.playerId && findP(s.playerId);
+                if (!p || p.headCard || autoPlaced.has(p.id)) continue;
+                autoPlaced.add(p.id);
+                if (playerStatus[p.id] || activeBannedIds.has(p.id.slice(0, 7))) continue;
+                const t = noticeSlotOf(p.id) || times.find(x => x >= AUTO_FIRST_SLOT && (assignments[x] || []).length < 2);
+                if (!t) continue;
+                placePlayer(p.id, t);
+                changed = true;
+            }
+            updatePlayerButtons();
+            if (changed) updateOutput(); else saveGeneratorState();
+        }
+
+        // 照報名重排：清空通知，重新自動排一次
+        async function rearrangeFromSignups() {
+            if (!confirm('清掉目前的名單，照今天的 LINE 報名重新排？')) return;
+            for (const key in assignments) delete assignments[key];
+            for (const key in playerStatus) delete playerStatus[key];
+            autoPlaced.clear();
+            headAutoDone = false;
+            await autoArrange(todaySignups);
         }
 
         // 排人後更新 chip 上的 ✅ 時段（updatePlayerButtons 會呼叫）
@@ -3188,6 +3261,7 @@
             return x;
         }
 
+        let banListReady = Promise.resolve();
         function initBanBlock() {
             const sel = document.getElementById('banPlayerSelect');
             sel.innerHTML = '<option value="">-- 選擇人員 --</option>' +
@@ -3198,7 +3272,7 @@
                 avail.setDate(avail.getDate() + 8);
                 document.getElementById('banAvailDate').value = localDateStr(avail);
             });
-            renderBanList();
+            banListReady = renderBanList();
         }
 
         // === 通知產生器自動儲存（當日） ===
@@ -3210,7 +3284,9 @@
                 selectedTime,
                 assignments: JSON.parse(JSON.stringify(assignments)),
                 playerStatus: JSON.parse(JSON.stringify(playerStatus)),
-                output: document.getElementById('output').value
+                output: document.getElementById('output').value,
+                autoPlaced: [...autoPlaced],
+                headAutoDone
             };
             localStorage.setItem(GEN_KEY, JSON.stringify(state));
         }
@@ -3227,6 +3303,8 @@
                 selectedTime = state.selectedTime;
                 Object.assign(assignments, state.assignments);
                 Object.assign(playerStatus, state.playerStatus);
+                (state.autoPlaced || []).forEach(id => autoPlaced.add(id));
+                headAutoDone = !!state.headAutoDone;
 
                 // 還原時間按鈕選取狀態
                 if (selectedTime) {
