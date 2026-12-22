@@ -956,6 +956,24 @@
             color: #888;
         }
 
+        .no-game-btn {
+            margin-left: auto;
+            font-size: 0.6em;
+            font-weight: normal;
+            border: 1px solid #ccc;
+            background: #fff;
+            color: #555;
+            border-radius: 14px;
+            padding: 4px 12px;
+            cursor: pointer;
+        }
+
+        .no-game-btn.on {
+            background: #fdecea;
+            border-color: #e74c3c;
+            color: #c0392b;
+        }
+
         /* === 板凳折疊區塊樣式 === */
         .bench-toggle {
             color: #333;
@@ -2286,7 +2304,7 @@
                 </div>
                 <div class="player-grid" id="playerButtons"></div>
 
-                <div class="head-card-title">👤 人頭卡<span>排進名單、按複製或分享就會自動記點</span></div>
+                <div class="head-card-title">👤 人頭卡<span>排進名單、按複製或分享就會自動記點</span><button type="button" id="noGameBtn" class="no-game-btn" onclick="toggleNoGame()" hidden>🙅 今天不成團</button></div>
                 <div class="player-grid" id="headCardButtons"></div>
 
                 <div class="bench-toggle" id="benchToggle" onclick="toggleBench()">
@@ -3100,8 +3118,14 @@
         // 人頭卡自動記點：當天名單裡有 headCard 的人，複製或分享名單時自動新增禁用紀錄（今天禁用，第 8 天可用）。
         // 已在禁用中的卡會跳過，所以同一天重複複製不會重複記。
         async function autoBanHeadCards() {
+            if (await refreshNoGame()) {
+                showSuccessMessage('今天不成團，人頭卡沒有記點');
+                return;
+            }
             const scheduled = new Set(Object.values(assignments).flat());
-            const targets = players.filter(p => p.headCard && scheduled.has(p.id) && !activeBannedIds.has(p.id.slice(0, 7)));
+            // 人頭卡本人在 LINE 自己 +1 的，今天是真的來打，不記點
+            const selfHeads = selfSignedCards();
+            const targets = players.filter(p => p.headCard && scheduled.has(p.id) && !selfHeads.has(p.id.slice(0, 7)) && !activeBannedIds.has(p.id.slice(0, 7)));
             if (targets.length === 0) return;
             const banDate = localDateStr(new Date());
             const avail = new Date(banDate + 'T00:00:00');
@@ -3132,6 +3156,47 @@
             if (failed.length > 0) {
                 alert(`這幾張人頭卡沒有記點成功，請到 🚫 禁用卡號紀錄 手動新增：${failed.map(p => p.label).join('、')}`);
             }
+        }
+
+        // === 今天不成團：當天人頭卡不記點 ===
+        // 狀態存在 Worker（line_nogame:<日期>），群組有人說「不成團」或這裡按按鈕都會設定；bot 和網站共用。
+        let noGameToday = false;
+
+        function renderNoGameBtn() {
+            const btn = document.getElementById('noGameBtn');
+            if (!btn) return;
+            btn.classList.toggle('on', noGameToday);
+            btn.textContent = noGameToday ? '🙅 今天不成團（按一下恢復）' : '🙅 今天不成團';
+        }
+
+        // 問 Worker 今天是不是不成團；Worker 還沒有這功能時按鈕不顯示，照舊記點
+        async function refreshNoGame() {
+            try {
+                const res = await fetch(`${WORKER_URL}/line-notice?date=${localDateStr(new Date())}`);
+                const data = await res.json();
+                if (data && typeof data.noGame === 'boolean') {
+                    noGameToday = data.noGame;
+                    document.getElementById('noGameBtn').hidden = false;
+                    renderNoGameBtn();
+                }
+            } catch (e) { /* 讀不到就用上次的狀態 */ }
+            return noGameToday;
+        }
+
+        async function toggleNoGame() {
+            const on = !noGameToday;
+            if (!confirm(on ? '今天不成團？今天已經記點的人頭卡會取消，之後複製或分享也不會記點。' : '恢復成團？bot 排的 18:30 人頭卡會記回去，之後複製或分享會照常記點。')) return;
+            const res = await apiWrite('/line-nogame', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ noGame: on })
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!data.success) { alert('沒有設定成功，請再試一次'); return; }
+            noGameToday = on;
+            renderNoGameBtn();
+            showSuccessMessage(data.reply || (on ? '今天不成團' : '今天恢復成團'));
+            await renderBanList();
         }
 
         // === LINE 報名（bot 收到的 +1） ===
@@ -3201,6 +3266,11 @@
         const autoPlaced = new Set();
         let headAutoDone = false;
 
+        // 自己 +1 的球員卡號（別人幫忙 +1 的不算）；人頭卡本人 +1 就照一般人排、不記點
+        function selfSignedCards() {
+            return new Set(todaySignups.filter(s => s.playerId && s.via !== 'proxy').map(s => s.playerId.slice(0, 7)));
+        }
+
         function placePlayer(id, t) {
             if (playerStatus[id]) {
                 const old = playerStatus[id];
@@ -3220,17 +3290,21 @@
                 if (data && data.notice) notice = data.notice;
             } catch (e) { /* 沒有就自己排 */ }
             const findP = id => players.find(p => p.id === id || p.id.slice(0, 7) === String(id).slice(0, 7));
+            const selfHeads = selfSignedCards();
+            const isSelfHead = p => p.headCard && selfHeads.has(p.id.slice(0, 7));
+            const lastBan = p => banRecordsCache.filter(r => r.playerId.slice(0, 7) === p.id.slice(0, 7)).map(r => r.banDate).sort().pop() || '';
+            const freeHeads = () => players.filter(p => p.headCard && !isSelfHead(p) && !activeBannedIds.has(p.id.slice(0, 7)) && !playerStatus[p.id])
+                .sort((a, b) => lastBan(a).localeCompare(lastBan(b)));
+            // 人頭卡本人 +1：今天被當人頭記的點會被 bot 取消，只有之前就禁用中才不排
+            const todayStr = localDateStr(new Date());
+            const bannedBeforeToday = p => banRecordsCache.some(r => r.playerId.slice(0, 7) === p.id.slice(0, 7) && r.banDate < todayStr && r.availDate > todayStr);
             let changed = false;
 
             if (!headAutoDone && signups.length > 0) {
                 headAutoDone = true;
                 if (!(assignments[AUTO_HEAD_SLOT] || []).length) {
-                    let heads = notice && notice.head ? notice.head.map(findP).filter(Boolean) : [];
-                    if (!heads.length) {
-                        const lastBan = p => banRecordsCache.filter(r => r.playerId.slice(0, 7) === p.id.slice(0, 7)).map(r => r.banDate).sort().pop() || '';
-                        heads = players.filter(p => p.headCard && !activeBannedIds.has(p.id.slice(0, 7)) && !playerStatus[p.id])
-                            .sort((a, b) => lastBan(a).localeCompare(lastBan(b))).slice(0, 2);
-                    }
+                    let heads = notice && notice.head ? notice.head.map(findP).filter(p => p && !isSelfHead(p)) : [];
+                    if (!heads.length) heads = freeHeads().slice(0, 2);
                     heads.forEach(p => placePlayer(p.id, AUTO_HEAD_SLOT));
                     changed = changed || heads.length > 0;
                 }
@@ -3239,9 +3313,17 @@
             const noticeSlotOf = id => notice && notice.slots ? Object.keys(notice.slots).find(t => notice.slots[t].some(x => x.slice(0, 7) === id.slice(0, 7))) : null;
             for (const s of signups) {
                 const p = s.playerId && findP(s.playerId);
-                if (!p || p.headCard || autoPlaced.has(p.id)) continue;
+                if (!p || (p.headCard && !isSelfHead(p)) || autoPlaced.has(p.id)) continue;
                 autoPlaced.add(p.id);
-                if (playerStatus[p.id] || activeBannedIds.has(p.id.slice(0, 7))) continue;
+                // 人頭卡本人 +1，但之前被排在 18:30 當人頭：移出來照一般人排，18:30 補另一張
+                if (isSelfHead(p) && playerStatus[p.id] === AUTO_HEAD_SLOT) {
+                    assignments[AUTO_HEAD_SLOT] = assignments[AUTO_HEAD_SLOT].filter(x => x !== p.id);
+                    delete playerStatus[p.id];
+                    const sub = freeHeads()[0];
+                    if (sub) placePlayer(sub.id, AUTO_HEAD_SLOT);
+                    changed = true;
+                }
+                if (playerStatus[p.id] || (isSelfHead(p) ? bannedBeforeToday(p) : activeBannedIds.has(p.id.slice(0, 7)))) continue;
                 const t = noticeSlotOf(p.id) || times.find(x => x >= AUTO_FIRST_SLOT && (assignments[x] || []).length < 2);
                 if (!t) continue;
                 placePlayer(p.id, t);
@@ -5610,6 +5692,7 @@
             restoreGeneratorState(); // 還原當日通知產生器狀態
             initBanBlock();
             renderSignups();
+            refreshNoGame();
             initFullscreen();
             initCompactTabs();
         });

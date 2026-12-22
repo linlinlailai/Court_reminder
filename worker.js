@@ -134,7 +134,12 @@ export default {
             }
             if (url.pathname === '/line-notice' && request.method === 'GET') {
                 const date = url.searchParams.get('date') || taipeiToday();
-                return jsonResp({ success: true, date, notice: await kvGetJson(env, noticeKey(date), null) }, origin);
+                return jsonResp({ success: true, date, notice: await kvGetJson(env, noticeKey(date), null), noGame: !!(await kvGetJson(env, noGameKey(date), null)) }, origin);
+            }
+            if (url.pathname === '/line-nogame' && request.method === 'POST') {
+                const body = await request.json();
+                const r = await setNoGame(env, !!body.noGame, '網站');
+                return jsonResp({ success: true, ...r }, origin);
             }
             if (url.pathname === '/line-signups/bind' && request.method === 'POST') return await bindLineSignup(env, await request.json(), origin);
             if (url.pathname.startsWith('/line-signups/') && request.method === 'DELETE') {
@@ -142,7 +147,7 @@ export default {
                 return await deleteLineSignup(env, date, decodeURIComponent(id || ''), origin);
             }
 
-            return jsonResp({ message: 'API ready', endpoints: ['GET /captcha', 'POST /login', 'GET /test', 'GET /ball-purchases', 'POST /ball-purchases', 'DELETE /ball-purchases/:id', 'GET /frequency-tiers', 'POST /frequency-tiers', 'GET /payment-status', 'POST /payment-status', 'GET /ball-inventory', 'POST /ball-inventory/purchase', 'PUT /ball-inventory/purchase/:id', 'DELETE /ball-inventory/purchase/:id', 'POST /ball-inventory/update-stock', 'GET /public-account', 'POST /public-account', 'DELETE /public-account/:id', 'GET /ban-records', 'POST /ban-records', 'DELETE /ban-records/:id', 'POST /line-webhook', 'GET /line-signups', 'GET /line-notice', 'GET /line-members', 'POST /line-members/pair', 'POST /line-members/import', 'POST /line-signups/bind', 'DELETE /line-signups/:date/:id'] }, origin);
+            return jsonResp({ message: 'API ready', endpoints: ['GET /captcha', 'POST /login', 'GET /test', 'GET /ball-purchases', 'POST /ball-purchases', 'DELETE /ball-purchases/:id', 'GET /frequency-tiers', 'POST /frequency-tiers', 'GET /payment-status', 'POST /payment-status', 'GET /ball-inventory', 'POST /ball-inventory/purchase', 'PUT /ball-inventory/purchase/:id', 'DELETE /ball-inventory/purchase/:id', 'POST /ball-inventory/update-stock', 'GET /public-account', 'POST /public-account', 'DELETE /public-account/:id', 'GET /ban-records', 'POST /ban-records', 'DELETE /ban-records/:id', 'POST /line-webhook', 'GET /line-signups', 'GET /line-notice', 'POST /line-nogame', 'GET /line-members', 'POST /line-members/pair', 'POST /line-members/import', 'POST /line-signups/bind', 'DELETE /line-signups/:date/:id'] }, origin);
         } catch (error) {
             return jsonResp({ success: false, error: error.message, stack: error.stack }, origin, 500);
         }
@@ -915,6 +920,7 @@ async function handleLineEvent(env, event) {
         const stickers = await kvGetJson(env, KV_STICKERS, []);
         if (userId && stickers.some(s => s.packageId === msg.packageId && s.stickerId === msg.stickerId)) {
             await addSignup(env, { userId, groupId, msgId: msg.id, via: 'sticker' });
+            return await unbanSelfHead(env, userId);
         }
         return null;
     }
@@ -928,6 +934,9 @@ async function handleLineEvent(env, event) {
     if (banReply !== null) return banReply;
 
     if (/^報名名單$/.test(compact)) return await lineListSignups(env);
+    // 今天不成團：當天人頭卡不記點（已經記的取消）；「恢復成團」再記回去
+    if (RESTORE_GAME_RE.test(compact)) return (await setNoGame(env, false)).reply;
+    if (isNoGameMessage(compact)) return (await setNoGame(env, true)).reply;
     // 生通知：大家都可以；重新生通知（全部重排）只有團主可以
     if (/^生通知$/.test(compact)) return await buildNotice(env, false);
     if (/^重新生通知$/.test(compact)) {
@@ -987,7 +996,7 @@ async function handleLineEvent(env, event) {
     // +1 / ++ / 我也+1；開團問「打球嗎」「打球不？」的人也算 +1
     if (/^(我也?)?(\+1|\+\+)$/.test(compact) || /^(今天|今晚)?(有人)?(要)?打球(嗎|不|嘛|ㄇ|沒|否)[?？!！~～]*$/.test(compact)) {
         await addSignup(env, { userId, groupId, msgId: msg.id, via: 'text' });
-        return null;
+        return await unbanSelfHead(env, userId);
     }
     // Will 也+1、德謙+1：幫別人報名
     const proxy = compact.match(/^(.+?)也?(\+1|\+\+)$/);
@@ -1216,8 +1225,16 @@ async function loadSignups(env, date, dedupe = true) {
     } while (cursor);
     list.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
     if (!dedupe) return list;
-    const seen = new Set();
-    return list.filter(s => { const k = signupKey(s); if (seen.has(k)) return false; seen.add(k); return true; });
+    // 同一位球員只留一筆；別人幫他 +1 之後他自己也 +1，留他自己那筆（排序位置不變）
+    const out = [];
+    const idx = new Map();
+    for (const s of list) {
+        const k = signupKey(s);
+        if (!idx.has(k)) { idx.set(k, out.length); out.push(s); continue; }
+        const old = out[idx.get(k)];
+        if (old.via === 'proxy' && s.via !== 'proxy') out[idx.get(k)] = { ...s, at: old.at };
+    }
+    return out;
 }
 
 async function saveSignup(env, date, s) {
@@ -1265,7 +1282,8 @@ async function addSignup(env, { userId, groupId, msgId, via, player = null, rawN
     if (player) { entry.playerId = player.id; entry.label = player.label; }
     if (rawName) entry.rawName = rawName;
     const existing = await loadSignups(env, today);
-    if (existing.some(s => signupKey(s) === signupKey(entry))) return; // 已經報名過
+    // 已經報名過就不重複；但別人幫他 +1 過、現在他本人 +1，還是要記（人頭卡本人 +1 才算真的來打）
+    if (existing.some(s => signupKey(s) === signupKey(entry) && !(s.via === 'proxy' && via !== 'proxy'))) return;
     if (!player && !rawName) entry.displayName = await lineDisplayName(env, groupId, userId);
     await saveSignup(env, today, entry);
 }
@@ -1356,23 +1374,31 @@ async function buildNotice(env, fresh = false) {
     const players = site.players;
     if (players.length === 0) return '讀不到網站的球員名單，等一下再試一次';
     const times = site.times.length ? site.times : DEFAULT_TIMES;
-    const bans = await loadBanRecords(env);
+    const signups = await loadSignups(env, today);
+    // 人頭卡本人自己 +1（不是別人幫他 +1）＝今天真的來打：照一般人排，不當 18:30 人頭卡、不記點
+    const selfCards = new Set(signups.filter(s => s.playerId && s.via !== 'proxy').map(s => cardOf(s.playerId)));
+    const selfHead = p => p.headCard && selfCards.has(cardOf(p.id));
+    let bans = await loadBanRecords(env);
+    const unbanned = bans.filter(r => r.banDate === today && players.some(p => selfHead(p) && cardOf(p.id) === cardOf(r.playerId)));
+    if (unbanned.length) {
+        bans = bans.filter(r => !unbanned.includes(r));
+        await saveBanRecords(env, bans);
+    }
+    const noGame = !!(await kvGetJson(env, noGameKey(today), null));
     const isBanned = p => bans.some(r => cardOf(r.playerId) === cardOf(p.id) && r.availDate > today);
     const usedToday = p => bans.some(r => cardOf(r.playerId) === cardOf(p.id) && r.banDate === today);
     const lastBan = p => bans.filter(r => cardOf(r.playerId) === cardOf(p.id)).map(r => r.banDate).sort().pop() || '';
 
     // 1. 18:30 人頭卡
     const heads = players.filter(p => p.headCard);
-    const pair = heads.filter(usedToday).slice(0, PER_SLOT);
+    const pair = heads.filter(p => usedToday(p) && !selfHead(p)).slice(0, PER_SLOT);
     const reused = pair.length;
-    const candidates = heads.filter(p => !pair.includes(p) && !isBanned(p))
+    const candidates = heads.filter(p => !pair.includes(p) && !selfHead(p) && !isBanned(p))
         .sort((a, b) => lastBan(a).localeCompare(lastBan(b))); // 最久沒用的優先（從沒記過點的最前面）
     const newly = candidates.slice(0, PER_SLOT - pair.length);
     pair.push(...newly);
 
     // 2. 今天 +1 的人
-    const members = await kvGetJson(env, KV_MEMBERS, {});
-    const signups = await loadSignups(env, today);
     const order = [];
     const unmatched = [];
     for (const s of signups) {
@@ -1380,9 +1406,10 @@ async function buildNotice(env, fresh = false) {
         if (!p) { unmatched.push(s.rawName ? `「${s.rawName}」` : (s.displayName || 'LINE 用戶')); continue; }
         if (!order.includes(p)) order.push(p);
     }
-    const skippedBanned = order.filter(p => !p.headCard && isBanned(p));
-    const toPlace = order.filter(p => !p.headCard && !isBanned(p));
-    const headSigned = order.filter(p => p.headCard); // 人頭卡本人也 +1：通知只把人頭卡排在 18:30，不另外排
+    const plays = p => !p.headCard || selfHead(p);
+    const skippedBanned = order.filter(p => plays(p) && isBanned(p));
+    const toPlace = order.filter(p => plays(p) && !isBanned(p));
+    const headSigned = order.filter(p => !plays(p)); // 別人幫人頭卡 +1：不算，本人 +1 才排
 
     // 保留之前排好的位置（已取消或被禁用的拿掉），新的人補進最早有空位的時段
     const playerSlots = times.filter(t => t >= FIRST_PLAYER_SLOT);
@@ -1406,14 +1433,16 @@ async function buildNotice(env, fresh = false) {
 
     // 3. 新挑的人頭卡記點（和網站同一規則：今天起禁用，第 8 天可再用）
     const availDate = addDays(today, BAN_DAYS);
-    if (newly.length) {
+    if (newly.length && !noGame) {
         const all = await loadBanRecords(env);
         newly.forEach((p, k) => all.push({ id: `${Date.now()}${k}`, playerId: p.id, playerLabel: p.label, banDate: today, availDate, source: 'notice' }));
         await saveBanRecords(env, all);
     }
 
     const notes = [];
-    if (pair.length) {
+    if (pair.length && noGame) {
+        notes.push(`${HEAD_CARD_SLOT} 人頭卡：${pair.map(p => p.label).join('、')}，今天不成團所以沒有記點（又成團的話打「恢復成團」）`);
+    } else if (pair.length) {
         notes.push(`${HEAD_CARD_SLOT} 人頭卡：${pair.map(p => p.label).join('、')}` +
             (newly.length ? `，已記點，${fmtMD(availDate)} 可再用` : '，今天已經記過點'));
     }
@@ -1421,7 +1450,10 @@ async function buildNotice(env, fresh = false) {
     if (toPlace.length === 0) notes.push('今天還沒有對得到的人 +1');
     if (unmatched.length) notes.push(`還沒對應、沒排進去：${unmatched.join('、')}（團主配好後再打一次「生通知」）`);
     if (skippedBanned.length) notes.push(`禁用中、沒排：${skippedBanned.map(p => p.label).join('、')}`);
-    if (headSigned.length) notes.push(`人頭卡本人也 +1 了：${headSigned.map(p => p.label).join('、')}（人頭卡只會排在 18:30，要讓他打請到網站手動排）`);
+    const selfPlaying = toPlace.filter(p => p.headCard);
+    if (selfPlaying.length) notes.push(`人頭卡本人 +1 了：${selfPlaying.map(p => p.label).join('、')}，照一般人排、今天不記點` +
+        (unbanned.length ? '（今天原本的記點已取消）' : ''));
+    if (headSigned.length) notes.push(`有人幫人頭卡 +1：${headSigned.map(p => p.label).join('、')}，要他本人 +1 才會排進去`);
     if (overflow.length) notes.push(`時段不夠、沒排到：${overflow.map(p => p.label).join('、')}`);
     if (reused && newly.length) notes.push('（今天已記點的人頭卡不夠兩張，另外補了新的）');
     return [notice, notes.join('\n')];
@@ -1439,6 +1471,71 @@ async function loadSiteData() {
     } catch (e) {
         return { players: [], times: [] };
     }
+}
+
+// 人頭卡本人 +1：如果他今天已經被當成 18:30 人頭卡記點了，馬上取消，並回一句讓大家知道
+async function unbanSelfHead(env, userId) {
+    const m = (await kvGetJson(env, KV_MEMBERS, {}))[userId];
+    if (!m || !m.playerId) return null;
+    const today = taipeiToday();
+    const bans = await loadBanRecords(env);
+    const mine = bans.filter(r => r.banDate === today && cardOf(r.playerId) === cardOf(m.playerId));
+    if (!mine.length) return null;
+    const p = (await loadSiteData()).players.find(x => cardOf(x.id) === cardOf(m.playerId));
+    if (!p || !p.headCard) return null;
+    await saveBanRecords(env, bans.filter(r => !mine.includes(r)));
+    return `${p.label} 自己 +1 了，今天人頭卡記點已取消；再打一次「生通知」會換別張人頭卡排 18:30`;
+}
+
+// === LINE 秘書：今天不成團 ===
+// 群組有人說「今天不成團」「流團」「人數不夠」之類的（問句不算），當天的人頭卡就不記點：
+//   已經記的（生通知或網站複製時記的）全部取消，今天之後再生通知也不會記點。
+// 打「恢復成團」（或網站上再按一次）就取消這個標記，並把今天通知裡 18:30 的人頭卡記回去。
+// 「我今天不打」是自己 -1，不算不成團。
+const noGameKey = date => `line_nogame:${date}`;
+const NO_GAME_RE = /(不成團|沒成團|成不了團|無法成團|流團|不開團|沒開團|團取消|今天取消|今晚取消|今天停打|人數不夠|人不夠)/;
+const RESTORE_GAME_RE = /^(恢復成團|取消不成團|又成團了?|有成團了?|成團了)[!！~～]*$/;
+
+function isNoGameMessage(compact) {
+    if (compact.length > 25 || !NO_GAME_RE.test(compact)) return false;
+    if (/[?？]$|(嗎|嘛|ㄇ|呢|沒|吧|否)[!！~～.。]*$/.test(compact)) return false; // 問句、提議
+    if (/(如果|要是|萬一|會不會|是不是|怕|可能)/.test(compact)) return false;
+    return true;
+}
+
+async function setNoGame(env, on, by = 'LINE') {
+    const today = taipeiToday();
+    const players = (await loadSiteData()).players;
+    const headCards = new Set(players.filter(p => p.headCard).map(p => cardOf(p.id)));
+    const labelOf = id => (players.find(p => cardOf(p.id) === cardOf(id)) || {}).label || cardOf(id);
+    const already = !!(await kvGetJson(env, noGameKey(today), null));
+    if (on) {
+        await env.BALL_KV.put(noGameKey(today), JSON.stringify({ at: new Date().toISOString(), by }), { expirationTtl: 3 * 86400 });
+        const bans = await loadBanRecords(env);
+        const isTodayHead = r => r.banDate === today && (headCards.has(cardOf(r.playerId)) || r.source === 'notice');
+        const removed = bans.filter(isTodayHead);
+        if (removed.length) await saveBanRecords(env, bans.filter(r => !isTodayHead(r)));
+        const names = removed.map(r => r.playerLabel || labelOf(r.playerId));
+        const reply = (already && !removed.length ? '今天已經標記不成團了' : '收到，今天不成團') +
+            (names.length ? `，已取消人頭卡記點：${names.join('、')}` : '，人頭卡今天不會記點') +
+            '。又成團的話打「恢復成團」';
+        return { noGame: true, removed: names, reply };
+    }
+    await env.BALL_KV.delete(noGameKey(today));
+    // 把今天通知裡 18:30 的人頭卡記回去
+    const notice = await kvGetJson(env, noticeKey(today), null);
+    const bans = await loadBanRecords(env);
+    const availDate = addDays(today, BAN_DAYS);
+    const rebanned = [];
+    for (const id of (notice && notice.head) || []) {
+        if (bans.some(r => cardOf(r.playerId) === cardOf(id) && r.banDate === today)) continue;
+        bans.push({ id: `${Date.now()}${rebanned.length}`, playerId: id, playerLabel: labelOf(id), banDate: today, availDate, source: 'notice' });
+        rebanned.push(labelOf(id));
+    }
+    if (rebanned.length) await saveBanRecords(env, bans);
+    const reply = !already ? '今天本來就沒有標記不成團' :
+        '好，今天恢復成團' + (rebanned.length ? `，人頭卡已記點：${rebanned.join('、')}，${fmtMD(availDate)} 可再用` : '，之後生通知會照常記點');
+    return { noGame: false, rebanned, reply };
 }
 
 // === LINE 秘書：時間不行就重排 ===
