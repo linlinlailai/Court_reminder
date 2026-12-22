@@ -669,7 +669,8 @@ async function handleLineCommand(env, rawText) {
 
     const players = await loadSitePlayers();
     const rest = text.replace(/^(取消)?記點/, '');
-    const { cards, lines: problems, any } = resolveTargets(rest, players);
+    const { cards, lines: problems, any, sound } = resolveTargets(rest, players, await loadPinyin());
+    const soundNote = card => sound[card] ? `（「${sound[card]}」照讀音對到${fullNameOf(players.find(p => cardOf(p.id) === card))}）` : '';
     // 「記點了嗎」這種聊天：什麼都對不到就不出聲
     if (!any) return null;
     if (cards.length === 0) return problems.join('\n');
@@ -683,7 +684,7 @@ async function handleLineCommand(env, rawText) {
             const idx = findLastIndex(records, r => cardOf(r.playerId) === card && r.availDate > today);
             if (idx === -1) { const p = players.find(x => cardOf(x.id) === card); lines.push(`${p ? p.label : card}：目前沒有禁用中的紀錄`); continue; }
             const [removed] = records.splice(idx, 1);
-            lines.push(`已取消 ${removed.playerLabel} 的記點`);
+            lines.push(`已取消 ${removed.playerLabel} 的記點${soundNote(card)}`);
         }
         await saveBanRecords(env, records);
         return lines.join('\n');
@@ -698,7 +699,7 @@ async function handleLineCommand(env, rawText) {
         if (!player && players.length > 0) { lines.push(`網站名單裡找不到 ${card}，沒有記點，請確認卡號`); continue; }
         const label = player ? `${player.label}（${card}）` : card;
         const active = records.find(r => cardOf(r.playerId) === card && r.availDate > today);
-        if (active) { lines.push(`${label} 已經在禁用中，${fmtMD(active.availDate)} 可再用`); continue; }
+        if (active) { lines.push(`${label} 已經在禁用中，${fmtMD(active.availDate)} 可再用${soundNote(card)}`); continue; }
         records.push({
             id: `${Date.now()}${lines.length}`,
             playerId: player ? player.id : card,
@@ -708,7 +709,7 @@ async function handleLineCommand(env, rawText) {
             source: 'line',
         });
         changed = true;
-        lines.push(`已記點：${label}，${fmtMD(availDate)} 可再用`);
+        lines.push(`已記點：${label}，${fmtMD(availDate)} 可再用${soundNote(card)}`);
     }
     if (changed) await saveBanRecords(env, records);
     return lines.join('\n');
@@ -716,17 +717,17 @@ async function handleLineCommand(env, rawText) {
 
 // 把「裕生 仁武 12/21」「CK17678」這種字串換成卡號。
 // 回傳 cards（對到的卡號）、lines（對不到或有好幾位同名時要回覆的話）、any（是否看起來像在指名誰）
-function resolveTargets(rest, players) {
+function resolveTargets(rest, players, py = null) {
     const cards = [];
     const lines = [];
+    const sound = {}; // 卡號 → 照讀音對到時使用者打的字
     let any = false;
     const tokens = String(rest).split(/[\s,，、]+/).filter(Boolean).filter(t => !/^\d{1,2}\/\d{1,2}$/.test(t));
     for (const raw of tokens) {
         const cardMatch = raw.match(/^([A-Za-z]{2}[0-9A-Za-z]{5})$/);
         if (cardMatch) { any = true; cards.push(cardMatch[1].toUpperCase()); continue; }
-        const name = raw.toLowerCase();
-        const matches = players.filter(p => playerNameTokens(p).includes(name));
-        if (matches.length === 1) { any = true; cards.push(cardOf(matches[0].id)); continue; }
+        const { matches, bySound } = findPlayersByName(raw, players, py);
+        if (matches.length === 1) { any = true; cards.push(cardOf(matches[0].id)); if (bySound) sound[cardOf(matches[0].id)] = raw; continue; }
         if (matches.length > 1) {
             any = true;
             lines.push(`「${raw}」有 ${matches.length} 位：${matches.map(p => `${p.label}（${String(p.id).slice(7).replace(/[0-9\s]+/g, '')}）`).join('、')}，請打中文名`);
@@ -735,7 +736,7 @@ function resolveTargets(rest, players) {
         // 短短的又不像聊天語助詞，多半是打錯名字
         if (raw.length <= 4 && !/[了嗎呢吧啊喔耶哦啦嘛囉]/.test(raw)) { any = true; lines.push(`找不到「${raw}」，請確認名字`); }
     }
-    return { cards: [...new Set(cards)], lines, any };
+    return { cards: [...new Set(cards)], lines, any, sound };
 }
 
 async function lineListBans(env) {
@@ -914,8 +915,8 @@ async function handleLineEvent(env, event) {
     // 我是 韋伶／我是 CK17671：只有對得到一位球員時才處理，「我是說…」這種聊天不理
     const bindMe = text.match(/^我是\s*(\S{1,10})$/);
     if (bindMe && userId) {
-        const { cards, lines } = resolveTargets(bindMe[1], await loadSitePlayers());
-        if (cards.length === 1) return await bindLineUser(env, userId, cards[0]);
+        const { cards, lines, sound } = resolveTargets(bindMe[1], await loadSitePlayers(), await loadPinyin());
+        if (cards.length === 1) return (await bindLineUser(env, userId, cards[0])) + (sound[cards[0]] ? `（「${sound[cards[0]]}」照讀音對到${fullNameOf((await loadSitePlayers()).find(p => cardOf(p.id) === cards[0]))}）` : '');
         if (lines.length && /有 \d+ 位/.test(lines[0])) return lines[0];
     }
 
@@ -958,7 +959,7 @@ async function handleLineEvent(env, event) {
         // 「今天打球的+1+1」這種長句或沒有字的就不當成幫人報名
         if (rawName.length > 12 || !/[A-Za-z\u4e00-\u9fff]/.test(rawName)) return null;
         const players = await loadSitePlayers();
-        const matches = players.filter(p => playerNameTokens(p).includes(rawName.toLowerCase()));
+        const { matches } = findPlayersByName(rawName, players, await loadPinyin());
         await addSignup(env, {
             userId, groupId, msgId: msg.id, via: 'proxy',
             player: matches.length === 1 ? matches[0] : null,
@@ -967,6 +968,59 @@ async function handleLineEvent(env, event) {
         return null;
     }
     return null;
+}
+
+// 名字比對：先比字（中文名、英文名、全名），都對不到再比讀音（不分聲調，「玉生」可以對到「裕生」）
+function findPlayersByName(raw, players, py) {
+    const name = String(raw).toLowerCase();
+    const exact = players.filter(p => playerNameTokens(p).includes(name));
+    if (exact.length || !py || !/[\u4e00-\u9fff]/.test(name)) return { matches: exact, bySound: false };
+    const want = soundKeys(name, py);
+    if (want.size === 0) return { matches: [], bySound: false };
+    const matches = players.filter(p => playerNameTokens(p).some(t => {
+        if (t.length !== name.length) return false;
+        for (const k of soundKeys(t, py)) if (want.has(k)) return true;
+        return false;
+    }));
+    return { matches, bySound: matches.length > 0 };
+}
+
+function fullNameOf(p) {
+    return p ? (String(p.id).slice(7).replace(/[0-9\s]+/g, '') || p.label) : '';
+}
+
+// 一串字所有可能的讀音組合（多音字會展開，最多 32 種），例如「曾宇」→ {"ceng yu", "zeng yu"}
+function soundKeys(str, py) {
+    let keys = [''];
+    for (const ch of str) {
+        const opts = py.get(ch) || [ch];
+        const next = [];
+        for (const k of keys) for (const o of opts) next.push(k ? k + ' ' + o : o);
+        keys = next.slice(0, 32);
+    }
+    return new Set(keys);
+}
+
+// 讀音表放在網站上（pinyin.txt，每行「拼音 同音字們」），讀不到就只比字
+const PINYIN_URL = 'https://linlinlailai.github.io/Court_reminder/pinyin.txt';
+let pinyinCache = null;
+async function loadPinyin() {
+    if (pinyinCache) return pinyinCache;
+    try {
+        const resp = await fetch(PINYIN_URL, { cf: { cacheTtl: 86400 } });
+        if (!resp.ok) return null;
+        const map = new Map();
+        for (const line of (await resp.text()).split('\n')) {
+            if (!line || line.startsWith('#')) continue;
+            const [syl, chars] = line.split(' ');
+            if (!chars) continue;
+            for (const ch of chars) { if (!map.has(ch)) map.set(ch, []); map.get(ch).push(syl); }
+        }
+        pinyinCache = map;
+        return map;
+    } catch (e) {
+        return null;
+    }
 }
 
 // 球員可以被叫的名字：label 的每個字詞 + 卡號後面的中文全名（小寫比對）
