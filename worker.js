@@ -694,7 +694,7 @@ async function lineReply(env, replyToken, textOrList) {
 // 回傳要回覆的文字；不是指令就回 null（bot 不出聲）。
 async function handleLineCommand(env, rawText) {
     const text = String(rawText || '').trim();
-    if (/^(禁用名單|記點名單)$/.test(text)) return await lineListBans(env);
+    if (/^(看)?(禁用|禁用名單|禁用中|記點名單|誰被禁用|誰禁用|誰在禁用)[?？]?$/.test(text.replace(/\s+/g, ''))) return await lineListBans(env);
 
     const cancel = /^取消記點/.test(text);
     if (!cancel && !/^記點/.test(text)) return null;
@@ -781,9 +781,21 @@ async function lineListBans(env) {
     const today = taipeiToday();
     const active = (await loadBanRecords(env)).filter(r => r.availDate > today);
     if (active.length === 0) return '目前沒有禁用中的卡';
-    return '目前禁用中：\n' + active
-        .map(r => `${r.playerLabel}${r.playerLabel === cardOf(r.playerId) ? '' : `（${cardOf(r.playerId)}）`} ${fmtMD(r.availDate)} 可再用`)
-        .join('\n');
+    // 依可用日期分組，一天一行：「12/23（週三）可用：富翔、宇溢」
+    const byDay = {};
+    for (const r of active) {
+        const name = shortName(r.playerLabel || cardOf(r.playerId));
+        (byDay[r.availDate] = byDay[r.availDate] || []);
+        if (!byDay[r.availDate].includes(name)) byDay[r.availDate].push(name);
+    }
+    const count = new Set(active.map(r => cardOf(r.playerId))).size;
+    return `目前禁用 ${count} 張：\n` + Object.keys(byDay).sort().map(d => `${fmtMD(d)}可用：${byDay[d].join('、')}`).join('\n');
+}
+
+// 「裕生 Victor（CK17658）」→「裕生」：拿掉卡號，只留第一個名字，訊息比較好讀
+function shortName(label) {
+    const clean = String(label || '').replace(/[（(]\s*[A-Z]{2}[0-9A-Z]{5}\s*[)）]/gi, '').trim();
+    return clean.split(/\s+/)[0] || clean;
 }
 
 async function loadBanRecords(env) {
@@ -919,7 +931,39 @@ const JOIN_GREETING = '大家好，我是可愛球經 🏸\n' +
     '• 今天人不夠就說「今天不成團」\n' +
     '有問題找韋伶～';
 
+// 有人 @可愛球經：先把 @ 拿掉照一般訊息處理（「@可愛球經 生通知」照樣能用）；沒有對到任何功能就回完整說明
+const BOT_NAME = '可愛球經';
+const HELP_TEXT = '我是可愛球經 🏸 我會這些：\n' +
+    '\n【報名】\n' +
+    '• +1、++、我也+1：報名今天\n' +
+    '• -1：取消自己今天的報名\n' +
+    '• 宇溢也+1：幫別人報名\n' +
+    '• 開團問「打球嗎」的人也算 +1\n' +
+    '• 報名名單：看今天誰報名\n' +
+    '\n【排場地】\n' +
+    '• 生通知：排好搶場地名單，18:30 自動排兩張可用的人頭卡並記點\n' +
+    '• 排到的時間不行：說「這時間我不行」「要更晚」或「7:30可以」，我幫你換\n' +
+    '• 直接貼改好的名單（時段＋卡號），我會照那份排\n' +
+    '\n【記點】\n' +
+    '• 記點 名字：今天起禁用，第 8 天可再用（可加日期，例如「記點 裕生 12/21」）\n' +
+    '• 取消記點 名字：記錯時刪掉\n' +
+    '• 禁用名單：看誰還在禁用、幾號可用\n' +
+    '\n【不成團】\n' +
+    '• 今天不成團／流團／滅團：取消今天人頭卡的記點\n' +
+    '• 恢復成團：記回去\n' +
+    '\n名字打中文名、英文名或卡號都可以，同音字也認得。有問題找韋伶～';
+
 async function handleLineEvent(env, event) {
+    const msg = event && event.message;
+    if (!msg || msg.type !== 'text') return await handleLineEventCore(env, event);
+    const mentioned = (msg.mention && (msg.mention.mentionees || []).some(m => m.isSelf)) || String(msg.text || '').includes('@' + BOT_NAME);
+    if (!mentioned) return await handleLineEventCore(env, event);
+    const stripped = String(msg.text || '').replace(new RegExp('@' + BOT_NAME + '\\s*', 'g'), '').trim();
+    const reply = stripped ? await handleLineEventCore(env, { ...event, message: { ...msg, text: stripped } }) : null;
+    return reply || HELP_TEXT;
+}
+
+async function handleLineEventCore(env, event) {
     // bot 被加進群組：簡單打招呼（回覆不算額度）
     if (event.type === 'join') {
         return JOIN_GREETING;
@@ -1476,7 +1520,7 @@ async function buildNotice(env, fresh = false) {
             (newly.length ? `，已記點，${fmtMD(availDate)} 可再用` : '，今天已經記過點'));
     }
     if (pair.length < PER_SLOT) notes.push(`可用的人頭卡只有 ${pair.length} 張，${HEAD_CARD_SLOT} 不夠兩位`);
-    if (toPlace.length === 0) notes.push('今天還沒有對得到的人 +1');
+    if (toPlace.length === 0 && unmatched.length === 0) notes.push('今天還沒有人 +1，所以只排了 18:30 的人頭卡');
     if (unmatched.length) notes.push(`還沒對應、沒排進去：${unmatched.join('、')}（團主配好後再打一次「生通知」）`);
     if (skippedBanned.length) notes.push(`禁用中、沒排：${skippedBanned.map(p => p.label).join('、')}`);
     const selfPlaying = toPlace.filter(p => p.headCard);
@@ -1633,13 +1677,13 @@ async function buildFromManual(env, prev, players, times, signups, selfHead, isB
 // 打「恢復成團」（或網站上再按一次）就取消這個標記，並把今天通知裡 18:30 的人頭卡記回去。
 // 「我今天不打」是自己 -1，不算不成團。
 const noGameKey = date => `line_nogame:${date}`;
-const NO_GAME_RE = /(不成團|沒成團|成不了團|無法成團|流團|不開團|沒開團|團取消|今天取消|今晚取消|今天停打|人數不夠|人不夠)/;
+const NO_GAME_RE = /(不成團|滅團|沒成團|成不了團|無法成團|流團|不開團|沒開團|團取消|今天取消|今晚取消|今天停打|人數不夠|人不夠)/;
 const RESTORE_GAME_RE = /^(恢復成團|取消不成團|又成團了?|有成團了?|成團了)[!！~～]*$/;
 
 function isNoGameMessage(compact) {
-    if (compact.length > 25 || !NO_GAME_RE.test(compact)) return false;
+    if (compact.length > 15 || !NO_GAME_RE.test(compact)) return false; // 長句多半是在討論，不是宣布
     if (/[?？]$|(嗎|嘛|ㄇ|呢|沒|吧|否)[!！~～.。]*$/.test(compact)) return false; // 問句、提議
-    if (/(如果|要是|萬一|會不會|是不是|怕|可能)/.test(compact)) return false;
+    if (/(如果|要是|萬一|會不會|是不是|怕|可能|關鍵字|應該|要不要|是否)/.test(compact)) return false;
     return true;
 }
 
@@ -1655,7 +1699,7 @@ async function setNoGame(env, on, by = 'LINE') {
         const isTodayHead = r => r.banDate === today && (headCards.has(cardOf(r.playerId)) || r.source === 'notice');
         const removed = bans.filter(isTodayHead);
         if (removed.length) await saveBanRecords(env, bans.filter(r => !isTodayHead(r)));
-        const names = removed.map(r => r.playerLabel || labelOf(r.playerId));
+        const names = [...new Set(removed.map(r => shortName(r.playerLabel || labelOf(r.playerId))))];
         const reply = (already && !removed.length ? '今天已經標記不成團了' : '收到，今天不成團') +
             (names.length ? `，已取消人頭卡記點：${names.join('、')}` : '，人頭卡今天不會記點') +
             '。又成團的話打「恢復成團」';
