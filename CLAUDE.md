@@ -20,12 +20,13 @@ The Worker is deployed separately via the Cloudflare dashboard (copy-paste into 
 - **Worker URL:** `https://gym-query.linlinlailai.workers.dev`
 - **Worker deployment:** Paste `worker.js` into the Cloudflare Workers web editor and click Deploy. No CLI tooling is configured.
 - **KV binding:** The Worker requires a KV namespace bound as `BALL_KV`.
+- **LINE secrets (LINE 秘書 bot):** Secrets `LINE_CHANNEL_SECRET` and `LINE_CHANNEL_ACCESS_TOKEN` (from LINE Developers). The webhook URL is `https://gym-query.linlinlailai.workers.dev/line-webhook`. Setup steps for Lynn are in `LINE_BOT_SETUP.md`.
 - **Secret:** The Worker requires a Secret named `CLUB_PASSWORD` (Settings → Variables and Secrets, type **Secret**, not KV). Its value is the correct answer to the frontend's verification question — never write the answer into the code or docs (the repo is public).
 - **Deploy order when an API/auth contract changes:** set secrets → deploy `worker.js` → push `index.html`. If the frontend goes live first, CORS preflight rejects the new header and every write fails.
 
 ## Write Authentication
 
-All writes (POST/PUT/DELETE, except `/login`, which is the gym member login) go through `checkClubPassword()` in `worker.js`: the `X-Club-Password` header must equal `encodeURIComponent(env.CLUB_PASSWORD)` (URI-encoded because headers can't carry Chinese). Missing/wrong → `401 { authRequired: true }`; secret not set → `500`. GET requests are open.
+All writes (POST/PUT/DELETE, except `/login`, which is the gym member login, and `/line-webhook`, which is verified by LINE's `X-Line-Signature` HMAC instead) go through `checkClubPassword()` in `worker.js`: the `X-Club-Password` header must equal `encodeURIComponent(env.CLUB_PASSWORD)` (URI-encoded because headers can't carry Chinese). Missing/wrong → `401 { authRequired: true }`; secret not set → `500`. GET requests are open.
 
 On the frontend, **every write must use `apiWrite(path, options)`, not raw `fetch`.** It attaches the header, and on a missing/wrong answer it asks the multiple-choice question `CLUB_QUESTION` ("團主是誰？") with options `CLUB_CHOICES` (via `askText({ choices })`), retries, and stores the accepted answer in `localStorage` (`clubPassword`). If the user cancels, it returns a `{ success: false }` Response so callers' existing error handling still works. Only 6 options means this deters casual edits, not a determined attacker.
 
@@ -115,6 +116,7 @@ const players = [...]; // 34 players: { id: "<card no><name><suffix>", label: "<
 | GET | `/ban-records` | Fetch banned-card records |
 | POST | `/ban-records` | Add a record (`playerId`, `playerLabel`, `banDate`, `availDate`) |
 | DELETE | `/ban-records/:id` | Delete a banned-card record |
+| POST | `/line-webhook` | LINE Messaging API webhook: `記點 <卡號> [M/D]`, `取消記點 <卡號>`, `禁用名單` in the group read/write `ban_records` and reply |
 
 **KV keys:**
 - `ball_purchases` — array of purchase objects
@@ -122,7 +124,9 @@ const players = [...]; // 34 players: { id: "<card no><name><suffix>", label: "<
 - `payment_status` — object mapping player name → paid boolean
 - `ball_inventory` — `{ purchases: [...], inventoryLogs: [...] }` for ball distribution & stock tracking
 - `public_account` — array of club fund ledger records
-- `ban_records` — array of `{ id, playerId, playerLabel, banDate, availDate }`
+- `ban_records` — array of `{ id, playerId, playerLabel, banDate, availDate, source? }`. Matching is by card number = first 7 chars of `playerId` (the bot stores only the card if it can't load the player list). `source: 'line'` marks records the bot added. `POST /ban-records` skips a duplicate (same card, same `banDate`).
+
+The bot reads the player list by fetching the live `index.html` from GitHub Pages and regex-parsing `const players = [...]` (`id: "...", label: "..."`), so keep that shape when editing the array.
 
 When adding a new endpoint, also add it to the `endpoints` list in the fallback response at the end of the router in `worker.js`. New write endpoints are protected automatically by `checkClubPassword()`; call them from the frontend with `apiWrite()`.
 

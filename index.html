@@ -947,6 +947,7 @@
         .ban-record-info { flex: 1; }
         .ban-record-name { font-weight: bold; font-size: 1em; }
         .ban-record-dates { font-size: 0.85em; color: #666; margin-top: 2px; }
+        .ban-source-tag { font-size: 0.7em; font-weight: normal; background: #06c755; color: white; padding: 1px 6px; border-radius: 8px; vertical-align: middle; }
         .ban-status-badge {
             font-size: 0.75em;
             padding: 2px 8px;
@@ -2835,7 +2836,8 @@
             players.forEach(p => {
                 const btn = document.getElementById('btn_' + p.id);
                 if (!btn) return;
-                if (activeBannedIds.has(p.id)) {
+                // 用卡號（前 7 碼）比對：LINE 記點在抓不到網站名單時只會存卡號
+                if (activeBannedIds.has(p.id.slice(0, 7))) {
                     btn.classList.add('banned');
                 } else {
                     btn.classList.remove('banned');
@@ -2870,7 +2872,7 @@
                 const records = data.records || [];
                 const today = new Date(); today.setHours(0, 0, 0, 0);
                 activeBannedIds = new Set(
-                    records.filter(r => new Date(r.availDate + 'T00:00:00') > today).map(r => r.playerId)
+                    records.filter(r => new Date(r.availDate + 'T00:00:00') > today).map(r => r.playerId.slice(0, 7))
                 );
                 applyBanWarnings();
                 if (records.length === 0) {
@@ -2882,7 +2884,7 @@
                     const isActive = availDate > today;
                     return `<div class="ban-record ${isActive ? '' : 'expired'}">
                         <div class="ban-record-info">
-                            <div class="ban-record-name">${r.playerLabel}</div>
+                            <div class="ban-record-name">${r.playerLabel}${r.source === 'line' ? ' <span class="ban-source-tag">LINE</span>' : ''}</div>
                             <div class="ban-record-dates">禁用：${formatBanDate(r.banDate)}　可用：${formatBanDate(r.availDate)}</div>
                         </div>
                         <span class="ban-status-badge ${isActive ? 'active' : 'expired'}">${isActive ? '禁用中' : '已解除'}</span>
@@ -2925,7 +2927,7 @@
         // 已在禁用中的卡會跳過，所以同一天重複複製不會重複記。
         async function autoBanHeadCards() {
             const scheduled = new Set(Object.values(assignments).flat());
-            const targets = players.filter(p => p.headCard && scheduled.has(p.id) && !activeBannedIds.has(p.id));
+            const targets = players.filter(p => p.headCard && scheduled.has(p.id) && !activeBannedIds.has(p.id.slice(0, 7)));
             if (targets.length === 0) return;
             const banDate = localDateStr(new Date());
             const avail = new Date(banDate + 'T00:00:00');
@@ -2947,7 +2949,7 @@
             const oks = [firstOk, ...restOk];
             const done = targets.filter((p, i) => oks[i]);
             const failed = targets.filter((p, i) => !oks[i]);
-            done.forEach(p => activeBannedIds.add(p.id));
+            done.forEach(p => activeBannedIds.add(p.id.slice(0, 7)));
             applyBanWarnings();
             if (done.length > 0) {
                 showSuccessMessage(`人頭卡已自動記點：${done.map(p => p.label).join('、')}，${formatBanDate(availDate)} 可再用`);

@@ -20,8 +20,9 @@ function corsHeaders(origin) {
 // 寫入類 API（新增/修改/刪除）需要社團密碼。
 // 密碼存在 Cloudflare Worker 的 Secret「CLUB_PASSWORD」，目前是前端驗證問題「團主是誰？」的正確選項（答案不要寫進程式碼）；前端用 encodeURIComponent 編碼後放在 X-Club-Password header（header 不能直接放中文）。
 // /login 是健身房會員登入，不需要社團密碼。
+// /line-webhook 是 LINE 打進來的，改用 LINE 簽章驗證（見 handleLineWebhook）。
 function checkClubPassword(request, env, url, origin) {
-    const isWrite = ['POST', 'PUT', 'DELETE'].includes(request.method) && url.pathname !== '/login';
+    const isWrite = ['POST', 'PUT', 'DELETE'].includes(request.method) && url.pathname !== '/login' && url.pathname !== '/line-webhook';
     if (!isWrite) return null;
     if (!env.CLUB_PASSWORD) {
         return jsonResp({ success: false, error: '伺服器尚未設定社團密碼 (CLUB_PASSWORD)' }, origin, 500);
@@ -116,7 +117,10 @@ export default {
                 return await deleteBanRecord(env, id, origin);
             }
 
-            return jsonResp({ message: 'API ready', endpoints: ['GET /captcha', 'POST /login', 'GET /test', 'GET /ball-purchases', 'POST /ball-purchases', 'DELETE /ball-purchases/:id', 'GET /frequency-tiers', 'POST /frequency-tiers', 'GET /payment-status', 'POST /payment-status', 'GET /ball-inventory', 'POST /ball-inventory/purchase', 'PUT /ball-inventory/purchase/:id', 'DELETE /ball-inventory/purchase/:id', 'POST /ball-inventory/update-stock', 'GET /public-account', 'POST /public-account', 'DELETE /public-account/:id', 'GET /ban-records', 'POST /ban-records', 'DELETE /ban-records/:id'] }, origin);
+            // === LINE 秘書 ===
+            if (url.pathname === '/line-webhook' && request.method === 'POST') return await handleLineWebhook(request, env);
+
+            return jsonResp({ message: 'API ready', endpoints: ['GET /captcha', 'POST /login', 'GET /test', 'GET /ball-purchases', 'POST /ball-purchases', 'DELETE /ball-purchases/:id', 'GET /frequency-tiers', 'POST /frequency-tiers', 'GET /payment-status', 'POST /payment-status', 'GET /ball-inventory', 'POST /ball-inventory/purchase', 'PUT /ball-inventory/purchase/:id', 'DELETE /ball-inventory/purchase/:id', 'POST /ball-inventory/update-stock', 'GET /public-account', 'POST /public-account', 'DELETE /public-account/:id', 'GET /ban-records', 'POST /ban-records', 'DELETE /ban-records/:id', 'POST /line-webhook'] }, origin);
         } catch (error) {
             return jsonResp({ success: false, error: error.message, stack: error.stack }, origin, 500);
         }
@@ -567,6 +571,10 @@ async function addBanRecord(env, body, origin) {
     }
     const raw = await env.BALL_KV.get(BAN_RECORDS_KV_KEY);
     const records = raw ? JSON.parse(raw) : [];
+    // 同一張卡同一天已經記過就不重複（網站自動記點、LINE 記點可能同時發生）
+    if (records.some(r => cardOf(r.playerId) === cardOf(playerId) && r.banDate === banDate)) {
+        return jsonResp({ success: true, duplicate: true }, origin);
+    }
     records.push({ id: Date.now().toString(), playerId, playerLabel, banDate, availDate });
     await env.BALL_KV.put(BAN_RECORDS_KV_KEY, JSON.stringify(records));
     return jsonResp({ success: true }, origin);
@@ -578,6 +586,204 @@ async function deleteBanRecord(env, id, origin) {
     const records = raw ? JSON.parse(raw) : [];
     await env.BALL_KV.put(BAN_RECORDS_KV_KEY, JSON.stringify(records.filter(r => r.id !== id)));
     return jsonResp({ success: true }, origin);
+}
+
+// === LINE 秘書（群組記點機器人） ===
+// LINE 官方帳號的 Webhook 打到 POST /line-webhook。用 LINE 的簽章（Secret「LINE_CHANNEL_SECRET」）驗證，不用社團密碼。
+// 回覆用 reply API（免費、不算訊息額度），需要 Secret「LINE_CHANNEL_ACCESS_TOKEN」。
+// 群組指令：
+//   記點 CK17678          → 今天起禁用，第 8 天可再用（和網站手動新增同一規則）
+//   記點 CK17678 12/21    → 指定禁用日期
+//   取消記點 CK17678      → 刪掉這張卡最新一筆還在禁用中的紀錄
+//   禁用名單              → 列出目前禁用中的卡
+// 球員名單直接從網站的 index.html 讀（const players），新增球員只要改網站，不用改這裡。
+const SITE_INDEX_URL = 'https://linlinlailai.github.io/Court_reminder/index.html';
+const BAN_DAYS = 8; // 禁用日 + 8 天 = 可使用日（與前端 addBanRecord 相同）
+const CARD_RE = /\b([A-Z]{2}[0-9A-Z]{5})\b/gi;
+
+async function handleLineWebhook(request, env) {
+    if (!env.LINE_CHANNEL_SECRET || !env.LINE_CHANNEL_ACCESS_TOKEN) {
+        return new Response('LINE secrets not set', { status: 500 });
+    }
+    const bodyText = await request.text();
+    const ok = await verifyLineSignature(bodyText, request.headers.get('X-Line-Signature'), env.LINE_CHANNEL_SECRET);
+    if (!ok) return new Response('bad signature', { status: 401 });
+
+    let body;
+    try { body = JSON.parse(bodyText); } catch (e) { return new Response('bad json', { status: 400 }); }
+
+    for (const event of body.events || []) {
+        if (event.type !== 'message' || !event.message || event.message.type !== 'text' || !event.replyToken) continue;
+        const replyText = await handleLineCommand(env, event.message.text);
+        if (replyText) await lineReply(env, event.replyToken, replyText);
+    }
+    // LINE 只要求回 200；後台「Verify」按鈕送的是空 events，也會走到這裡。
+    return new Response('OK', { status: 200 });
+}
+
+async function verifyLineSignature(bodyText, signature, secret) {
+    if (!signature) return false;
+    const enc = new TextEncoder();
+    const key = await crypto.subtle.importKey('raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+    const mac = new Uint8Array(await crypto.subtle.sign('HMAC', key, enc.encode(bodyText)));
+    let bin = '';
+    for (const b of mac) bin += String.fromCharCode(b);
+    const expected = btoa(bin);
+    if (expected.length !== signature.length) return false;
+    let diff = 0;
+    for (let i = 0; i < expected.length; i++) diff |= expected.charCodeAt(i) ^ signature.charCodeAt(i);
+    return diff === 0;
+}
+
+async function lineReply(env, replyToken, text) {
+    await fetch('https://api.line.me/v2/bot/message/reply', {
+        method: 'POST',
+        headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${env.LINE_CHANNEL_ACCESS_TOKEN}`,
+        },
+        body: JSON.stringify({ replyToken, messages: [{ type: 'text', text: text.slice(0, 4900) }] }),
+    });
+}
+
+// 回傳要回覆的文字；不是指令就回 null（bot 不出聲）。
+async function handleLineCommand(env, rawText) {
+    const text = String(rawText || '').trim();
+    if (/^(禁用名單|記點名單)$/.test(text)) return await lineListBans(env);
+
+    const cancel = /^取消記點/.test(text);
+    if (!cancel && !/^記點/.test(text)) return null;
+
+    const cards = [...new Set([...text.matchAll(CARD_RE)].map(m => m[1].toUpperCase()))];
+    if (cards.length === 0) {
+        // 只有單打「記點」才提示格式；像「記點了嗎」這種聊天就不出聲。
+        if (!/^(取消)?記點$/.test(text)) return null;
+        return cancel
+            ? '要取消哪張卡？請打「取消記點 CK12345」'
+            : '要記哪張卡？請打「記點 CK12345」（可加日期，例如「記點 CK12345 12/21」）';
+    }
+
+    const players = await loadSitePlayers();
+    const records = await loadBanRecords(env);
+    const today = taipeiToday();
+    const lines = [];
+
+    if (cancel) {
+        for (const card of cards) {
+            const idx = findLastIndex(records, r => cardOf(r.playerId) === card && r.availDate > today);
+            if (idx === -1) { lines.push(`${card}：目前沒有禁用中的紀錄`); continue; }
+            const [removed] = records.splice(idx, 1);
+            lines.push(`已取消 ${removed.playerLabel} 的記點`);
+        }
+        await saveBanRecords(env, records);
+        return lines.join('\n');
+    }
+
+    const banDate = parseMonthDay(text, today) || today;
+    const availDate = addDays(banDate, BAN_DAYS);
+    let changed = false;
+    for (const card of cards) {
+        const player = players.find(p => cardOf(p.id) === card);
+        // 名單有抓到卻找不到這張卡 → 多半是打錯，不記。名單抓不到時才只用卡號記。
+        if (!player && players.length > 0) { lines.push(`網站名單裡找不到 ${card}，沒有記點，請確認卡號`); continue; }
+        const label = player ? `${player.label}（${card}）` : card;
+        const active = records.find(r => cardOf(r.playerId) === card && r.availDate > today);
+        if (active) { lines.push(`${label} 已經在禁用中，${fmtMD(active.availDate)} 可再用`); continue; }
+        records.push({
+            id: `${Date.now()}${lines.length}`,
+            playerId: player ? player.id : card,
+            playerLabel: player ? player.label : card,
+            banDate,
+            availDate,
+            source: 'line',
+        });
+        changed = true;
+        lines.push(`已記點：${label}，${fmtMD(availDate)} 可再用`);
+    }
+    if (changed) await saveBanRecords(env, records);
+    return lines.join('\n');
+}
+
+async function lineListBans(env) {
+    const today = taipeiToday();
+    const active = (await loadBanRecords(env)).filter(r => r.availDate > today);
+    if (active.length === 0) return '目前沒有禁用中的卡';
+    return '目前禁用中：\n' + active
+        .map(r => `${r.playerLabel}${r.playerLabel === cardOf(r.playerId) ? '' : `（${cardOf(r.playerId)}）`} ${fmtMD(r.availDate)} 可再用`)
+        .join('\n');
+}
+
+async function loadBanRecords(env) {
+    const raw = await env.BALL_KV.get(BAN_RECORDS_KV_KEY);
+    return raw ? JSON.parse(raw) : [];
+}
+
+async function saveBanRecords(env, records) {
+    await env.BALL_KV.put(BAN_RECORDS_KV_KEY, JSON.stringify(records));
+}
+
+// 從網站 index.html 抓 players 名單；抓不到就回空陣列（仍可用卡號記點）。
+async function loadSitePlayers() {
+    try {
+        const resp = await fetch(SITE_INDEX_URL, { cf: { cacheTtl: 300 } });
+        if (!resp.ok) return [];
+        return parsePlayersFromHtml(await resp.text());
+    } catch (e) {
+        return [];
+    }
+}
+
+function parsePlayersFromHtml(html) {
+    const start = html.indexOf('const players = [');
+    if (start === -1) return [];
+    const end = html.indexOf('];', start);
+    const block = html.slice(start, end);
+    const players = [];
+    for (const m of block.matchAll(/id:\s*"([^"]+)"\s*,\s*label:\s*"([^"]+)"/g)) {
+        players.push({ id: m[1], label: m[2] });
+    }
+    return players;
+}
+
+// 卡號 = playerId 前 7 碼（例如 CK17678廖顯德467 → CK17678）
+function cardOf(playerId) {
+    return String(playerId || '').slice(0, 7).toUpperCase();
+}
+
+function taipeiToday() {
+    return new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
+}
+
+function addDays(dateStr, n) {
+    const d = new Date(dateStr + 'T00:00:00Z');
+    d.setUTCDate(d.getUTCDate() + n);
+    return d.toISOString().slice(0, 10);
+}
+
+// 「12/21」→ 今年的日期；如果比今天晚超過 30 天，當成去年（例如 1 月初打 12/31）。
+function parseMonthDay(text, today) {
+    const m = text.match(/(?:^|[^\d])(\d{1,2})\/(\d{1,2})(?!\d)/);
+    if (!m) return null;
+    const month = Number(m[1]), day = Number(m[2]);
+    if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+    let year = Number(today.slice(0, 4));
+    let candidate = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    if (candidate > addDays(today, 30)) {
+        year -= 1;
+        candidate = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    }
+    return candidate;
+}
+
+function fmtMD(dateStr) {
+    const d = new Date(dateStr + 'T00:00:00Z');
+    const wd = ['日', '一', '二', '三', '四', '五', '六'][d.getUTCDay()];
+    return `${d.getUTCMonth() + 1}/${d.getUTCDate()}（週${wd}）`;
+}
+
+function findLastIndex(arr, fn) {
+    for (let i = arr.length - 1; i >= 0; i--) if (fn(arr[i])) return i;
+    return -1;
 }
 
 async function updateBallStock(env, body, origin) {
