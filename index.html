@@ -3302,6 +3302,7 @@
             const todayStr = localDateStr(new Date());
             const bannedBeforeToday = p => banRecordsCache.some(r => r.playerId.slice(0, 7) === p.id.slice(0, 7) && r.banDate < todayStr && r.availDate > todayStr);
             let changed = false;
+            let fill1830 = 0;
 
             if (notice && notice.manual && notice.at && notice.at !== manualAppliedAt) {
                 manualAppliedAt = notice.at;
@@ -3328,6 +3329,8 @@
                     let heads = notice && notice.head ? notice.head.map(findP).filter(p => p && !isSelfHead(p)) : [];
                     if (!heads.length) heads = freeHeads().slice(0, 2);
                     heads.forEach(p => placePlayer(p.id, AUTO_HEAD_SLOT));
+                    // 人頭卡不夠兩張：18:30 由最早 +1 的人補位（bot 的通知有排的話照 bot）
+                    if (!(notice && notice.slots && notice.slots[AUTO_HEAD_SLOT])) fill1830 = Math.max(0, 2 - heads.length);
                     changed = changed || heads.length > 0;
                 }
             }
@@ -3346,7 +3349,9 @@
                     changed = true;
                 }
                 if (playerStatus[p.id] || (isSelfHead(p) ? bannedBeforeToday(p) : activeBannedIds.has(p.id.slice(0, 7)))) continue;
-                const t = noticeSlotOf(p.id) || times.find(x => x >= AUTO_FIRST_SLOT && (assignments[x] || []).length < 2);
+                let t = noticeSlotOf(p.id);
+                if (!t && fill1830 > 0) { t = AUTO_HEAD_SLOT; fill1830--; }
+                if (!t) t = times.find(x => x >= AUTO_FIRST_SLOT && (assignments[x] || []).length < 2);
                 if (!t) continue;
                 placePlayer(p.id, t);
                 changed = true;

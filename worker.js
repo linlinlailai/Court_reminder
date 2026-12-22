@@ -1432,7 +1432,7 @@ const noticeKey = date => `line_notice:${date}`;
 function renderNotice(head, slots, courts = {}) {
     let notice = NOTICE_HEADER;
     const all = { ...slots };
-    if (head.length) all[HEAD_CARD_SLOT] = head;
+    if (head.length) all[HEAD_CARD_SLOT] = [...head, ...(slots[HEAD_CARD_SLOT] || [])];
     for (const t of Object.keys(all).sort()) if (all[t].length) notice += `\n${t}${courts[t] ? ' ' + courts[t] : ''}\n` + all[t].join('\n');
     return notice;
 }
@@ -1494,6 +1494,21 @@ async function buildNotice(env, fresh = false) {
     const want = new Set(toPlace.map(p => p.id));
     const slots = {};
     const placed = new Set();
+    // 人頭卡不夠兩張：18:30 由最早 +1 的人補位（之前補過的保留）
+    const fillNeed = PER_SLOT - pair.length;
+    const fillers = [];
+    if (fillNeed > 0) {
+        for (const id of ((prev && prev.slots && prev.slots[HEAD_CARD_SLOT]) || [])) {
+            if (fillers.length < fillNeed && want.has(id) && !placed.has(id)) { fillers.push(id); placed.add(id); }
+        }
+        // 已經排在別的時段的人不拉回來（例如說過 18:30 不行、被改到後面的人）
+        const prevPlaced = new Set(Object.values((prev && prev.slots) || {}).flat());
+        for (const p of toPlace) {
+            if (fillers.length >= fillNeed) break;
+            if (!placed.has(p.id) && !prevPlaced.has(p.id)) { fillers.push(p.id); placed.add(p.id); }
+        }
+        if (fillers.length) slots[HEAD_CARD_SLOT] = fillers;
+    }
     for (const t of playerSlots) {
         slots[t] = ((prev && prev.slots && prev.slots[t]) || []).filter(id => want.has(id) && !placed.has(id));
         slots[t].forEach(id => placed.add(id));
@@ -1507,6 +1522,7 @@ async function buildNotice(env, fresh = false) {
     const head = pair.map(p => p.id);
     await kvPutJson(env, noticeKey(today), { slots, head });
     const notice = renderNotice(head, slots);
+    const fillerNames = fillers.map(id => (players.find(p => p.id === id) || {}).label || id);
 
     // 3. 新挑的人頭卡記點（和網站同一規則：今天起禁用，第 8 天可再用）
     const availDate = addDays(today, BAN_DAYS);
@@ -1523,7 +1539,8 @@ async function buildNotice(env, fresh = false) {
         notes.push(`${HEAD_CARD_SLOT} 人頭卡：${pair.map(p => p.label).join('、')}` +
             (newly.length ? `，已記點，${fmtMD(availDate)} 可再用` : '，今天已經記過點'));
     }
-    if (pair.length < PER_SLOT) notes.push(`可用的人頭卡只有 ${pair.length} 張，${HEAD_CARD_SLOT} 不夠兩位`);
+    if (pair.length < PER_SLOT) notes.push(`可用的人頭卡只有 ${pair.length} 張` +
+        (fillerNames.length ? `，${HEAD_CARD_SLOT} 由最早 +1 的 ${fillerNames.join('、')} 補位` : `，${HEAD_CARD_SLOT} 不夠兩位`));
     if (toPlace.length === 0 && unmatched.length === 0) notes.push('今天還沒有人 +1，所以只排了 18:30 的人頭卡');
     if (unmatched.length) notes.push(`還沒對應、沒排進去：${unmatched.join('、')}（團主配好後再打一次「生通知」）`);
     if (skippedBanned.length) notes.push(`禁用中、沒排：${skippedBanned.map(p => p.label).join('、')}`);
