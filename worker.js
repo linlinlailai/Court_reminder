@@ -966,7 +966,7 @@ const HELP_TEXT = '我是可愛球經 🏸 我會這些：\n' +
     '• 想讓某張貼圖也算 +1：長按那張貼圖按「回覆」，打「算+1」；+2 的貼圖打「算+2」（取消打「取消貼圖」）\n' +
     '\n【排場地】\n' +
     '• 生通知（或排名單）：排好搶場地名單，18:30 自動排兩張可用的人頭卡，並自動設成禁用\n' +
-    '• 排到的時間不行：說「這時間我不行」「要更晚」或「7:30可以」，我幫你換\n' +
+    '• 排到的時間不行：說「這時間我不行」「要更晚」或「7:30可以」，我幫你換（14:00 後換的，記得在時段前一小時打給場館改）\n' +
     '• 直接貼改好的名單（時段＋卡號），我會照那份排\n' +
     '\n【記點】\n' +
     '• 記點 名字：今天起禁用，第 8 天可再用（可加日期，例如「記點 裕生 12/21」）\n' +
@@ -2060,7 +2060,19 @@ async function maybeReschedule(env, userId, text) {
     (state.slots[dest] = state.slots[dest] || []).push(myId);
     await kvPutJson(env, noticeKey(today), state);
     const lonely = state.slots[current].length === 1 ? `（${current} 剩一位）` : '';
-    return [`已幫 ${name} 從 ${current} 改到 ${dest}${lonely}`, renderNotice(state.head || [], state.slots, state.courts)];
+    return [`已幫 ${name} 從 ${current} 改到 ${dest}${lonely}` + callGymReminder(current, dest), renderNotice(state.head || [], state.slots, state.courts)];
+}
+
+// 14:00 起大家就打電話約場地了，之後改時間要提醒：在時段前一小時打去場館改
+function callGymReminder(from, to) {
+    const now = new Date(Date.now() + 8 * 3600 * 1000);
+    const nowMin = now.getUTCHours() * 60 + now.getUTCMinutes();
+    if (nowMin < 14 * 60) return '';
+    const toMin = t => { const [h, m] = t.split(':').map(Number); return h * 60 + m; };
+    const deadline = Math.min(toMin(from), toMin(to)) - 60;
+    const hhmm = m => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+    if (nowMin >= deadline) return '\n📞 場地已經約好了，而且離時段不到一小時，請馬上打 03-560-1068 跟場館改時間';
+    return `\n📞 場地 14:00 已經約好了，記得在 ${hhmm(deadline)} 前打 03-560-1068 跟場館改時間`;
 }
 
 // === 網站「LINE 配對」分頁 API ===
