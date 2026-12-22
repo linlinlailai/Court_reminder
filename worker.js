@@ -988,8 +988,8 @@ async function handleLineEventCore(env, event) {
     if (msg.type === 'sticker') {
         const stickers = await kvGetJson(env, KV_STICKERS, []);
         if (userId && stickers.some(s => s.packageId === msg.packageId && s.stickerId === msg.stickerId)) {
-            await addSignup(env, { userId, groupId, msgId: msg.id, via: 'sticker' });
-            return await unbanSelfHead(env, userId);
+            const res = await addSignup(env, { userId, groupId, msgId: msg.id, via: 'sticker' });
+            return joinLines(signupConfirm(res), await unbanSelfHead(env, userId));
         }
         return null;
     }
@@ -1073,8 +1073,8 @@ async function handleLineEventCore(env, event) {
     const dayWord = day ? '明天' : '';
     // -1：取消自己今天（或明天）的報名
     if (/^(我也?|今天|今晚|我今天|今天我)?-1$/.test(sc)) {
-        await removeSignup(env, userId, day);
-        return null;
+        const n = await removeSignup(env, userId, day);
+        return await minusConfirm(env, n, await nameOfUser(env, userId, groupId), day);
     }
     // 富翔-1、富翔也-1：幫別人取消（誰報的都取消，跟幫人 +1 一樣大家都可以）
     const proxyOut = sc.match(/^(.+?)也?-1$/);
@@ -1090,13 +1090,14 @@ async function handleLineEventCore(env, event) {
             return rawName.length <= 6 ? `名單裡找不到「${rawName}」，要幫誰 -1？請打網站上的名字` : null;
         }
         const n = await removePlayerSignups(env, matches[0], day);
-        if (n === 0) return `${fullNameOf(matches[0])}${dayWord || '今天'}本來就沒有報名`;
-        return bySound ? `已取消${fullNameOf(matches[0])}${dayWord}的報名（「${rawName}」照讀音對到）` : null;
+        return joinLines(await minusConfirm(env, n, shortName(matches[0].label), day), bySound ? `（「${rawName}」照讀音對到${fullNameOf(matches[0])}）` : null);
     }
     // +1 / ++ / 我也+1；開團問「打球嗎」「打球不？」的人也算 +1
     if (/^(我也?)?(\+1|\+\+)$/.test(sc) || /^(今天|今晚)?(有人)?(要)?打球(嗎|不|嘛|ㄇ|沒|否)[?？!！~～]*$/.test(sc)) {
-        await addSignup(env, { userId, groupId, msgId: msg.id, via: 'text', date: day });
-        return day ? null : await unbanSelfHead(env, userId);
+        const res = await addSignup(env, { userId, groupId, msgId: msg.id, via: 'text', date: day });
+        // 已經報過名的人再問「打球嗎」只是在問大家，不用回「已經報名過了」
+        const opener = !/(\+1|\+\+)/.test(sc);
+        return joinLines(opener && res && res.status === 'already' ? null : signupConfirm(res), day ? null : await unbanSelfHead(env, userId));
     }
     // Will 也+1、德謙+1：幫別人報名
     const proxy = sc.match(/^(.+?)也?(\+1|\+\+)$/);
@@ -1112,8 +1113,8 @@ async function handleLineEventCore(env, event) {
         if (matches.length === 0) {
             return rawName.length <= 6 ? `名單裡找不到「${rawName}」，要幫誰 +1？請打網站上的名字` : null;
         }
-        await addSignup(env, { userId, groupId, msgId: msg.id, via: 'proxy', player: matches[0], date: day });
-        return bySound ? `已幫${fullNameOf(matches[0])}報名${dayWord}（「${rawName}」照讀音對到）` : null;
+        const res = await addSignup(env, { userId, groupId, msgId: msg.id, via: 'proxy', player: matches[0], date: day });
+        return joinLines(signupConfirm(res), bySound ? `（「${rawName}」照讀音對到${fullNameOf(matches[0])}）` : null);
     }
     return null;
 }
@@ -1406,7 +1407,7 @@ async function lineDisplayName(env, groupId, userId) {
 
 async function addSignup(env, { userId, groupId, msgId, via, player = null, rawName = null, date = null }) {
     const today = date || taipeiToday();
-    if (via !== 'proxy' && (await kvGetJson(env, KV_IGNORED, {}))[userId]) return; // 不是球員的人不算
+    if (via !== 'proxy' && (await kvGetJson(env, KV_IGNORED, {}))[userId]) return null; // 不是球員的人不算
     if (!player && !rawName) {
         const members = await kvGetJson(env, KV_MEMBERS, {});
         if (members[userId]) player = { id: members[userId].playerId, label: members[userId].label };
@@ -1416,15 +1417,50 @@ async function addSignup(env, { userId, groupId, msgId, via, player = null, rawN
     if (rawName) entry.rawName = rawName;
     const existing = await loadSignups(env, today);
     // 已經報名過就不重複；但別人幫他 +1 過、現在他本人 +1，還是要記（人頭卡本人 +1 才算真的來打）
-    if (existing.some(s => signupKey(s) === signupKey(entry) && !(s.via === 'proxy' && via !== 'proxy'))) return;
+    const pos = () => existing.findIndex(s => signupKey(s) === signupKey(entry)) + 1;
+    const name = player ? shortName(player.label) : rawName;
+    if (existing.some(s => signupKey(s) === signupKey(entry) && !(s.via === 'proxy' && via !== 'proxy'))) {
+        return { status: 'already', name: name || (await lineDisplayName(env, groupId, userId)) || '你', pos: pos(), total: existing.length, date: today };
+    }
     if (!player && !rawName) entry.displayName = await lineDisplayName(env, groupId, userId);
     await saveSignup(env, today, entry);
+    const after = await loadSignups(env, today);
+    const p = after.findIndex(s => signupKey(s) === signupKey(entry)) + 1;
+    return { status: 'added', name: name || entry.displayName || '你', pos: p || after.length, total: after.length, date: today };
+}
+
+// +1 成功就回一句，讓大家知道有報到（回覆不用錢，不佔訊息額度）
+function signupConfirm(res) {
+    if (!res) return null;
+    const dayWord = res.date === taipeiToday() ? '今天' : '明天';
+    if (res.status === 'already') return `${res.name} ${dayWord}已經報名過了（第 ${res.pos} 位）`;
+    return `✅ ${res.name} 報名成功（${dayWord}第 ${res.pos} 位）`;
+}
+
+async function minusConfirm(env, n, name, date) {
+    const day = date || taipeiToday();
+    const dayWord = day === taipeiToday() ? '今天' : '明天';
+    if (!n) return `${name} ${dayWord}本來就沒有報名`;
+    const left = (await loadSignups(env, day)).length;
+    return `已取消 ${name} ${dayWord}的報名（${dayWord}還有 ${left} 位）`;
+}
+
+async function nameOfUser(env, userId, groupId) {
+    const m = (await kvGetJson(env, KV_MEMBERS, {}))[userId];
+    if (m && m.label) return shortName(m.label);
+    return (await lineDisplayName(env, groupId, userId)) || '你';
+}
+
+function joinLines(...parts) {
+    const out = parts.filter(Boolean);
+    return out.length ? out.join('\n') : null;
 }
 
 async function removeSignup(env, userId, date = null) {
     const day = date || taipeiToday();
     const keys = (await loadSignups(env, day, false)).filter(s => s.userId === userId && s.via !== 'proxy').map(s => s.key);
     await deleteSignupKeys(env, day, keys);
+    return keys.length;
 }
 
 // 幫別人 -1：這個人今天所有的報名（自己 +1、別人幫他 +1、貼圖）都取消，回傳取消幾筆
