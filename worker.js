@@ -821,7 +821,7 @@ async function updateBallStock(env, body, origin) {
 // LINE 帳號 ↔ 球員的對應由團主在網站上配對（POST /line-signups/bind），配一次就記住。
 // 團主自己要先綁：私訊 bot 打「我是 CK17671」（只有卡號還沒被綁過時才有效）。
 // 只有團主（ADMIN_CARDS 裡的卡綁定的 LINE 帳號）能做：
-//   生通知                     → 回覆今天的場地通知（見下面 buildNotice）
+//   重新生通知                 → 今天的通知全部重排（「生通知」大家都可以打，見下面 buildNotice）
 //   長按貼圖「回覆」打「算+1」 → 以後這張貼圖算報名；「取消貼圖」反過來
 // 時間＋場地的回覆（730a、6:30 b、19:30 A）是搶到場地的回報，不算報名。
 // bot 不會主動發訊息，只在指令時回覆（回覆不算 LINE 免費額度）。
@@ -871,9 +871,11 @@ async function handleLineEvent(env, event) {
     if (banReply !== null) return banReply;
 
     if (/^報名名單$/.test(compact)) return await lineListSignups(env);
-    if (/^(重新)?生通知$/.test(compact)) {
-        if (!(await isAdmin(env, userId))) return '只有團主可以生通知';
-        return await buildNotice(env, userId, compact.startsWith('重新'));
+    // 生通知：大家都可以；重新生通知（全部重排）只有團主可以
+    if (/^生通知$/.test(compact)) return await buildNotice(env, false);
+    if (/^重新生通知$/.test(compact)) {
+        if (!(await isAdmin(env, userId))) return '只有團主可以重新生通知';
+        return await buildNotice(env, true);
     }
 
     // 已經排進今天通知的人說時間不行／要晚一點／改幾點 → 幫他重排
@@ -1091,9 +1093,9 @@ async function deleteLineSignup(env, date, id, origin) {
 }
 
 // === LINE 秘書：生通知 ===
-// 團主私訊 bot（或在群組）打「生通知」：
+// 任何人在群組或私訊 bot 打「生通知」（同一天再打不會重複記點、也不會打亂已排好的位置）：
 //   1. 18:30 排兩張可用的人頭卡（今天已經用過的會沿用；不夠時從沒在禁用中的人頭卡挑「最久沒用過」的），並幫它們記點
-//   2. 今天 +1 的人（團主自己排第一個）照報名順序，兩個一組排進 19:00、19:30、20:00…
+//   2. 團主（ADMIN_CARDS）固定排第一個，接著今天 +1 的人照報名順序，兩個一組排進 19:00、19:30、20:00…
 //   3. 回兩則訊息：第一則是可以直接轉貼的通知，第二則是說明（誰記點了、誰沒對應、誰禁用中沒排）
 const NOTICE_HEADER = '麻煩14:00幫忙一起搶場地\n03-560-1068\n場地預約順序ABCD';
 const HEAD_CARD_SLOT = '18:30';
@@ -1113,7 +1115,7 @@ function renderNotice(head, slots) {
     return notice;
 }
 
-async function buildNotice(env, requesterId, fresh = false) {
+async function buildNotice(env, fresh = false) {
     const today = taipeiToday();
     const site = await loadSiteData();
     const players = site.players;
@@ -1137,8 +1139,8 @@ async function buildNotice(env, requesterId, fresh = false) {
     const members = await kvGetJson(env, KV_MEMBERS, {});
     const signups = await loadSignups(env, today);
     const order = [];
-    const req = members[requesterId] && players.find(p => cardOf(p.id) === cardOf(members[requesterId].playerId));
-    if (req) order.push(req);
+    // 團主（ADMIN_CARDS）固定排第一個，不用 +1
+    for (const p of players) if (ADMIN_CARDS.includes(cardOf(p.id)) && !order.includes(p)) order.push(p);
     const unmatched = [];
     for (const s of signups) {
         const p = s.playerId && players.find(x => cardOf(x.id) === cardOf(s.playerId));
@@ -1182,7 +1184,6 @@ async function buildNotice(env, requesterId, fresh = false) {
             (newly.length ? `，已記點，${fmtMD(availDate)} 可再用` : '，今天已經記過點'));
     }
     if (pair.length < PER_SLOT) notes.push(`可用的人頭卡只有 ${pair.length} 張，${HEAD_CARD_SLOT} 不夠兩位`);
-    if (!req) notes.push('你的 LINE 還沒綁定，所以沒把你排進去（私訊我「我是 你的卡號」）');
     if (toPlace.length === 0) notes.push('今天還沒有對得到的人 +1');
     if (unmatched.length) notes.push(`還沒對應、沒排進去：${unmatched.join('、')}（到網站配對後再打一次「生通知」）`);
     if (skippedBanned.length) notes.push(`禁用中、沒排：${skippedBanned.map(p => p.label).join('、')}`);
