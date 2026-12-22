@@ -2980,7 +2980,7 @@
             const sortedTimes = Object.keys(assignments).sort();
             sortedTimes.forEach(time => {
                 if (assignments[time] && assignments[time].length > 0) {
-                    message += time + "\n";
+                    message += time + (slotCourts[time] ? ' ' + slotCourts[time] : '') + "\n";
                     assignments[time].forEach(playerId => {
                         message += playerId + "\n";
                     });
@@ -3265,6 +3265,9 @@
         const AUTO_HEAD_SLOT = '18:30';
         const autoPlaced = new Set();
         let headAutoDone = false;
+        // 群組裡有人貼了自己改好的名單（bot 存成 manual）：照那份排，時段後面的場地字母（18:30 B）也帶進通知
+        let manualAppliedAt = null;
+        let slotCourts = {};
 
         // 自己 +1 的球員卡號（別人幫忙 +1 的不算）；人頭卡本人 +1 就照一般人排、不記點
         function selfSignedCards() {
@@ -3299,6 +3302,25 @@
             const todayStr = localDateStr(new Date());
             const bannedBeforeToday = p => banRecordsCache.some(r => r.playerId.slice(0, 7) === p.id.slice(0, 7) && r.banDate < todayStr && r.availDate > todayStr);
             let changed = false;
+
+            if (notice && notice.manual && notice.at && notice.at !== manualAppliedAt) {
+                manualAppliedAt = notice.at;
+                for (const key in assignments) delete assignments[key];
+                for (const key in playerStatus) delete playerStatus[key];
+                Object.keys(notice.slots || {}).forEach(t => (notice.slots[t] || []).forEach(id => {
+                    const p = findP(id);
+                    if (p && !playerStatus[p.id]) placePlayer(p.id, t);
+                }));
+                slotCourts = { ...(notice.courts || {}) };
+                // 貼名單之前就 +1 的照名單（沒列上就是被換掉了），之後新 +1 的才自動補
+                signups.forEach(s => {
+                    const p = s.playerId && findP(s.playerId);
+                    if (p && (!s.at || s.at <= notice.at)) autoPlaced.add(p.id);
+                });
+                headAutoDone = true;
+                changed = true;
+                showSuccessMessage('已照群組裡貼的新名單更新');
+            }
 
             if (!headAutoDone && signups.length > 0) {
                 headAutoDone = true;
@@ -3340,6 +3362,8 @@
             for (const key in playerStatus) delete playerStatus[key];
             autoPlaced.clear();
             headAutoDone = false;
+            manualAppliedAt = null;
+            slotCourts = {};
             await autoArrange(todaySignups);
         }
 
@@ -3502,7 +3526,9 @@
                 playerStatus: JSON.parse(JSON.stringify(playerStatus)),
                 output: document.getElementById('output').value,
                 autoPlaced: [...autoPlaced],
-                headAutoDone
+                headAutoDone,
+                manualAppliedAt,
+                slotCourts
             };
             localStorage.setItem(GEN_KEY, JSON.stringify(state));
         }
@@ -3521,6 +3547,8 @@
                 Object.assign(playerStatus, state.playerStatus);
                 (state.autoPlaced || []).forEach(id => autoPlaced.add(id));
                 headAutoDone = !!state.headAutoDone;
+                manualAppliedAt = state.manualAppliedAt || null;
+                slotCourts = state.slotCourts || {};
 
                 // 還原時間按鈕選取狀態
                 if (selectedTime) {
@@ -3578,6 +3606,7 @@
             selectedTime = null;
             for (const key in assignments) delete assignments[key];
             for (const key in playerStatus) delete playerStatus[key];
+            slotCourts = {};
             updatePlayerButtons();
             document.querySelectorAll(".time-buttons button").forEach(b => b.classList.remove("active"));
             document.getElementById("output").value = "";

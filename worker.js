@@ -941,6 +941,13 @@ async function handleLineEvent(env, event) {
     const banReply = await handleLineCommand(env, text);
     if (banReply !== null) return banReply;
 
+    // 有人在群組貼自己改好的名單（時段 + 卡號）：照那份更新今天的安排和人頭卡記點
+    if (/\n/.test(text) && /\d{1,2}[:：]\d{2}/.test(text)) {
+        const site = await loadSiteData();
+        const parsed = site.players.length ? parseScheduleText(text, site.times.length ? site.times : DEFAULT_TIMES, site.players) : null;
+        if (parsed) return await adoptSchedule(env, parsed, site.players);
+    }
+
     if (/^報名名單$/.test(compact)) return await lineListSignups(env);
     // 今天不成團：當天人頭卡不記點（已經記的取消）；「恢復成團」再記回去
     if (RESTORE_GAME_RE.test(compact)) return (await setNoGame(env, false)).reply;
@@ -1368,11 +1375,11 @@ const DEFAULT_TIMES = ['18:00', '18:30', '19:00', '19:30', '20:00', '20:30'];
 // 再打「生通知」會保留已經排好（含重排過）的位置，只把新 +1 的人補進有空位的時段；「重新生通知」才全部重排。
 const noticeKey = date => `line_notice:${date}`;
 
-function renderNotice(head, slots) {
+function renderNotice(head, slots, courts = {}) {
     let notice = NOTICE_HEADER;
     const all = { ...slots };
     if (head.length) all[HEAD_CARD_SLOT] = head;
-    for (const t of Object.keys(all).sort()) if (all[t].length) notice += `\n${t}\n` + all[t].join('\n');
+    for (const t of Object.keys(all).sort()) if (all[t].length) notice += `\n${t}${courts[t] ? ' ' + courts[t] : ''}\n` + all[t].join('\n');
     return notice;
 }
 
@@ -1396,6 +1403,10 @@ async function buildNotice(env, fresh = false) {
     const isBanned = p => bans.some(r => cardOf(r.playerId) === cardOf(p.id) && r.availDate > today);
     const usedToday = p => bans.some(r => cardOf(r.playerId) === cardOf(p.id) && r.banDate === today);
     const lastBan = p => bans.filter(r => cardOf(r.playerId) === cardOf(p.id)).map(r => r.banDate).sort().pop() || '';
+
+    // 今天有人在群組貼了自己改好的名單：照那份，只把之後新 +1 的人補進有空位的時段（「重新生通知」才全部重排）
+    const prevNotice = fresh ? null : await kvGetJson(env, noticeKey(today), null);
+    if (prevNotice && prevNotice.manual) return await buildFromManual(env, prevNotice, players, times, signups, selfHead, isBanned);
 
     // 1. 18:30 人頭卡
     const heads = players.filter(p => p.headCard);
@@ -1495,6 +1506,117 @@ async function unbanSelfHead(env, userId) {
     return `${p.label} 自己 +1 了，今天人頭卡記點已取消；再打一次「生通知」會換別張人頭卡排 18:30`;
 }
 
+// === LINE 秘書：有人在群組貼自己改好的名單 ===
+// 例如有人說不能來，另一個人回覆一份新的名單：
+//   18:30 B / CK17671賴韋伶052 / CK17759陳冠勳033 / 19:00 A / ... / 20:00A / CK17658林裕生734
+// 時段後面可以接場地字母（A、B），要有兩個以上時段、兩個以上的人；時段之間夾一般聊天的句子就不當成名單。
+// 收到後：今天的安排換成這份（網站也會照這份排），名單上的人頭卡記點、不在名單上的人頭卡今天的記點取消
+// （不成團、人頭卡本人 +1 的規則照舊）。都對得到就不回話；有對不到的卡號或禁用中的卡才回一句。
+const SLOT_HEADER_RE = /^(\d{1,2})[:：](\d{2})\s*([A-Da-dＡ-Ｄａ-ｄ])?\s*$/;
+
+function parseScheduleText(text, times, players) {
+    const lines = String(text).split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+    const slots = {}, courts = {}, unknown = [];
+    let cur = null, headers = 0, entries = 0;
+    for (const line of lines) {
+        const h = line.match(SLOT_HEADER_RE);
+        if (h) {
+            let hh = Number(h[1]);
+            if (hh >= 1 && hh <= 11) hh += 12; // 7:30 → 19:30
+            const t = `${String(hh).padStart(2, '0')}:${h[2]}`;
+            if (!times.includes(t)) return null;
+            cur = t; headers++;
+            slots[t] = slots[t] || [];
+            if (h[3]) courts[t] = h[3].normalize('NFKC').toUpperCase();
+            continue;
+        }
+        if (!cur) continue; // 第一個時段前面的說明（像「麻煩14:00幫忙一起搶場地」）不管
+        const cards = [...line.normalize('NFKC').toUpperCase().matchAll(/([A-Z]{2}[0-9A-Z]{5})/g)].map(m => m[1]);
+        let id = null;
+        if (cards.length === 1) {
+            const p = players.find(x => cardOf(x.id) === cards[0]);
+            if (p) id = p.id; else { id = cards[0]; unknown.push(line); }
+        } else if (cards.length === 0 && line.length <= 12) {
+            const { matches, bySound } = findPlayersByName(line, players, null);
+            if (matches.length === 1 && !bySound) id = matches[0].id;
+        }
+        if (!id) return null; // 名單中間夾一般聊天：不是名單
+        if (!slots[cur].includes(id)) slots[cur].push(id);
+        entries++;
+    }
+    if (headers < 2 || entries < 2) return null;
+    for (const t of Object.keys(slots)) if (!slots[t].length) delete slots[t];
+    return { slots, courts, unknown };
+}
+
+async function adoptSchedule(env, parsed, players) {
+    const today = taipeiToday();
+    await kvPutJson(env, noticeKey(today), { slots: parsed.slots, head: [], courts: parsed.courts, manual: true, at: new Date().toISOString() });
+
+    const noGame = !!(await kvGetJson(env, noGameKey(today), null));
+    const signups = await loadSignups(env, today);
+    const selfCards = new Set(signups.filter(s => s.playerId && s.via !== 'proxy').map(s => cardOf(s.playerId)));
+    const listed = new Set(Object.values(parsed.slots).flat().map(cardOf));
+    const heads = players.filter(p => p.headCard);
+    const headByCard = c => heads.find(p => cardOf(p.id) === c);
+    let bans = await loadBanRecords(env);
+    const availDate = addDays(today, BAN_DAYS);
+
+    // 不在名單上（或本人 +1）的人頭卡：今天自動記的點取消（用「記點」指令記的不動）
+    const drop = bans.filter(r => {
+        const p = r.banDate === today && r.source !== 'line' && headByCard(cardOf(r.playerId));
+        return p && (!listed.has(cardOf(p.id)) || selfCards.has(cardOf(p.id)));
+    });
+    bans = bans.filter(r => !drop.includes(r));
+    // 名單上的人頭卡記點（不成團、本人 +1 的不記；之前就禁用中的不重複記）
+    const added = [];
+    const bannedListed = [];
+    for (const c of listed) {
+        const p = players.find(x => cardOf(x.id) === c);
+        if (!p) continue;
+        const active = bans.find(r => cardOf(r.playerId) === c && r.availDate > today);
+        if (active && active.banDate !== today) { bannedListed.push(`${p.label}（${fmtMD(active.availDate)} 可再用）`); continue; }
+        if (!p.headCard || noGame || selfCards.has(c) || active) continue;
+        bans.push({ id: `${Date.now()}${added.length}`, playerId: p.id, playerLabel: p.label, banDate: today, availDate, source: 'notice' });
+        added.push(p.label);
+    }
+    if (drop.length || added.length) await saveBanRecords(env, bans);
+
+    const notes = [];
+    if (parsed.unknown.length) notes.push(`名單裡這幾行對不到網站上的人：${parsed.unknown.join('、')}`);
+    if (bannedListed.length) notes.push(`名單裡這幾張卡還在禁用中：${bannedListed.join('、')}`);
+    if (!notes.length) return null; // 都對得到就不回話
+    return '收到新名單。' + notes.join('\n');
+}
+
+async function buildFromManual(env, prev, players, times, signups, selfHead, isBanned) {
+    const today = taipeiToday();
+    const slots = {};
+    for (const t of Object.keys(prev.slots)) slots[t] = [...prev.slots[t]];
+    const listed = new Set(Object.values(slots).flat().map(cardOf));
+    const playerSlots = times.filter(t => t >= FIRST_PLAYER_SLOT);
+    const added = [], overflow = [], unmatched = [], skipped = [];
+    for (const s of signups) {
+        const p = s.playerId && players.find(x => cardOf(x.id) === cardOf(s.playerId));
+        if (!p) { unmatched.push(s.rawName ? `「${s.rawName}」` : (s.displayName || 'LINE 用戶')); continue; }
+        if (listed.has(cardOf(p.id)) || s.at <= prev.at) continue; // 貼名單之前就 +1 的，照名單（沒列上就是被換掉了）
+        if (p.headCard && !selfHead(p)) continue;
+        if (isBanned(p)) { skipped.push(p.label); continue; }
+        const t = playerSlots.find(x => (slots[x] || []).length < PER_SLOT);
+        if (!t) { overflow.push(p.label); continue; }
+        (slots[t] = slots[t] || []).push(p.id);
+        listed.add(cardOf(p.id));
+        added.push(`${p.label}（${t}）`);
+    }
+    if (added.length) await kvPutJson(env, noticeKey(today), { ...prev, slots });
+    const notes = ['今天照群組裡貼的新名單（要全部重排請團主打「重新生通知」）'];
+    if (added.length) notes.push(`之後新 +1 的已補上：${added.join('、')}`);
+    if (unmatched.length) notes.push(`還沒對應、沒排進去：${unmatched.join('、')}`);
+    if (skipped.length) notes.push(`禁用中、沒排：${skipped.join('、')}`);
+    if (overflow.length) notes.push(`時段不夠、沒排到：${overflow.join('、')}`);
+    return [renderNotice([], slots, prev.courts), notes.join('\n')];
+}
+
 // === LINE 秘書：今天不成團 ===
 // 群組有人說「今天不成團」「流團」「人數不夠」之類的（問句不算），當天的人頭卡就不記點：
 //   已經記的（生通知或網站複製時記的）全部取消，今天之後再生通知也不會記點。
@@ -1535,8 +1657,12 @@ async function setNoGame(env, on, by = 'LINE') {
     const bans = await loadBanRecords(env);
     const availDate = addDays(today, BAN_DAYS);
     const rebanned = [];
-    for (const id of (notice && notice.head) || []) {
-        if (bans.some(r => cardOf(r.playerId) === cardOf(id) && r.banDate === today)) continue;
+    // 群組貼的名單（manual）沒有分 head，名單上的人頭卡都記回去
+    const restoreIds = !notice ? [] : notice.manual
+        ? Object.values(notice.slots || {}).flat().filter(id => headCards.has(cardOf(id)))
+        : (notice.head || []);
+    for (const id of restoreIds) {
+        if (bans.some(r => cardOf(r.playerId) === cardOf(id) && (r.banDate === today || r.availDate > today))) continue; // 今天記過或還在禁用中
         bans.push({ id: `${Date.now()}${rebanned.length}`, playerId: id, playerLabel: labelOf(id), banDate: today, availDate, source: 'notice' });
         rebanned.push(labelOf(id));
     }
@@ -1599,7 +1725,7 @@ async function maybeReschedule(env, userId, text) {
     (state.slots[dest] = state.slots[dest] || []).push(myId);
     await kvPutJson(env, noticeKey(today), state);
     const lonely = state.slots[current].length === 1 ? `（${current} 剩一位）` : '';
-    return [`已幫 ${name} 從 ${current} 改到 ${dest}${lonely}`, renderNotice(state.head || [], state.slots)];
+    return [`已幫 ${name} 從 ${current} 改到 ${dest}${lonely}`, renderNotice(state.head || [], state.slots, state.courts)];
 }
 
 // === 網站「LINE 配對」分頁 API ===
