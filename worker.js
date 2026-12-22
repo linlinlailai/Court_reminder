@@ -120,6 +120,18 @@ export default {
             // === LINE 秘書 ===
             if (url.pathname === '/line-webhook' && request.method === 'POST') return await handleLineWebhook(request, env);
             if (url.pathname === '/line-signups' && request.method === 'GET') return await getLineSignups(env, url, origin);
+            // 網站「LINE 配對」分頁：讀取也要社團密碼（有 LINE 名字和大頭照）
+            if (url.pathname === '/line-members' && request.method === 'GET') {
+                if (request.headers.get('X-Club-Password') !== encodeURIComponent(env.CLUB_PASSWORD || '')) {
+                    return jsonResp({ success: false, error: '社團密碼錯誤', authRequired: true }, origin, 401);
+                }
+                return await getLineMembers(env, origin);
+            }
+            if (url.pathname === '/line-members/pair' && request.method === 'POST') return await pairLineMember(env, await request.json(), origin);
+            if (url.pathname === '/line-members/import' && request.method === 'POST') {
+                const body = await request.json();
+                return jsonResp({ success: true, result: (await adminPairLines(env, String(body.text || ''))) || '沒有看到「LINE名字=名字」的行' }, origin);
+            }
             if (url.pathname === '/line-notice' && request.method === 'GET') {
                 const date = url.searchParams.get('date') || taipeiToday();
                 return jsonResp({ success: true, date, notice: await kvGetJson(env, noticeKey(date), null) }, origin);
@@ -130,7 +142,7 @@ export default {
                 return await deleteLineSignup(env, date, decodeURIComponent(id || ''), origin);
             }
 
-            return jsonResp({ message: 'API ready', endpoints: ['GET /captcha', 'POST /login', 'GET /test', 'GET /ball-purchases', 'POST /ball-purchases', 'DELETE /ball-purchases/:id', 'GET /frequency-tiers', 'POST /frequency-tiers', 'GET /payment-status', 'POST /payment-status', 'GET /ball-inventory', 'POST /ball-inventory/purchase', 'PUT /ball-inventory/purchase/:id', 'DELETE /ball-inventory/purchase/:id', 'POST /ball-inventory/update-stock', 'GET /public-account', 'POST /public-account', 'DELETE /public-account/:id', 'GET /ban-records', 'POST /ban-records', 'DELETE /ban-records/:id', 'POST /line-webhook', 'GET /line-signups', 'GET /line-notice', 'POST /line-signups/bind', 'DELETE /line-signups/:date/:id'] }, origin);
+            return jsonResp({ message: 'API ready', endpoints: ['GET /captcha', 'POST /login', 'GET /test', 'GET /ball-purchases', 'POST /ball-purchases', 'DELETE /ball-purchases/:id', 'GET /frequency-tiers', 'POST /frequency-tiers', 'GET /payment-status', 'POST /payment-status', 'GET /ball-inventory', 'POST /ball-inventory/purchase', 'PUT /ball-inventory/purchase/:id', 'DELETE /ball-inventory/purchase/:id', 'POST /ball-inventory/update-stock', 'GET /public-account', 'POST /public-account', 'DELETE /public-account/:id', 'GET /ban-records', 'POST /ban-records', 'DELETE /ban-records/:id', 'POST /line-webhook', 'GET /line-signups', 'GET /line-notice', 'GET /line-members', 'POST /line-members/pair', 'POST /line-members/import', 'POST /line-signups/bind', 'DELETE /line-signups/:date/:id'] }, origin);
         } catch (error) {
             return jsonResp({ success: false, error: error.message, stack: error.stack }, origin, 500);
         }
@@ -1087,19 +1099,23 @@ async function bindLineUser(env, userId, card, force = false, soundRaw = null, l
 // 配不到的人記在 line_unknown，團主下指令或私訊 bot 時會順便列出來。
 const KV_PENDING = 'line_pending_names'; // { LINE名字小寫: { card, lineName } }
 const KV_UNKNOWN = 'line_unknown';       // { userId: LINE 名字 }
+const KV_IGNORED = 'line_ignored';       // { userId: true } 團主說「不是球員」的人：不列為不認得、+1 也不算
 
 async function autoBindOrRemember(env, event) {
     if (event.type !== 'message' || !event.source || !event.source.userId) return;
     const userId = event.source.userId;
+    const groupId = event.source.groupId || event.source.roomId;
+    const name = await lineDisplayName(env, groupId, userId); // 順便更新名字和大頭照
     const members = await kvGetJson(env, KV_MEMBERS, {});
     if (members[userId]) return;
-    const groupId = event.source.groupId || event.source.roomId;
-    const name = await lineDisplayName(env, groupId, userId);
+    const ignored = await kvGetJson(env, KV_IGNORED, {});
+    if (ignored[userId]) return;
     if (!name) return;
     const pending = await kvGetJson(env, KV_PENDING, {});
     const hit = pending[name.toLowerCase()];
     if (hit) {
-        await bindLineUser(env, userId, hit.card, true);
+        if (hit.ignore) { ignored[userId] = true; await kvPutJson(env, KV_IGNORED, ignored); }
+        else await bindLineUser(env, userId, hit.card, true);
         delete pending[name.toLowerCase()];
         await kvPutJson(env, KV_PENDING, pending);
         const unknown = await kvGetJson(env, KV_UNKNOWN, {});
@@ -1123,6 +1139,16 @@ async function adminPairLines(env, text) {
         const m = line.match(/^\s*(.+?)\s*[=＝]\s*(.+?)\s*$/);
         if (!m) continue;
         const lineName = m[1];
+        const lower0 = lineName.toLowerCase();
+        if (/^(不是球員|不用配|略過)$/.test(m[2])) {
+            const uids0 = Object.keys(names).filter(u => String(names[u]).toLowerCase() === lower0);
+            if (uids0.length === 1) {
+                const ign = await kvGetJson(env, KV_IGNORED, {}); ign[uids0[0]] = true; await kvPutJson(env, KV_IGNORED, ign);
+                if (unknown[uids0[0]]) delete unknown[uids0[0]];
+            } else pending[lower0] = { ignore: true, lineName };
+            out.push(`${lineName} → 不是球員，不用配`);
+            continue;
+        }
         const r = resolveTargets(m[2], players, py);
         if (r.cards.length !== 1) { out.push(`${lineName}：${r.lines[0] || `找不到「${m[2]}」`}`); continue; }
         const player = players.find(p => cardOf(p.id) === r.cards[0]);
@@ -1147,7 +1173,8 @@ async function adminPairLines(env, text) {
 async function unknownList(env) {
     const members = await kvGetJson(env, KV_MEMBERS, {});
     const unknown = await kvGetJson(env, KV_UNKNOWN, {});
-    const left = Object.keys(unknown).filter(u => !members[u]).map(u => unknown[u]);
+    const ignored = await kvGetJson(env, KV_IGNORED, {});
+    const left = Object.keys(unknown).filter(u => !members[u] && !ignored[u]).map(u => unknown[u]);
     if (!left.length) return null;
     return `還不認得這幾位：${left.join('、')}\n私訊我「LINE名字=網站上的名字」就能配好，例如「${left[0]}=裕生」`;
 }
@@ -1199,9 +1226,11 @@ async function saveSignup(env, date, s) {
     await env.BALL_KV.put(`line_signup:${date}:${s.id}`, '', { metadata: meta, expirationTtl: SIGNUP_TTL });
 }
 
+// LINE 名字和大頭照（給網站「LINE 配對」分頁用）。每個人一週最多重新抓一次，改名、換大頭照會跟著更新。
+const KV_PICS = 'line_pics'; // { userId: 大頭照網址 }
 async function lineDisplayName(env, groupId, userId) {
     const names = await kvGetJson(env, KV_NAMES, {});
-    if (names[userId]) return names[userId];
+    if (names[userId] && await env.BALL_KV.get(`line_prof_seen:${userId}`)) return names[userId];
     try {
         const url = groupId
             ? `https://api.line.me/v2/bot/group/${groupId}/member/${userId}`
@@ -1209,18 +1238,25 @@ async function lineDisplayName(env, groupId, userId) {
         const resp = await fetch(url, { headers: { 'Authorization': `Bearer ${env.LINE_CHANNEL_ACCESS_TOKEN}` } });
         if (!resp.ok) return null;
         const prof = await resp.json();
-        if (prof.displayName) {
+        await env.BALL_KV.put(`line_prof_seen:${userId}`, '1', { expirationTtl: 7 * 86400 });
+        if (prof.displayName && names[userId] !== prof.displayName) {
             names[userId] = prof.displayName;
             await kvPutJson(env, KV_NAMES, names);
         }
-        return prof.displayName || null;
+        const pics = await kvGetJson(env, KV_PICS, {});
+        if ((prof.pictureUrl || null) !== (pics[userId] || null)) {
+            if (prof.pictureUrl) pics[userId] = prof.pictureUrl; else delete pics[userId];
+            await kvPutJson(env, KV_PICS, pics);
+        }
+        return prof.displayName || names[userId] || null;
     } catch (e) {
-        return null;
+        return names[userId] || null;
     }
 }
 
 async function addSignup(env, { userId, groupId, msgId, via, player = null, rawName = null }) {
     const today = taipeiToday();
+    if (via !== 'proxy' && (await kvGetJson(env, KV_IGNORED, {}))[userId]) return; // 不是球員的人不算
     if (!player && !rawName) {
         const members = await kvGetJson(env, KV_MEMBERS, {});
         if (members[userId]) player = { id: members[userId].playerId, label: members[userId].label };
@@ -1457,4 +1493,67 @@ async function maybeReschedule(env, userId, text) {
     await kvPutJson(env, noticeKey(today), state);
     const lonely = state.slots[current].length === 1 ? `（${current} 剩一位）` : '';
     return [`已幫 ${name} 從 ${current} 改到 ${dest}${lonely}`, renderNotice(state.head || [], state.slots)];
+}
+
+// === 網站「LINE 配對」分頁 API ===
+// GET /line-members（要社團密碼）→ { members: [{ key, lineName, pictureUrl, playerId, label, status }] }
+//   status：bound 已配對 / unknown 說過話但還不認得 / ignored 不是球員 / pending 先用名字配好、等他第一次說話
+async function getLineMembers(env, origin) {
+    const names = await kvGetJson(env, KV_NAMES, {});
+    const pics = await kvGetJson(env, KV_PICS, {});
+    const members = await kvGetJson(env, KV_MEMBERS, {});
+    const ignored = await kvGetJson(env, KV_IGNORED, {});
+    const pending = await kvGetJson(env, KV_PENDING, {});
+    const players = await loadSitePlayers();
+    const list = [];
+    const uids = new Set([...Object.keys(names), ...Object.keys(members)]);
+    for (const uid of uids) {
+        const m = members[uid];
+        list.push({
+            key: uid, lineName: names[uid] || '（還沒抓到 LINE 名字）', pictureUrl: pics[uid] || null,
+            playerId: m ? m.playerId : null, label: m ? m.label : null,
+            status: m ? 'bound' : ignored[uid] ? 'ignored' : 'unknown',
+        });
+    }
+    for (const lower of Object.keys(pending)) {
+        const pe = pending[lower];
+        const pl = pe.card && players.find(p => cardOf(p.id) === pe.card);
+        list.push({ key: 'name:' + lower, lineName: pe.lineName || lower, pictureUrl: null,
+            playerId: pl ? pl.id : null, label: pl ? pl.label : null, status: pe.ignore ? 'ignored' : 'pending' });
+    }
+    return jsonResp({ success: true, members: list }, origin);
+}
+
+// POST /line-members/pair { key, playerId }：playerId = 球員 id；'__none' = 不是球員；'' = 取消配對
+async function pairLineMember(env, body, origin) {
+    const { key, playerId } = body || {};
+    if (!key) return jsonResp({ success: false, error: '缺少 key' }, origin, 400);
+    const players = await loadSitePlayers();
+    const player = playerId && playerId !== '__none' ? players.find(p => p.id === playerId || cardOf(p.id) === cardOf(playerId)) : null;
+    if (playerId && playerId !== '__none' && !player) return jsonResp({ success: false, error: '找不到這位球員' }, origin, 400);
+    if (key.startsWith('name:')) {
+        const lower = key.slice(5);
+        const pending = await kvGetJson(env, KV_PENDING, {});
+        const lineName = (pending[lower] && pending[lower].lineName) || body.lineName || lower;
+        if (!playerId) delete pending[lower];
+        else if (playerId === '__none') pending[lower] = { ignore: true, lineName };
+        else pending[lower] = { card: cardOf(player.id), lineName };
+        await kvPutJson(env, KV_PENDING, pending);
+        return jsonResp({ success: true }, origin);
+    }
+    const members = await kvGetJson(env, KV_MEMBERS, {});
+    const ignored = await kvGetJson(env, KV_IGNORED, {});
+    const unknown = await kvGetJson(env, KV_UNKNOWN, {});
+    delete ignored[key];
+    if (player) {
+        await bindLineUser(env, key, cardOf(player.id), true);
+        delete unknown[key];
+    } else {
+        delete members[key];
+        await kvPutJson(env, KV_MEMBERS, members);
+        if (playerId === '__none') { ignored[key] = true; delete unknown[key]; }
+    }
+    await kvPutJson(env, KV_IGNORED, ignored);
+    await kvPutJson(env, KV_UNKNOWN, unknown);
+    return jsonResp({ success: true }, origin);
 }

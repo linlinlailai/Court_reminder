@@ -10,7 +10,7 @@ A badminton club (羽球社) management web app for 台元健身中心 (Taiyuan 
 
 This project has no build system. There are only two meaningful files:
 
-- **`index.html`** — The entire frontend: a single-page app with embedded CSS + vanilla JS, organized into 6 emoji tabs.
+- **`index.html`** — The entire frontend: a single-page app with embedded CSS + vanilla JS, organized into 7 emoji tabs.
 - **`worker.js`** — A Cloudflare Worker providing the backend API + KV storage.
 
 The Worker is deployed separately via the Cloudflare dashboard (copy-paste into the web editor). The frontend is served directly from GitHub Pages or as a static file.
@@ -34,7 +34,7 @@ On the frontend, **every write must use `apiWrite(path, options)`, not raw `fetc
 
 ## Frontend Structure (index.html)
 
-Six tabs (previously seven — 🛒 買球記帳 was merged into 💰 分帳計算):
+Seven tabs (🛒 買球記帳 was merged into 💰 分帳計算; 🔗 LINE 配對 was added for the LINE bot):
 
 | Tab | Function | Description |
 |-----|----------|-------------|
@@ -44,12 +44,13 @@ Six tabs (previously seven — 🛒 買球記帳 was merged into 💰 分帳計�
 | 🏆 計分板 | `initScoreboard()` | In-game point tracking (has fullscreen mode) |
 | 💰 分帳計算 | `initSplitCalcTab()` / `initBallInventory()` | Two sub-tabs (see below) |
 | 📒 公帳紀錄 | `initPublicAccountTab()` | Club fund ledger: income/expense records + running balance |
+| 🔗 LINE 配對 | `loadLinePairs()` / `renderLinePairs()` | 連連看: each LINE account the bot has seen (avatar from LINE, cached by the Worker) or pre-paired by name → a player `<select>`; saves on change via `POST /line-members/pair`; bulk paste via `POST /line-members/import`; lists players with no LINE pairing. Reading `GET /line-members` also needs the club password, so it's called through `apiWrite()` |
 
 The page always opens on 📋 通知產生器 — the last-used tab is intentionally **not** remembered.
 
 ### Mobile layout (≤768px)
 
-- **Tab bar:** a sticky 3×2 grid (`.tab-icon` emoji above `.tab-label`). After scrolling down past ~160px, `initCompactTabs()` adds `.compact`, shrinking it to a single thin row of emoji only; it expands again near the top (<40px). The two thresholds are deliberately different to avoid flicker.
+- **Tab bar:** a sticky 4-column grid (7 tabs = 4 + 3) (`.tab-icon` emoji above `.tab-label`). After scrolling down past ~160px, `initCompactTabs()` adds `.compact`, shrinking it to a single thin row of emoji only; it expands again near the top (<40px). The two thresholds are deliberately different to avoid flicker.
 - **Time slot buttons:** all six sit in one row (6-column grid).
 
 ### Fullscreen mode (戰術板 & 計分板)
@@ -117,6 +118,9 @@ const players = [...]; // 34 players: { id: "<card no><name><suffix>", label: "<
 | POST | `/ban-records` | Add a record (`playerId`, `playerLabel`, `banDate`, `availDate`) |
 | DELETE | `/ban-records/:id` | Delete a banned-card record |
 | POST | `/line-webhook` | LINE Messaging API webhook: `記點 <名字或卡號> [M/D]`, `取消記點 <名字或卡號>`, `禁用名單` (ban records; names resolved by `resolveTargets()` / `findPlayersByName()` against label words + full name from the id, then by tone-insensitive Mandarin pronunciation using `pinyin.txt` (served from GitHub Pages, generated with pinyin-pro; a sound match is stated in the reply), ambiguous names get a reply listing the candidates); `+1` / `++` / `<名字>也+1` / openers like `打球嗎` / registered stickers (sign-ups), `-1`, `報名名單`; `我是 <名字或卡號>` (self-bind, only if the card is unbound); admin `LINE名字=球員名字` lines (`adminPairLines()`, bulk, by DM) bind a LINE display name to a player now if that name has posted, else store it in `line_pending_names` so `autoBindOrRemember()` binds it on that person's first message; `誰還沒對應` lists unknown posters, and that list is also appended to the admin's DM replies and to 生通知/報名名單 replies she triggers; the bot never asks people in the group; `生通知` from anyone (`buildNotice()`: 18:30 = two usable head cards, reusing ones already banned today, else least-recently-banned first, and bans them; then today's matched sign-ups (nobody is auto-included) in pairs from 19:00; replies with the notice + a notes message); admin replies `算+1` / `算開團` (same effect) / `取消貼圖` to a sticker; admin-only `重新生通知` rebuilds from scratch. A person already placed in today's notice who says the time doesn't work (`這時間我不行`, `要更晚`, `來不及`) or names a slot (`7:30可以`, `改20:00`) is moved by `maybeReschedule()` and the bot replies with the updated notice. Only replies, never pushes |
+| GET | `/line-members` | **Needs `X-Club-Password` even though it's a GET** (LINE names + avatars + pairings) → `{ members: [{ key, lineName, pictureUrl, playerId, label, status: bound\|unknown\|pending\|ignored }] }`; `key` is the LINE userId, or `name:<lowercased LINE name>` for a pre-pairing |
+| POST | `/line-members/pair` | `{ key, playerId }` — `playerId` a player id, `'__none'` = not a player (ignored), `''` = unpair |
+| POST | `/line-members/import` | `{ text }` — bulk `LINE名字=名字` lines (same as the admin DM), returns the bot's result text |
 | GET | `/line-notice?date=YYYY-MM-DD` | The bot's saved placements for that day (`{ notice: { slots, head } \| null }`) |
 | GET | `/line-signups?date=YYYY-MM-DD` | Today's LINE sign-ups for the site (no LINE userIds returned) |
 | POST | `/line-signups/bind` | `{ date, id, playerId }` — pair a sign-up with a player; for a self sign-up this also binds that LINE user permanently |
@@ -134,6 +138,8 @@ const players = [...]; // 34 players: { id: "<card no><name><suffix>", label: "<
 - `line_names` — `{ userId: displayName }` cache from the LINE group-member profile API.
 - `line_pending_names` — `{ displayNameLower: { card, lineName } }` pairings waiting for that person's first message.
 - `line_unknown` — `{ userId: displayName }` people who posted but aren't bound.
+- `line_ignored` — `{ userId: true }` marked 不是球員: not listed as unknown, their +1s are ignored.
+- `line_pics` — `{ userId: pictureUrl }` LINE avatars; with `line_names` refreshed at most weekly per user (`line_prof_seen:<userId>`, TTL 7 days). Avatars are never committed to the (public) repo.
 - `line_stickers` — `[{ packageId, stickerId }]` stickers that count as +1.
 - `line_msg:<messageId>` — one key per received message (TTL 3 days), so reply-based commands can look up the quoted message's author/sticker.
 - `line_notice:<date>` — `{ slots: { 'HH:MM': [playerId] }, head: [playerId] }` today's placements; `生通知` keeps them and only fills in new sign-ups.

@@ -911,6 +911,30 @@
         }
         .player-grid button.signed-up::after { content: ' 🙋'; }
 
+        /* === LINE 連連看 === */
+        .lp-hero p { margin: 6px 0; }
+        .lp-small { font-size: 0.85em; color: #777; }
+        .lp-stats { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+        .lp-stat { background: #f0fbf4; color: #1b7a3d; border-radius: 14px; padding: 4px 12px; font-size: 0.9em; font-weight: bold; }
+        .lp-stat.warn { background: #fff3cd; color: #8a6100; }
+        .lp-list { display: grid; gap: 8px; }
+        .lp-row { display: grid; grid-template-columns: 52px minmax(0, 1fr); gap: 4px 12px; align-items: center; padding: 10px; border-radius: 14px; background: #f8f9ff; border: 2px solid transparent; }
+        .lp-row.unknown { background: #fff8e1; border-color: #f0c000; }
+        .lp-row.ignored { opacity: 0.6; }
+        .lp-row.saved { border-color: #06c755; }
+        .lp-av { width: 52px; height: 52px; border-radius: 50%; object-fit: cover; grid-row: span 2; background: linear-gradient(135deg, #667eea, #06c755); color: white; display: flex; align-items: center; justify-content: center; font-weight: bold; font-size: 1.2em; }
+        .lp-name { font-weight: bold; overflow-wrap: anywhere; }
+        .lp-badge { font-size: 0.72em; font-weight: bold; padding: 1px 8px; border-radius: 10px; margin-left: 6px; vertical-align: middle; background: #e8eaf6; color: #4a5bc4; }
+        .lp-badge.unknown { background: #f0c000; color: #4a3900; }
+        .lp-badge.pending { background: #e0f2ff; color: #0b6aa8; }
+        .lp-badge.dup { background: #e74c3c; color: white; }
+        .lp-row select { width: 100%; font-size: 16px; padding: 8px; border-radius: 10px; border: 1px solid #ccc; background: white; min-height: 42px; }
+        .lp-textarea { width: 100%; box-sizing: border-box; font-size: 16px; padding: 10px; border-radius: 10px; border: 1px solid #ccc; font-family: inherit; }
+        .lp-btn { margin-top: 8px; padding: 10px 20px; border: none; border-radius: 10px; background: #06c755; color: white; font-weight: bold; font-size: 16px; cursor: pointer; }
+        .lp-result { white-space: pre-wrap; background: #f0fbf4; border-radius: 10px; padding: 10px; font-size: 0.9em; }
+        .lp-missing { display: flex; flex-wrap: wrap; gap: 6px; }
+        .lp-missing span { background: #f1f1f1; border-radius: 12px; padding: 3px 10px; font-size: 0.9em; }
+
         /* === 人頭卡區塊 === */
         .head-card-title {
             color: #333;
@@ -1112,10 +1136,10 @@
                 margin: 4px 0 12px;
             }
 
-            /* 分頁列：3×2 小格子，捲動時固定在上方 */
+            /* 分頁列：4 欄小格子（7 個分頁 = 4+3），捲動時固定在上方 */
             .tabs {
                 display: grid;
-                grid-template-columns: repeat(3, 1fr);
+                grid-template-columns: repeat(4, 1fr);
                 gap: 6px;
                 position: sticky;
                 top: 0;
@@ -2237,6 +2261,7 @@
             <button class="tab" onclick="showTab('scoreboard')"><span class="tab-icon">🏆</span> <span class="tab-label">計分板</span></button>
             <button class="tab" onclick="showTab('splitcalc')"><span class="tab-icon">💰</span> <span class="tab-label">分帳計算</span></button>
             <button class="tab" onclick="showTab('publicaccount')"><span class="tab-icon">📒</span> <span class="tab-label">公帳紀錄</span></button>
+            <button class="tab" onclick="showTab('linepair')"><span class="tab-icon">🔗</span> <span class="tab-label">LINE 配對</span></button>
         </div>
 
         <div id="generator" class="tab-content active">
@@ -2256,7 +2281,7 @@
                             <button type="button" class="signup-refresh" onclick="renderSignups()">🔄 重新整理</button>
                         </span>
                     </div>
-                    <div class="signup-hint">+1 的人會自動排進 19:00 起的時段（兩人一組），18:30 自動排兩張可用的人頭卡。點名字＝改到目前選的時段或取消；還沒對應的人（黃色）請私訊 bot「LINE名字=網站上的名字」配一次。</div>
+                    <div class="signup-hint">+1 的人會自動排進 19:00 起的時段（兩人一組），18:30 自動排兩張可用的人頭卡。點名字＝改到目前選的時段或取消；還沒對應的人（黃色）到「🔗 LINE 配對」分頁選一次是誰。</div>
                     <div id="signupList"></div>
                 </div>
                 <div class="player-grid" id="playerButtons"></div>
@@ -2691,6 +2716,29 @@
         </div>
 
         <!-- 公帳紀錄分頁 -->
+        <div id="linepair" class="tab-content">
+            <div class="section lp-hero">
+                <h2>🔗 LINE 連連看</h2>
+                <p>把 LINE 群組裡的人對到網站上的球員，配一次 bot 就認得他：他 +1 會自動排進通知。選完馬上存，不用按儲存。</p>
+                <p class="lp-small">大頭照要等那個人在群組說過話、bot 看過他之後才會出現。這一頁要先答對「團主是誰」才看得到。</p>
+                <div class="lp-stats" id="lpStats"></div>
+            </div>
+            <div class="section">
+                <div class="lp-list" id="lpList"><p class="lp-small">載入中...</p></div>
+            </div>
+            <div class="section">
+                <h2>📋 一次貼上配對表</h2>
+                <p class="lp-small">一行一位「LINE名字=網站上的名字」，例如「Ander$en=冠勳」。還沒在群組說過話的人，等他第一次說話就會自動配好。不是球員就寫「=不是球員」。</p>
+                <textarea id="lpImport" class="lp-textarea" rows="6" placeholder="Ander$en=冠勳&#10;Will Liu=德謙"></textarea>
+                <button type="button" class="lp-btn" onclick="importLinePairs()">匯入</button>
+                <pre class="lp-result" id="lpImportResult" hidden></pre>
+            </div>
+            <div class="section">
+                <h2>🙈 還沒有 LINE 對應的球員</h2>
+                <div class="lp-missing" id="lpMissing"></div>
+            </div>
+        </div>
+
         <div id="publicaccount" class="tab-content">
             <div class="section">
                 <h2>📒 公帳紀錄</h2>
@@ -3130,7 +3178,7 @@
                     const who = document.createElement('span');
                     who.textContent = s.rawName
                         ? `有人幫「${s.rawName}」+1，對不到是誰`
-                        : `${s.displayName || 'LINE 用戶'} 還沒對應，私訊 bot「${s.displayName || 'LINE名字'}=網站上的名字」就能配好`;
+                        : `${s.displayName || 'LINE 用戶'} 還沒對應，到「🔗 LINE 配對」選一次他是誰`;
                     row.appendChild(who);
                     row.appendChild(makeSignupDeleteBtn(s, s.rawName || s.displayName || 'LINE 用戶'));
                     listEl.appendChild(row);
@@ -3211,6 +3259,116 @@
             autoPlaced.clear();
             headAutoDone = false;
             await autoArrange(todaySignups);
+        }
+
+        // === 🔗 LINE 連連看（LINE 帳號 ↔ 球員配對，存在 Cloudflare，bot 和網站共用） ===
+        // 讀取也要社團密碼（有 LINE 名字和大頭照），所以用 apiWrite 帶密碼的 GET。
+        let linePairs = [];
+        const LP_STATUS = { bound: '已配對', unknown: '還不認得', pending: '等他第一次說話', ignored: '不是球員' };
+
+        async function loadLinePairs() {
+            const listEl = document.getElementById('lpList');
+            try {
+                const res = await apiWrite('/line-members', { method: 'GET' });
+                const data = await res.json();
+                if (!data.success) { listEl.innerHTML = '<p class="lp-small">要先答對「團主是誰」才看得到這一頁。</p>'; return; }
+                linePairs = data.members || [];
+            } catch (e) {
+                listEl.innerHTML = '<p class="lp-small">載入失敗（LINE 秘書可能還沒設定好）</p>';
+                return;
+            }
+            renderLinePairs();
+        }
+
+        function renderLinePairs() {
+            const listEl = document.getElementById('lpList');
+            const order = { unknown: 0, pending: 1, bound: 2, ignored: 3 };
+            const rows = [...linePairs].sort((a, b) => (order[a.status] - order[b.status]) || a.lineName.localeCompare(b.lineName));
+            const counts = {};
+            rows.forEach(m => { if (m.playerId) counts[m.playerId.slice(0, 7)] = (counts[m.playerId.slice(0, 7)] || 0) + 1; });
+            listEl.innerHTML = '';
+            if (rows.length === 0) {
+                listEl.innerHTML = '<p class="lp-small">還沒有人。bot 進群組後，有人說話就會出現在這裡；也可以先在下面一次貼上配對表。</p>';
+            }
+            rows.forEach(m => {
+                const row = document.createElement('div');
+                row.className = 'lp-row ' + m.status;
+                let av;
+                if (m.pictureUrl) {
+                    av = document.createElement('img');
+                    av.src = m.pictureUrl;
+                    av.alt = '';
+                    av.referrerPolicy = 'no-referrer';
+                } else {
+                    av = document.createElement('div');
+                    av.textContent = Array.from(m.lineName || '?')[0];
+                }
+                av.className = 'lp-av';
+                const name = document.createElement('div');
+                name.className = 'lp-name';
+                name.textContent = m.lineName;
+                const badge = document.createElement('span');
+                const dup = m.playerId && counts[m.playerId.slice(0, 7)] > 1;
+                badge.className = 'lp-badge ' + (dup ? 'dup' : m.status);
+                badge.textContent = dup ? '重複了' : LP_STATUS[m.status] || m.status;
+                name.appendChild(badge);
+                const sel = document.createElement('select');
+                sel.setAttribute('aria-label', `${m.lineName} 是誰`);
+                sel.innerHTML = '<option value="">— 選他是誰 —</option><option value="__none">不是球員</option>';
+                players.forEach(p => {
+                    const o = document.createElement('option');
+                    o.value = p.id;
+                    o.textContent = `${p.label}（${p.id.slice(7).replace(/[0-9\s]+/g, '')}）${p.headCard ? '・人頭卡' : ''}`;
+                    sel.appendChild(o);
+                });
+                sel.value = m.status === 'ignored' ? '__none' : (players.find(p => m.playerId && p.id.slice(0, 7) === m.playerId.slice(0, 7)) || {}).id || '';
+                sel.onchange = async () => {
+                    sel.disabled = true;
+                    const res = await apiWrite('/line-members/pair', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ key: m.key, playerId: sel.value, lineName: m.lineName })
+                    });
+                    sel.disabled = false;
+                    if (!res.ok) { alert('沒有存成功，請再試一次'); return; }
+                    const p = players.find(x => x.id === sel.value);
+                    m.playerId = p ? p.id : null;
+                    m.status = sel.value === '__none' ? 'ignored' : p ? (m.key.startsWith('name:') ? 'pending' : 'bound') : (m.key.startsWith('name:') ? 'pending' : 'unknown');
+                    renderLinePairs();
+                    const again = [...document.querySelectorAll('#lpList .lp-row')].find(r => r.querySelector('select').getAttribute('aria-label') === `${m.lineName} 是誰`);
+                    if (again) { again.classList.add('saved'); setTimeout(() => again.classList.remove('saved'), 1200); }
+                };
+                row.appendChild(av);
+                row.appendChild(name);
+                row.appendChild(sel);
+                listEl.appendChild(row);
+            });
+            const n = s => rows.filter(m => m.status === s).length;
+            document.getElementById('lpStats').innerHTML =
+                `<span class="lp-stat">已配對 ${n('bound')}</span>` +
+                (n('pending') ? `<span class="lp-stat">等第一次說話 ${n('pending')}</span>` : '') +
+                (n('unknown') ? `<span class="lp-stat warn">還不認得 ${n('unknown')}</span>` : '');
+            const pairedCards = new Set(rows.filter(m => m.playerId && m.status !== 'ignored').map(m => m.playerId.slice(0, 7)));
+            const missing = players.filter(p => !pairedCards.has(p.id.slice(0, 7)));
+            const missEl = document.getElementById('lpMissing');
+            missEl.innerHTML = '';
+            missing.forEach(p => { const sp = document.createElement('span'); sp.textContent = p.label + (p.headCard ? '・人頭卡' : ''); missEl.appendChild(sp); });
+            if (!missing.length) missEl.innerHTML = '<span>全部都配好了 🎉</span>';
+        }
+
+        async function importLinePairs() {
+            const ta = document.getElementById('lpImport');
+            if (!ta.value.trim()) return;
+            const res = await apiWrite('/line-members/import', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ text: ta.value })
+            });
+            const data = await res.json().catch(() => ({}));
+            const out = document.getElementById('lpImportResult');
+            out.hidden = false;
+            out.textContent = data.result || data.error || '沒有存成功';
+            if (data.success) { ta.value = ''; loadLinePairs(); }
         }
 
         // 排人後更新 chip 上的 ✅ 時段（updatePlayerButtons 會呼叫）
@@ -5434,6 +5592,9 @@
             }
             if (tabName === 'publicaccount') {
                 loadPublicAccount();
+            }
+            if (tabName === 'linepair') {
+                loadLinePairs();
             }
         }
 
