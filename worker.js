@@ -941,6 +941,7 @@ const BOT_NAME = '可愛球經';
 const HELP_TEXT = '我是可愛球經 🏸 我會這些：\n' +
     '\n【報名】\n' +
     '• +1、++、我也+1：報名今天\n' +
+    '• +2、+3：自己加帶朋友，bot 會問要幫誰報名，接著打名字就好\n' +
     '• -1：取消自己今天的報名；幫別人取消打「名字-1」，例如「富翔-1」\n' +
     '• 明天+1、明天-1：先報名／取消明天的（要講「明天」才算明天）\n' +
     '• 宇溢也+1：幫別人報名\n' +
@@ -1063,10 +1064,15 @@ async function handleLineEventCore(env, event) {
     }
 
     if (!userId) return null;
+    // 剛剛喊 +2、+3 的人，下一則打的名字就是要幫報名的人
+    if (!/[+-]/.test(compact)) {
+        const plusReply = await handlePlusNames(env, userId, groupId, msg.id, text, compact);
+        if (plusReply) return plusReply;
+    }
     // 明確說「明天」才算明天的報名：明天+1、我明天也+1、宇溢明天+1、明天打球嗎、明天-1（0 點換日不變）
     let day = null;
     let sc = compact;
-    if ((compact.match(/明天/g) || []).length === 1 && /(\+1|\+\+|-1|打球)/.test(compact)) {
+    if ((compact.match(/明天/g) || []).length === 1 && /(\+[1-9２-９]|\+\+|-1|打球)/.test(compact)) {
         day = addDays(taipeiToday(), 1);
         sc = compact.replace('明天', '');
     }
@@ -1098,6 +1104,16 @@ async function handleLineEventCore(env, event) {
         // 已經報過名的人再問「打球嗎」只是在問大家，不用回「已經報名過了」
         const opener = !/(\+1|\+\+)/.test(sc);
         return joinLines(opener && res && res.status === 'already' ? null : signupConfirm(res), day ? null : await unbanSelfHead(env, userId));
+    }
+    // +2、+3、我+2：自己算一位，再問要幫誰報名（他下一則打名字）
+    const plusN = sc.match(/^(我也?)?[+]([2-9２-９])$/);
+    if (plusN) {
+        const n = Number(String(plusN[2]).replace(/[２-９]/, c => String(c.charCodeAt(0) - 0xFF10)));
+        const res = await addSignup(env, { userId, groupId, msgId: msg.id, via: 'text', date: day });
+        const need = n - 1;
+        await env.BALL_KV.put(plusPendingKey(userId), JSON.stringify({ need, date: day || taipeiToday(), at: Date.now() }), { expirationTtl: PLUS_PENDING_TTL });
+        const ask = `還有 ${need} 位要幫誰報名？打他們的名字就好${need > 1 ? '（用空白或頓號隔開）' : ''}`;
+        return joinLines(signupConfirm(res), ask, day ? null : await unbanSelfHead(env, userId));
     }
     // Will 也+1、德謙+1：幫別人報名
     const proxy = sc.match(/^(.+?)也?(\+1|\+\+)$/);
@@ -1427,6 +1443,59 @@ async function addSignup(env, { userId, groupId, msgId, via, player = null, rawN
     const after = await loadSignups(env, today);
     const p = after.findIndex(s => signupKey(s) === signupKey(entry)) + 1;
     return { status: 'added', name: name || entry.displayName || '你', pos: p || after.length, total: after.length, date: today };
+}
+
+// === +2、+3：問要幫誰報名，下一則打的名字就幫他們報 ===
+const PLUS_PENDING_TTL = 15 * 60; // 15 分鐘內打名字才算
+function plusPendingKey(userId) { return `line_plus_pending:${userId}`; }
+
+async function handlePlusNames(env, userId, groupId, msgId, text, compact) {
+    const pending = await kvGetJson(env, plusPendingKey(userId), null);
+    if (!pending) return null;
+    if (/^(算了|不用了?|沒有了?|取消)$/.test(compact)) {
+        await env.BALL_KV.delete(plusPendingKey(userId));
+        return '好，不幫其他人報名了';
+    }
+    // 問句、長句就當聊天，不理（名字等 15 分鐘）
+    if (compact.length > 30 || /[?？]/.test(compact)) return null;
+    const tokens = text.split(/[\s、，,。/／]+/).map(t => t.replace(/也$/, '').trim()).filter(Boolean);
+    if (tokens.length === 0 || tokens.length > pending.need + 2) return null;
+    const players = await loadSitePlayers();
+    const py = await loadPinyin();
+    const added = [], unknown = [], ambiguous = [], sounds = [];
+    for (const t of tokens) {
+        const { matches, bySound } = findPlayersByName(t, players, py);
+        if (matches.length === 1) {
+            const res = await addSignup(env, { userId, groupId, msgId: `${msgId}-${added.length}`, via: 'proxy', player: matches[0], date: pending.date });
+            if (res) added.push(res);
+            if (bySound) sounds.push(`「${t}」照讀音對到${fullNameOf(matches[0])}`);
+        } else if (matches.length > 1) {
+            ambiguous.push(`「${t}」有 ${matches.length} 位：${matches.map(p => `${p.label}（${fullNameOf(p)}）`).join('、')}，請打中文名`);
+        } else {
+            unknown.push(t);
+        }
+    }
+    const dayWord = pending.date === taipeiToday() ? '今天' : '明天';
+    if (added.length === 0 && ambiguous.length === 0) {
+        // 一個都對不到：提醒一次，再對不到就當作他在聊天，不再追問
+        if (pending.warned) { await env.BALL_KV.delete(plusPendingKey(userId)); return null; }
+        await env.BALL_KV.put(plusPendingKey(userId), JSON.stringify({ ...pending, warned: true }), { expirationTtl: PLUS_PENDING_TTL });
+        return `「${unknown.join('、')}」不在名單上。要幫誰報名？請打網站上的名字；不用了打「算了」`;
+    }
+    const fresh = added.filter(r => r.status === 'added');
+    const lines = [];
+    if (fresh.length) lines.push(`✅ 已幫 ${fresh.map(r => r.name).join('、')} 報名（${dayWord}共 ${Math.max(...fresh.map(r => r.total))} 位）`);
+    for (const r of added.filter(r => r.status === 'already')) lines.push(`${r.name} ${dayWord}已經報名過了（第 ${r.pos} 位）`);
+    lines.push(...sounds, ...ambiguous);
+    if (unknown.length) lines.push(`「${unknown.join('、')}」不在名單上，沒有幫他報名（請打網站上的名字，或請團主把他加進網站名單）`);
+    const left = pending.need - added.length;
+    if (left > 0) {
+        await env.BALL_KV.put(plusPendingKey(userId), JSON.stringify({ ...pending, need: left }), { expirationTtl: PLUS_PENDING_TTL });
+        lines.push(`還差 ${left} 位，要幫誰？`);
+    } else {
+        await env.BALL_KV.delete(plusPendingKey(userId));
+    }
+    return lines.join('\n');
 }
 
 // +1 成功就回一句，讓大家知道有報到（回覆不用錢，不佔訊息額度）
