@@ -909,8 +909,6 @@
             padding: 8px 10px;
             font-size: 0.9em;
         }
-        .signup-unmatched select { padding: 5px; border-radius: 6px; border: 1px solid #ccc; font-size: 16px; max-width: 100%; }
-        .signup-unmatched button { padding: 6px 12px; border-radius: 6px; border: none; background: #1b7a3d; color: white; cursor: pointer; }
         .player-grid button.signed-up::after { content: ' 🙋'; }
 
         /* === 人頭卡區塊 === */
@@ -2258,7 +2256,7 @@
                             <button type="button" class="signup-refresh" onclick="renderSignups()">🔄 重新整理</button>
                         </span>
                     </div>
-                    <div class="signup-hint">+1 的人會自動排進 19:00 起的時段（兩人一組），18:30 自動排兩張可用的人頭卡。點名字＝改到目前選的時段或取消；還沒對應的人選一次是誰，之後就認得。</div>
+                    <div class="signup-hint">+1 的人會自動排進 19:00 起的時段（兩人一組），18:30 自動排兩張可用的人頭卡。點名字＝改到目前選的時段或取消；還沒對應的人（黃色）請私訊 bot「LINE名字=網站上的名字」配一次。</div>
                     <div id="signupList"></div>
                 </div>
                 <div class="player-grid" id="playerButtons"></div>
@@ -3131,31 +3129,9 @@
                     row.className = 'signup-unmatched';
                     const who = document.createElement('span');
                     who.textContent = s.rawName
-                        ? `有人幫「${s.rawName}」+1，對不到是誰：`
-                        : `${s.displayName || 'LINE 用戶'} 還沒對應：`;
-                    const sel = document.createElement('select');
-                    sel.innerHTML = '<option value="">-- 選擇是誰 --</option>';
-                    players.forEach(p => {
-                        const o = document.createElement('option');
-                        o.value = p.id;
-                        o.textContent = `${p.label}（${p.id.slice(0, 7)}）`;
-                        sel.appendChild(o);
-                    });
-                    const ok = document.createElement('button');
-                    ok.textContent = '配對';
-                    ok.onclick = async () => {
-                        if (!sel.value) return;
-                        ok.disabled = true;
-                        await apiWrite('/line-signups/bind', {
-                            method: 'POST',
-                            headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({ date, id: s.id, playerId: sel.value })
-                        });
-                        renderSignups();
-                    };
+                        ? `有人幫「${s.rawName}」+1，對不到是誰`
+                        : `${s.displayName || 'LINE 用戶'} 還沒對應，私訊 bot「${s.displayName || 'LINE名字'}=網站上的名字」就能配好`;
                     row.appendChild(who);
-                    row.appendChild(sel);
-                    row.appendChild(ok);
                     row.appendChild(makeSignupDeleteBtn(s, s.rawName || s.displayName || 'LINE 用戶'));
                     listEl.appendChild(row);
                 }

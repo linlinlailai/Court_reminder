@@ -624,8 +624,14 @@ async function handleLineWebhook(request, env) {
     try { body = JSON.parse(bodyText); } catch (e) { return new Response('bad json', { status: 400 }); }
 
     for (const event of body.events || []) {
-        const replyText = await handleLineEvent(env, event);
-        if (replyText && event.replyToken) await lineReply(env, event.replyToken, replyText);
+        // 先認人：團主預先配好的 LINE 名字，第一次說話時自動綁定；對不到的記成「還不認得」
+        await autoBindOrRemember(env, event);
+        const reply = await handleLineEvent(env, event);
+        const list = reply ? (Array.isArray(reply) ? reply : [reply]) : [];
+        // 團主下指令（或私訊 bot）時，順便告訴她還有誰不認得
+        const unknownNote = list.length ? await unknownNoteForAdmin(env, event) : null;
+        if (unknownNote) list.push(unknownNote);
+        if (list.length && event.replyToken) await lineReply(env, event.replyToken, list);
     }
     // LINE 只要求回 200；後台「Verify」按鈕送的是空 events，也會走到這裡。
     return new Response('OK', { status: 200 });
@@ -645,6 +651,7 @@ async function verifyLineSignature(bodyText, signature, secret) {
     return diff === 0;
 }
 
+// 回覆：字串＝一般文字；物件＝直接送（例如 textV2 可以 @ 人）。一次最多 5 則。
 async function lineReply(env, replyToken, textOrList) {
     const texts = (Array.isArray(textOrList) ? textOrList : [textOrList]).filter(Boolean).slice(0, 5);
     await fetch('https://api.line.me/v2/bot/message/reply', {
@@ -653,7 +660,7 @@ async function lineReply(env, replyToken, textOrList) {
             'Content-Type': 'application/json',
             'Authorization': `Bearer ${env.LINE_CHANNEL_ACCESS_TOKEN}`,
         },
-        body: JSON.stringify({ replyToken, messages: texts.map(t => ({ type: 'text', text: t.slice(0, 4900) })) }),
+        body: JSON.stringify({ replyToken, messages: texts.map(t => typeof t === 'string' ? { type: 'text', text: t.slice(0, 4900) } : t) }),
     });
 }
 
@@ -878,6 +885,10 @@ async function kvPutJson(env, key, value) {
 }
 
 async function handleLineEvent(env, event) {
+    // bot 被加進群組：簡單打招呼（回覆不算額度）
+    if (event.type === 'join') {
+        return '大家好，我是羽球秘書🏸 大家照平常 +1 就好，我會記下來；打「生通知」我會排好場地通知。';
+    }
     if (event.type !== 'message' || !event.message) return null;
     const msg = event.message;
     const userId = event.source && event.source.userId;
@@ -916,11 +927,21 @@ async function handleLineEvent(env, event) {
     const resched = userId ? await maybeReschedule(env, userId, text) : null;
     if (resched) return resched;
 
+    // 團主配對：私訊 bot 打「Anders€n=冠勳」，可以一次很多行（左邊 LINE 名字，右邊網站上的名字）
+    if (/[=＝]/.test(text) && await isAdmin(env, userId)) {
+        const out = await adminPairLines(env, text);
+        if (out) return out;
+    }
+    if (/^(誰還沒對應|還沒對應|沒對應)$/.test(compact)) {
+        if (!(await isAdmin(env, userId))) return null;
+        return (await unknownList(env)) || '大家都對應好了👍';
+    }
+
     // 我是 韋伶／我是 CK17671：只有對得到一位球員時才處理，「我是說…」這種聊天不理
     const bindMe = text.match(/^我是\s*(\S{1,10})$/);
     if (bindMe && userId) {
         const { cards, lines, sound } = resolveTargets(bindMe[1], await loadSitePlayers(), await loadPinyin());
-        if (cards.length === 1) return (await bindLineUser(env, userId, cards[0])) + (sound[cards[0]] ? `（「${sound[cards[0]]}」照讀音對到${fullNameOf((await loadSitePlayers()).find(p => cardOf(p.id) === cards[0]))}）` : '');
+        if (cards.length === 1) return await bindLineUser(env, userId, cards[0], false, sound[cards[0]]);
         if (lines.length && /有 \d+ 位/.test(lines[0])) return lines[0];
     }
 
@@ -963,13 +984,15 @@ async function handleLineEvent(env, event) {
         // 「今天打球的+1+1」這種長句或沒有字的就不當成幫人報名
         if (rawName.length > 12 || !/[A-Za-z\u4e00-\u9fff]/.test(rawName)) return null;
         const players = await loadSitePlayers();
-        const { matches } = findPlayersByName(rawName, players, await loadPinyin());
-        await addSignup(env, {
-            userId, groupId, msgId: msg.id, via: 'proxy',
-            player: matches.length === 1 ? matches[0] : null,
-            rawName: matches.length === 1 ? null : rawName,
-        });
-        return null;
+        const { matches, bySound } = findPlayersByName(rawName, players, await loadPinyin());
+        if (matches.length > 1) {
+            return `「${rawName}」有 ${matches.length} 位：${matches.map(p => `${p.label}（${fullNameOf(p)}）`).join('、')}，請改打中文名，例如「${String(matches[0].label).split(/\s+/)[0]}也+1」`;
+        }
+        if (matches.length === 0) {
+            return rawName.length <= 6 ? `名單裡找不到「${rawName}」，要幫誰 +1？請打網站上的名字` : null;
+        }
+        await addSignup(env, { userId, groupId, msgId: msg.id, via: 'proxy', player: matches[0] });
+        return bySound ? `已幫${fullNameOf(matches[0])}報名（「${rawName}」照讀音對到）` : null;
     }
     return null;
 }
@@ -1042,17 +1065,101 @@ async function isAdmin(env, userId) {
     return !!(m && ADMIN_CARDS.includes(cardOf(m.playerId)));
 }
 
-async function bindLineUser(env, userId, card) {
+// force：團主幫人綁定時可以蓋掉別人的綁定；soundRaw：照讀音對到時使用者打的字；lineName：團主幫綁時對方的 LINE 名字
+async function bindLineUser(env, userId, card, force = false, soundRaw = null, lineName = null) {
     const players = await loadSitePlayers();
     const player = players.find(p => cardOf(p.id) === card);
     if (!player) return `網站名單裡找不到 ${card}，請確認`;
     const members = await kvGetJson(env, KV_MEMBERS, {});
     const owner = Object.keys(members).find(uid => cardOf(members[uid].playerId) === card);
-    if (owner && owner !== userId) return `${card} 已經綁定別的 LINE 了，要改請找團主在網站上配對`;
+    if (owner && owner !== userId && !force) return `${player.label} 已經綁定別的 LINE 了，要改請找團主`;
+    if (owner && owner !== userId) delete members[owner];
     members[userId] = { playerId: player.id, label: player.label };
     await kvPutJson(env, KV_MEMBERS, members);
     await relinkTodaySignups(env, userId, player);
-    return `已綁定：${player.label}（${card}）`;
+    const note = soundRaw ? `（「${soundRaw}」照讀音對到${fullNameOf(player)}）` : '';
+    return lineName ? `已綁定：${lineName} → ${player.label}${note}` : `已綁定：${player.label}，之後你 +1 我就認得你了${note}`;
+}
+
+// === 認人 ===
+// LINE 要等一個人在群組說過話，bot 才拿得到他的 ID 和 LINE 名字。
+// 所以團主先用 LINE 名字配好（line_pending_names），那個人第一次說話時就自動綁定，之後改 LINE 名字也沒關係（綁的是 ID）。
+// 配不到的人記在 line_unknown，團主下指令或私訊 bot 時會順便列出來。
+const KV_PENDING = 'line_pending_names'; // { LINE名字小寫: { card, lineName } }
+const KV_UNKNOWN = 'line_unknown';       // { userId: LINE 名字 }
+
+async function autoBindOrRemember(env, event) {
+    if (event.type !== 'message' || !event.source || !event.source.userId) return;
+    const userId = event.source.userId;
+    const members = await kvGetJson(env, KV_MEMBERS, {});
+    if (members[userId]) return;
+    const groupId = event.source.groupId || event.source.roomId;
+    const name = await lineDisplayName(env, groupId, userId);
+    if (!name) return;
+    const pending = await kvGetJson(env, KV_PENDING, {});
+    const hit = pending[name.toLowerCase()];
+    if (hit) {
+        await bindLineUser(env, userId, hit.card, true);
+        delete pending[name.toLowerCase()];
+        await kvPutJson(env, KV_PENDING, pending);
+        const unknown = await kvGetJson(env, KV_UNKNOWN, {});
+        if (unknown[userId]) { delete unknown[userId]; await kvPutJson(env, KV_UNKNOWN, unknown); }
+        return;
+    }
+    if (!groupId) return; // 私訊 bot 的陌生人不列
+    const unknown = await kvGetJson(env, KV_UNKNOWN, {});
+    if (unknown[userId] !== name) { unknown[userId] = name; await kvPutJson(env, KV_UNKNOWN, unknown); }
+}
+
+// 「A=冠勳\nB=裕生」→ 一行一行配對
+async function adminPairLines(env, text) {
+    const players = await loadSitePlayers();
+    const py = await loadPinyin();
+    const names = await kvGetJson(env, KV_NAMES, {});
+    const pending = await kvGetJson(env, KV_PENDING, {});
+    const unknown = await kvGetJson(env, KV_UNKNOWN, {});
+    const out = [];
+    for (const line of text.split(/\n+/)) {
+        const m = line.match(/^\s*(.+?)\s*[=＝]\s*(.+?)\s*$/);
+        if (!m) continue;
+        const lineName = m[1];
+        const r = resolveTargets(m[2], players, py);
+        if (r.cards.length !== 1) { out.push(`${lineName}：${r.lines[0] || `找不到「${m[2]}」`}`); continue; }
+        const player = players.find(p => cardOf(p.id) === r.cards[0]);
+        const note = r.sound[r.cards[0]] ? `（「${r.sound[r.cards[0]]}」照讀音對到${fullNameOf(player)}）` : '';
+        const lower = lineName.toLowerCase();
+        const uids = Object.keys(names).filter(u => String(names[u]).toLowerCase() === lower);
+        if (uids.length === 1) {
+            await bindLineUser(env, uids[0], r.cards[0], true);
+            if (unknown[uids[0]]) delete unknown[uids[0]];
+            out.push(`${lineName} → ${player.label}，已綁定${note}`);
+        } else {
+            pending[lower] = { card: r.cards[0], lineName };
+            out.push(`${lineName} → ${player.label}，等他第一次在群組說話就會自動綁定${note}`);
+        }
+    }
+    if (!out.length) return null;
+    await kvPutJson(env, KV_PENDING, pending);
+    await kvPutJson(env, KV_UNKNOWN, unknown);
+    return out.join('\n');
+}
+
+async function unknownList(env) {
+    const members = await kvGetJson(env, KV_MEMBERS, {});
+    const unknown = await kvGetJson(env, KV_UNKNOWN, {});
+    const left = Object.keys(unknown).filter(u => !members[u]).map(u => unknown[u]);
+    if (!left.length) return null;
+    return `還不認得這幾位：${left.join('、')}\n私訊我「LINE名字=網站上的名字」就能配好，例如「${left[0]}=裕生」`;
+}
+
+async function unknownNoteForAdmin(env, event) {
+    if (event.type !== 'message' || !event.source || !event.message || event.message.type !== 'text') return null;
+    const isDm = !event.source.groupId && !event.source.roomId;
+    const t = String(event.message.text || '').replace(/\s+/g, '');
+    if (!isDm && !/^(重新)?生通知$|^報名名單$/.test(t)) return null;
+    if (/^(誰還沒對應|還沒對應|沒對應)$/.test(t)) return null; // 已經回過了
+    if (!(await isAdmin(env, event.source.userId))) return null;
+    return await unknownList(env);
 }
 
 // 綁定後，把今天這個人之前的報名補上名字
@@ -1275,7 +1382,7 @@ async function buildNotice(env, fresh = false) {
     }
     if (pair.length < PER_SLOT) notes.push(`可用的人頭卡只有 ${pair.length} 張，${HEAD_CARD_SLOT} 不夠兩位`);
     if (toPlace.length === 0) notes.push('今天還沒有對得到的人 +1');
-    if (unmatched.length) notes.push(`還沒對應、沒排進去：${unmatched.join('、')}（到網站配對後再打一次「生通知」）`);
+    if (unmatched.length) notes.push(`還沒對應、沒排進去：${unmatched.join('、')}（團主配好後再打一次「生通知」）`);
     if (skippedBanned.length) notes.push(`禁用中、沒排：${skippedBanned.map(p => p.label).join('、')}`);
     if (overflow.length) notes.push(`時段不夠、沒排到：${overflow.map(p => p.label).join('、')}`);
     if (reused && newly.length) notes.push('（今天已記點的人頭卡不夠兩張，另外補了新的）');
