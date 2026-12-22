@@ -1001,7 +1001,10 @@ async function handleLineEventCore(env, event) {
     if (msg.type !== 'text') return null;
 
     const text = String(msg.text || '').trim();
-    const compact = text.replace(/\s+/g, '').replace(/＋/g, '+').replace(/[１1]/g, '1').replace(/－/g, '-');
+    const compact = text.replace(/\s+/g, '').replace(/＋/g, '+').replace(/[１1]/g, '1').replace(/－/g, '-')
+        // 「+一」「加一」「加1」「減一」也算：結尾的中文數字換成阿拉伯數字
+        .replace(/(?:\+|加)([一二三四五])$/, (m, c) => '+' + ('一二三四五'.indexOf(c) + 1)).replace(/加([1-9])$/, '+$1')
+        .replace(/(?:-|減)一$/, '-1').replace(/減1$/, '-1');
 
     // 記點類指令（原本的功能）
     const banReply = await handleLineCommand(env, text);
