@@ -917,6 +917,10 @@ const KV_STICKERS = 'line_stickers'; // 算 +1 的貼圖 [{ packageId, stickerId
 //   line_signup:<日期>:<報名id>    → 值是空的，資料放在 metadata：{ id, userId, playerId?, label?, displayName?, rawName?, via, at }，14 天後自動刪
 const MSG_TTL = 3 * 86400;
 const SIGNUP_TTL = 14 * 86400;
+// 「我今天++」「我今天可能也可以+1」「我也要+1」：+1 前面只有這些字就是本人報名，不是幫叫「我今天」的人報名
+const SELF_FILLER_RE = /^(我|今天|今晚|晚上|也|都|可能|應該|可以|會|要|去|來|有|打|算|一個|ok|好|那|那我|欸|喔|啦|吧|~|～|!|！|,|，|。)*$/i;
+// 「我今天-1」「今天先-1」「我今天不行-1」
+const SELF_MINUS_FILLER_RE = /^(我|今天|今晚|晚上|也|先|可能|應該|不行|不打|不能|沒辦法|要|算|了|喔|啦|吧|抱歉|sorry|,|，|。|~|～)*$/i;
 // 看報名名單：報名名單、打球名單、名單、今天名單、誰報名、誰要打、誰+1
 const LIST_SIGNUPS_RE = /^(看)?(今天|今晚)?(的)?(報名|打球)?名單[?？]?$|^(今天)?誰(有)?(報名|要打|要打球|\+1)(了)?[?？]?$/;
 
@@ -1078,7 +1082,7 @@ async function handleLineEventCore(env, event) {
     }
     const dayWord = day ? '明天' : '';
     // -1：取消自己今天（或明天）的報名
-    if (/^(我也?|今天|今晚|我今天|今天我)?-1$/.test(sc)) {
+    if (/^(.*?)-1$/.test(sc) && SELF_MINUS_FILLER_RE.test(sc.replace(/-1$/, ''))) {
         const n = await removeSignup(env, userId, day);
         return await minusConfirm(env, n, await nameOfUser(env, userId, groupId), day);
     }
@@ -1099,14 +1103,15 @@ async function handleLineEventCore(env, event) {
         return joinLines(await minusConfirm(env, n, shortName(matches[0].label), day), bySound ? `（「${rawName}」照讀音對到${fullNameOf(matches[0])}）` : null);
     }
     // +1 / ++ / 我也+1；開團問「打球嗎」「打球不？」的人也算 +1
-    if (/^(我也?)?(\+1|\+\+)$/.test(sc) || /^(今天|今晚)?(有人)?(要)?打球(嗎|不|嘛|ㄇ|沒|否)[?？!！~～]*$/.test(sc)) {
+    if ((/(\+1|\+\+)$/.test(sc) && SELF_FILLER_RE.test(sc.replace(/(\+1|\+\+)$/, ''))) || /^(今天|今晚)?(有人)?(要)?打球(嗎|不|嘛|ㄇ|沒|否)[?？!！~～]*$/.test(sc)) {
         const res = await addSignup(env, { userId, groupId, msgId: msg.id, via: 'text', date: day });
         // 已經報過名的人再問「打球嗎」只是在問大家，不用回「已經報名過了」
         const opener = !/(\+1|\+\+)/.test(sc);
         return joinLines(opener && res && res.status === 'already' ? null : signupConfirm(res), day ? null : await unbanSelfHead(env, userId));
     }
     // +2、+3、我+2：自己算一位，再問要幫誰報名（他下一則打名字）
-    const plusN = sc.match(/^(我也?)?[+]([2-9２-９])$/);
+    let plusN = sc.match(/^(.*?)[+]([2-9２-９])$/);
+    if (plusN && !SELF_FILLER_RE.test(plusN[1])) plusN = null;
     if (plusN) {
         const n = Number(String(plusN[2]).replace(/[２-９]/, c => String(c.charCodeAt(0) - 0xFF10)));
         const res = await addSignup(env, { userId, groupId, msgId: msg.id, via: 'text', date: day });
