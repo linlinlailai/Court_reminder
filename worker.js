@@ -1786,7 +1786,9 @@ async function buildNotice(env, fresh = false) {
 
     // 3. 新挑的人頭卡記點（和網站同一規則：今天起禁用，第 8 天可再用）
     const availDate = addDays(today, BAN_DAYS);
-    if (newly.length && !noGame) {
+    // 還沒有人 +1 就先不記點（可能根本沒人打球）；有人 +1 後再打一次生通知才記
+    const noSignups = signups.length === 0;
+    if (newly.length && !noGame && !noSignups) {
         const all = await loadBanRecords(env);
         newly.forEach((p, k) => all.push({ id: `${Date.now()}${k}`, playerId: p.id, playerLabel: p.label, banDate: today, availDate, source: 'notice' }));
         await saveBanRecords(env, all);
@@ -1795,13 +1797,15 @@ async function buildNotice(env, fresh = false) {
     const notes = [];
     if (pair.length && noGame) {
         notes.push(`${HEAD_CARD_SLOT} 人頭卡：${pair.map(p => p.label).join('、')}，今天不成團所以沒有記點（又成團的話打「恢復成團」）`);
+    } else if (pair.length && newly.length && noSignups) {
+        notes.push(`${HEAD_CARD_SLOT} 人頭卡：${pair.map(p => shortName(p.label)).join('、')}，今天還沒有人 +1，先不設成禁用；有人 +1 之後再打一次「生通知」才會設`);
     } else if (pair.length) {
         notes.push(`${HEAD_CARD_SLOT} 人頭卡：${pair.map(p => shortName(p.label)).join('、')}` +
             (newly.length ? `，今天照常用，系統已自動把卡設成禁用（${fmtMD(availDate)} 起可再用）` : '，今天已經自動設成禁用了'));
     }
     if (pair.length < PER_SLOT) notes.push(`可用的人頭卡只有 ${pair.length} 張` +
         (fillerNames.length ? `，${HEAD_CARD_SLOT} 由最早 +1 的 ${fillerNames.join('、')} 補位` : `，${HEAD_CARD_SLOT} 不夠兩位`));
-    if (toPlace.length === 0 && unmatched.length === 0) notes.push('今天還沒有人 +1，所以只排了 18:30 的人頭卡');
+    if (toPlace.length === 0 && unmatched.length === 0 && !noSignups) notes.push('今天還沒有人 +1，所以只排了 18:30 的人頭卡');
     if (unmatched.length) notes.push(`還沒對應、沒排進去：${unmatched.join('、')}（團主配好後再打一次「生通知」）`);
     if (skippedBanned.length) notes.push(`禁用中、沒排：${skippedBanned.map(p => p.label).join('、')}`);
     const selfPlaying = toPlace.filter(p => p.headCard);
