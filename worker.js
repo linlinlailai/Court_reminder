@@ -1459,12 +1459,16 @@ async function buildNotice(env, fresh = false) {
     const lastBan = p => bans.filter(r => cardOf(r.playerId) === cardOf(p.id)).map(r => r.banDate).sort().pop() || '';
 
     // 今天有人在群組貼了自己改好的名單：照那份，只把之後新 +1 的人補進有空位的時段（「重新生通知」才全部重排）
-    const prevNotice = fresh ? null : await kvGetJson(env, noticeKey(today), null);
+    const savedNotice = await kvGetJson(env, noticeKey(today), null);
+    const prevNotice = fresh ? null : savedNotice;
     if (prevNotice && prevNotice.manual) return await buildFromManual(env, prevNotice, players, times, signups, selfHead, isBanned);
 
     // 1. 18:30 人頭卡
     const heads = players.filter(p => p.headCard);
-    const pair = heads.filter(p => usedToday(p) && !selfHead(p)).slice(0, PER_SLOT);
+    // 只沿用「bot 自己今天排在 18:30」的人頭卡（再打一次生通知不重複記點）。
+    // 今天因為別的原因被記點的人頭卡（例如網站複製、別人貼的名單把他排在 20:00）算已經用掉，不再排。
+    const ownHead = (savedNotice && !savedNotice.manual && savedNotice.head) || [];
+    const pair = heads.filter(p => ownHead.some(id => cardOf(id) === cardOf(p.id)) && usedToday(p) && !selfHead(p)).slice(0, PER_SLOT);
     const reused = pair.length;
     const candidates = heads.filter(p => !pair.includes(p) && !selfHead(p) && !isBanned(p))
         .sort((a, b) => lastBan(a).localeCompare(lastBan(b))); // 最久沒用的優先（從沒記過點的最前面）
