@@ -942,18 +942,30 @@ const JOIN_GREETING = '大家好，我是可愛球經 🏸\n' +
 
 // 有人 @可愛球經：先把 @ 拿掉照一般訊息處理（「@可愛球經 生通知」照樣能用）；沒有對到任何功能就回完整說明
 const BOT_NAME = '可愛球經';
+const CUTE_HELLO = [
+    '叫我嗎～ 🏸',
+    '在這裡 🙋 今天要打球嗎？',
+    '可愛球經報到 ✨',
+    '嗨嗨 👋 記得 +1 喔',
+    '球拍準備好了嗎 🏸💨',
+    '我在～ 有什麼需要幫忙的 😊',
+    '今天也要好好流汗 💦',
+    '欸嘿 😆 被你發現了',
+];
+const HELP_RE = /^(功能|說明|功能說明|使用說明|指令|怎麼用|help|教學|你會什麼|你會做什麼|可愛球經功能)[?？!！]?$/i;
+
 const HELP_TEXT = '我是可愛球經 🏸 我會這些：\n' +
     '\n【報名】\n' +
-    '• +1、++、我也+1：報名今天\n' +
-    '• +2、+3：自己加帶朋友，bot 會問要幫誰報名，接著打名字就好\n' +
+    '• +1、+、++、+一、我也+1：報名今天\n' +
+    '• +2、+3：自己加帶朋友，我會問要幫誰報名，接著打名字就好\n' +
     '• -1：取消自己今天的報名；幫別人取消打「名字-1」，例如「富翔-1」\n' +
     '• 明天+1、明天-1：先報名／取消明天的（要講「明天」才算明天）\n' +
     '• 宇溢也+1：幫別人報名\n' +
     '• 開團問「打球嗎」的人也算 +1\n' +
     '• 報名名單（或打球名單、名單）：看今天誰報名\n' +
-    '• 想讓某張貼圖也算 +1：長按那張貼圖按「回覆」，打「算+1」（取消打「取消貼圖」）\n' +
+    '• 想讓某張貼圖也算 +1：長按那張貼圖按「回覆」，打「算+1」；+2 的貼圖打「算+2」（取消打「取消貼圖」）\n' +
     '\n【排場地】\n' +
-    '• 生通知：排好搶場地名單，18:30 自動排兩張可用的人頭卡並記點\n' +
+    '• 生通知（或排名單）：排好搶場地名單，18:30 自動排兩張可用的人頭卡，並自動設成禁用\n' +
     '• 排到的時間不行：說「這時間我不行」「要更晚」或「7:30可以」，我幫你換\n' +
     '• 直接貼改好的名單（時段＋卡號），我會照那份排\n' +
     '\n【記點】\n' +
@@ -963,7 +975,7 @@ const HELP_TEXT = '我是可愛球經 🏸 我會這些：\n' +
     '\n【不成團】\n' +
     '• 今天不成團／流團／滅團：取消今天人頭卡的記點\n' +
     '• 恢復成團：記回去\n' +
-    '\n名字打中文名、英文名或卡號都可以，同音字也認得。有問題找韋伶～';
+    '\n名字打中文名、英文名、綽號或卡號都可以，同音字也認得。打「功能」可以再看一次這張表。有問題找韋伶～';
 
 async function handleLineEvent(env, event) {
     const msg = event && event.message;
@@ -972,7 +984,8 @@ async function handleLineEvent(env, event) {
     if (!mentioned) return await handleLineEventCore(env, event);
     const stripped = String(msg.text || '').replace(new RegExp('@' + BOT_NAME + '\\s*', 'g'), '').trim();
     const reply = stripped ? await handleLineEventCore(env, { ...event, message: { ...msg, text: stripped } }) : null;
-    return reply || HELP_TEXT;
+    // 只是 @ 我、或講的話我聽不懂：回一句可愛的，告訴大家打「功能」看我會什麼
+    return reply || (pickOne(CUTE_HELLO) + '\n（想看我會什麼，打「@可愛球經 功能」）');
 }
 
 async function handleLineEventCore(env, event) {
@@ -992,7 +1005,10 @@ async function handleLineEventCore(env, event) {
 
     if (msg.type === 'sticker') {
         const stickers = await kvGetJson(env, KV_STICKERS, []);
-        if (userId && stickers.some(s => s.packageId === msg.packageId && s.stickerId === msg.stickerId)) {
+        const st = userId && stickers.find(s => s.packageId === msg.packageId && s.stickerId === msg.stickerId);
+        if (st) {
+            // 登記成 +2、+3 的貼圖：跟打「+2」一樣，再問要幫誰報名
+            if ((st.count || 1) > 1) return await startPlusN(env, userId, groupId, msg.id, st.count, null, 'sticker');
             const res = await addSignup(env, { userId, groupId, msgId: msg.id, via: 'sticker' });
             return joinLines(signupConfirm(res), await unbanSelfHead(env, userId));
         }
@@ -1020,6 +1036,7 @@ async function handleLineEventCore(env, event) {
     }
 
     if (LIST_SIGNUPS_RE.test(compact)) return await lineListSignups(env);
+    if (HELP_RE.test(compact)) return HELP_TEXT;
     // 今天不成團：當天人頭卡不記點（已經記的取消）；「恢復成團」再記回去
     if (RESTORE_GAME_RE.test(compact)) return (await setNoGame(env, false)).reply;
     if (isNoGameMessage(compact)) return (await setNoGame(env, true)).reply;
@@ -1053,7 +1070,7 @@ async function handleLineEventCore(env, event) {
     }
 
     // 用「回覆」登記貼圖：大家都可以（登記錯了，任何人回覆那張貼圖打「取消貼圖」就好）
-    if (msg.quotedMessageId && /^(算\+1|算開團|取消貼圖)$/.test(compact)) {
+    if (msg.quotedMessageId && /^(算\+[1-5]|算開團|取消貼圖)$/.test(compact)) {
         const quoted = await kvGetJson(env, `line_msg:${msg.quotedMessageId}`, null);
         if (!quoted) return '找不到你回覆的那則訊息（bot 只記得加入後的最近訊息），請回覆比較新的訊息';
         if (quoted.type !== 'sticker') return '要長按「貼圖」回覆才能登記喔';
@@ -1064,12 +1081,21 @@ async function handleLineEventCore(env, event) {
             await kvPutJson(env, KV_STICKERS, stickers.filter(s => !same(s)));
             return '已取消，這張貼圖不再算 +1';
         }
-        if (stickers.some(same)) return '這張貼圖已經登記過了';
-        stickers.push({ packageId: quoted.packageId, stickerId: quoted.stickerId });
+        const count = compact === '算開團' ? 1 : Number(compact.slice(-1));
+        const old = stickers.find(same);
+        if (old && (old.count || 1) === count) return `這張貼圖已經登記過了（算 +${count}）`;
+        if (old) {
+            if (count > 1) old.count = count; else delete old.count;
+            await kvPutJson(env, KV_STICKERS, stickers);
+            return `改好了，以後這張貼圖算 +${count} ✨`;
+        }
+        stickers.push(count > 1 ? { packageId: quoted.packageId, stickerId: quoted.stickerId, count } : { packageId: quoted.packageId, stickerId: quoted.stickerId });
         await kvPutJson(env, KV_STICKERS, stickers);
+        const undo = '（登記錯了就回覆它打「取消貼圖」）';
+        if (count > 1) return `已登記，以後傳這張貼圖算 +${count}，我會問另外 ${count - 1} 位是誰 ✨${undo}`;
         // 被回覆的那張貼圖本身也算報名
         await addSignup(env, { userId: quoted.userId, groupId, msgId: quoted.id, via: 'sticker' });
-        return (compact === '算開團' ? '已登記，以後傳這張貼圖開團的人算 +1' : '已登記，以後這張貼圖算 +1') + '（登記錯了就回覆它打「取消貼圖」）';
+        return (compact === '算開團' ? '已登記，以後傳這張貼圖開團的人算 +1' : '已登記，以後這張貼圖算 +1') + undo;
     }
 
     if (!userId) return null;
@@ -1119,11 +1145,7 @@ async function handleLineEventCore(env, event) {
     if (plusN && !SELF_FILLER_RE.test(plusN[1])) plusN = null;
     if (plusN) {
         const n = Number(String(plusN[2]).replace(/[２-９]/, c => String(c.charCodeAt(0) - 0xFF10)));
-        const res = await addSignup(env, { userId, groupId, msgId: msg.id, via: 'text', date: day });
-        const need = n - 1;
-        await env.BALL_KV.put(plusPendingKey(userId), JSON.stringify({ need, date: day || taipeiToday(), at: Date.now() }), { expirationTtl: PLUS_PENDING_TTL });
-        const ask = pickOne(CUTE_ASK)(need) + (need > 1 ? '（用空白或頓號隔開）' : '');
-        return joinLines(signupConfirm(res), ask, day ? null : await unbanSelfHead(env, userId));
+        return await startPlusN(env, userId, groupId, msg.id, n, day, 'text');
     }
     // Will 也+1、德謙+1：幫別人報名
     const proxy = sc.match(/^(.+?)也?(\+1|\+\+)$/);
@@ -1458,6 +1480,15 @@ async function addSignup(env, { userId, groupId, msgId, via, player = null, rawN
 // === +2、+3：問要幫誰報名，下一則打的名字就幫他們報 ===
 const PLUS_PENDING_TTL = 15 * 60; // 15 分鐘內打名字才算
 function plusPendingKey(userId) { return `line_plus_pending:${userId}`; }
+
+// +N（打字或 +N 貼圖）：自己先報名，再問另外 N-1 位是誰
+async function startPlusN(env, userId, groupId, msgId, n, day, via) {
+    const res = await addSignup(env, { userId, groupId, msgId, via, date: day });
+    const need = n - 1;
+    await env.BALL_KV.put(plusPendingKey(userId), JSON.stringify({ need, date: day || taipeiToday(), at: Date.now() }), { expirationTtl: PLUS_PENDING_TTL });
+    const ask = pickOne(CUTE_ASK)(need) + (need > 1 ? '（用空白或頓號隔開）' : '');
+    return joinLines(signupConfirm(res), ask, day ? null : await unbanSelfHead(env, userId));
+}
 
 async function handlePlusNames(env, userId, groupId, msgId, text, compact) {
     const pending = await kvGetJson(env, plusPendingKey(userId), null);
