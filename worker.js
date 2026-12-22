@@ -813,7 +813,8 @@ async function updateBallStock(env, body, origin) {
 
 // === LINE 秘書：報名（+1）、貼圖登記、LINE 帳號綁定 ===
 // 群組裡：
-//   +1、++、我也+1         → 自己報名今天（要先綁定才知道是誰；沒綁定的會在網站上顯示 LINE 名字，團主可以在網站綁定）
+//   +1、++、我也+1         → 自己報名今天
+//   打球嗎、打球不？       → 開團的人也算 +1（要先綁定才知道是誰；沒綁定的會在網站上顯示 LINE 名字，團主可以在網站綁定）
 //   Will 也+1、德謙+1      → 幫網站名單裡的那個人報名
 //   -1                     → 取消自己今天的報名
 //   登記過的貼圖           → 算 +1
@@ -822,7 +823,7 @@ async function updateBallStock(env, body, origin) {
 // 團主自己要先綁：私訊 bot 打「我是 CK17671」（只有卡號還沒被綁過時才有效）。
 // 只有團主（ADMIN_CARDS 裡的卡綁定的 LINE 帳號）能做：
 //   重新生通知                 → 今天的通知全部重排（「生通知」大家都可以打，見下面 buildNotice）
-//   長按貼圖「回覆」打「算+1」 → 以後這張貼圖算報名；「取消貼圖」反過來
+//   長按貼圖「回覆」打「算+1」或「算開團」 → 以後傳這張貼圖的人算報名；「取消貼圖」反過來
 // 時間＋場地的回覆（730a、6:30 b、19:30 A）是搶到場地的回報，不算報名。
 // bot 不會主動發訊息，只在指令時回覆（回覆不算 LINE 免費額度）。
 const ADMIN_CARDS = ['CK17671']; // 團主的卡號，要新增管理員就加在這裡
@@ -886,7 +887,7 @@ async function handleLineEvent(env, event) {
     if (bindMe && userId) return await bindLineUser(env, userId, bindMe[1].toUpperCase());
 
     // 團主用「回覆」做的指令
-    if (msg.quotedMessageId && /^(算\+1|取消貼圖)$/.test(compact)) {
+    if (msg.quotedMessageId && /^(算\+1|算開團|取消貼圖)$/.test(compact)) {
         if (!(await isAdmin(env, userId))) return '這個指令只有團主可以用';
         const quoted = await kvGetJson(env, `line_msg:${msg.quotedMessageId}`, null);
         if (!quoted) return '找不到你回覆的那則訊息（bot 只記得加入後的最近訊息），請回覆比較新的訊息';
@@ -903,7 +904,7 @@ async function handleLineEvent(env, event) {
         await kvPutJson(env, KV_STICKERS, stickers);
         // 被回覆的那張貼圖本身也算報名
         await addSignup(env, { userId: quoted.userId, groupId, msgId: quoted.id, via: 'sticker' });
-        return '已登記，以後這張貼圖算 +1';
+        return compact === '算開團' ? '已登記，以後傳這張貼圖開團的人算 +1' : '已登記，以後這張貼圖算 +1';
     }
 
     if (!userId) return null;
@@ -912,8 +913,8 @@ async function handleLineEvent(env, event) {
         await removeSignup(env, userId);
         return null;
     }
-    // +1 / ++ / 我也+1
-    if (/^(我也?)?(\+1|\+\+)$/.test(compact)) {
+    // +1 / ++ / 我也+1；開團問「打球嗎」「打球不？」的人也算 +1
+    if (/^(我也?)?(\+1|\+\+)$/.test(compact) || /^(今天|今晚)?(有人)?(要)?打球(嗎|不|嘛|ㄇ|沒|否)[?？!！~～]*$/.test(compact)) {
         await addSignup(env, { userId, groupId, msgId: msg.id, via: 'text' });
         return null;
     }
@@ -1095,7 +1096,7 @@ async function deleteLineSignup(env, date, id, origin) {
 // === LINE 秘書：生通知 ===
 // 任何人在群組或私訊 bot 打「生通知」（同一天再打不會重複記點、也不會打亂已排好的位置）：
 //   1. 18:30 排兩張可用的人頭卡（今天已經用過的會沿用；不夠時從沒在禁用中的人頭卡挑「最久沒用過」的），並幫它們記點
-//   2. 團主（ADMIN_CARDS）固定排第一個，接著今天 +1 的人照報名順序，兩個一組排進 19:00、19:30、20:00…
+//   2. 今天 +1 的人（開團問「打球嗎」的人也算）照報名順序，兩個一組排進 19:00、19:30、20:00…
 //   3. 回兩則訊息：第一則是可以直接轉貼的通知，第二則是說明（誰記點了、誰沒對應、誰禁用中沒排）
 const NOTICE_HEADER = '麻煩14:00幫忙一起搶場地\n03-560-1068\n場地預約順序ABCD';
 const HEAD_CARD_SLOT = '18:30';
@@ -1139,8 +1140,6 @@ async function buildNotice(env, fresh = false) {
     const members = await kvGetJson(env, KV_MEMBERS, {});
     const signups = await loadSignups(env, today);
     const order = [];
-    // 團主（ADMIN_CARDS）固定排第一個，不用 +1
-    for (const p of players) if (ADMIN_CARDS.includes(cardOf(p.id)) && !order.includes(p)) order.push(p);
     const unmatched = [];
     for (const s of signups) {
         const p = s.playerId && players.find(x => cardOf(x.id) === cardOf(s.playerId));
