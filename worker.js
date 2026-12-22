@@ -917,6 +917,8 @@ const KV_STICKERS = 'line_stickers'; // 算 +1 的貼圖 [{ packageId, stickerId
 //   line_signup:<日期>:<報名id>    → 值是空的，資料放在 metadata：{ id, userId, playerId?, label?, displayName?, rawName?, via, at }，14 天後自動刪
 const MSG_TTL = 3 * 86400;
 const SIGNUP_TTL = 14 * 86400;
+// 開團問句也算 +1：打球嗎、今天有人要打嗎、有沒有人要打球、今晚打嗎、要打嗎
+const OPENER_RE = /^(今天|今晚|晚上)?(有沒有人|有人|大家)?(要|想)?打(球)?(嗎|不|嘛|ㄇ|沒|否)[?？!！~～]*$|^(今天|今晚|晚上)?有沒有人(要|想)?打(球)?[?？!！~～]*$|^(今天|今晚|晚上)?(要)?打不打(球)?[?？!！~～]*$/;
 // 「我今天++」「我今天可能也可以+1」「我也要+1」：+1 前面只有這些字就是本人報名，不是幫叫「我今天」的人報名
 const SELF_FILLER_RE = /^(我|今天|今晚|晚上|也|都|可能|應該|可以|會|要|去|來|有|打|算|一個|ok|好|那|那我|欸|喔|啦|吧|~|～|!|！|,|，|。)*$/i;
 // 「我今天-1」「今天先-1」「我今天不行-1」
@@ -961,7 +963,7 @@ const HELP_TEXT = '我是可愛球經 🏸 我會這些：\n' +
     '• -1：取消自己今天的報名；幫別人取消打「名字-1」，例如「富翔-1」\n' +
     '• 明天+1、明天-1：先報名／取消明天的（要講「明天」才算明天）\n' +
     '• 宇溢也+1：幫別人報名\n' +
-    '• 開團問「打球嗎」的人也算 +1\n' +
+    '• 開團問「打球嗎」「今天有人要打嗎」的人也算 +1\n' +
     '• 名單、今天有誰、誰要打：看今天誰報名\n' +
     '• 想讓某張貼圖也算 +1：長按那張貼圖按「回覆」，打「算+1」；+2 的貼圖打「算+2」（取消打「取消貼圖」）\n' +
     '\n【排場地】\n' +
@@ -1134,7 +1136,7 @@ async function handleLineEventCore(env, event) {
         return joinLines(await minusConfirm(env, n, shortName(matches[0].label), day), bySound ? `（「${rawName}」照讀音對到${fullNameOf(matches[0])}）` : null);
     }
     // +1 / ++ / 我也+1；開團問「打球嗎」「打球不？」的人也算 +1
-    if ((/(\+1|\+\+)$/.test(sc) && SELF_FILLER_RE.test(sc.replace(/(\+1|\+\+)$/, ''))) || /^(今天|今晚)?(有人)?(要)?打球(嗎|不|嘛|ㄇ|沒|否)[?？!！~～]*$/.test(sc)) {
+    if ((/(\+1|\+\+)$/.test(sc) && SELF_FILLER_RE.test(sc.replace(/(\+1|\+\+)$/, ''))) || OPENER_RE.test(sc)) {
         const res = await addSignup(env, { userId, groupId, msgId: msg.id, via: 'text', date: day });
         // 已經報過名的人再問「打球嗎」只是在問大家，不用回「已經報名過了」
         const opener = !/(\+1|\+\+)/.test(sc);
