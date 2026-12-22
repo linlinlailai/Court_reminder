@@ -143,6 +143,10 @@
             color: #c0392b;
         }
 
+        .player-grid button.head-card::before {
+            content: '👤 ';
+        }
+
         .player-grid button.banned.assigned {
             background: #667eea;
             color: white;
@@ -2663,6 +2667,7 @@
         const playerStatus = {};
 
 
+        // headCard: true = 人頭卡。排進當天名單、按「複製文字」或「分享到 LINE」時會自動記點（禁用一週）。
         const players = [
             { id: "CK17583蔡佳佑483", label: "佳佑 Arvin" },
             { id: "CK17671賴韋伶052", label: "韋伶 Lynn" },
@@ -2682,10 +2687,10 @@
             { id: "CK17863游振浩872", label: "振浩 Howard" },
             { id: "CK17795王冠翔436", label: "冠翔 Damien", bench: true },
             { id: "CK17812林杰凱808", label: "杰凱 Adam", bench: true },
-            { id: "CK17509曾宇溢406", label: "宇溢 Eugene" },
-            { id: "CK17630詹鈞貿628", label: "鈞貿 CM" },
-            { id: "CK17556白承偉687", label: "小白 Chuck" },
-            { id: "CK17657林楊凱196", label: "楊凱 Zack" },
+            { id: "CK17509曾宇溢406", label: "宇溢 Eugene", headCard: true },
+            { id: "CK17630詹鈞貿628", label: "鈞貿 CM", headCard: true },
+            { id: "CK17556白承偉687", label: "小白 Chuck", headCard: true },
+            { id: "CK17657林楊凱196", label: "楊凱 Zack", headCard: true },
             { id: "CK17815蔡佳宏079", label: "佳宏 Ian", bench: true },
             { id: "CK17724謝德慶104", label: "德慶 Lantis", bench: true },
             { id: "CK17835江嘉胤094", label: "嘉胤 John", bench: true },
@@ -2694,10 +2699,10 @@
             { id: "CS16015蕭豐坤207", label: "坤哥 Karl" },
             { id: "CK17870吳定和504", label: "定和 River", bench: true },
             { id: "CK17523徐延慶825", label: "延慶 Jeffrey" },
-            { id: "CK17802郭玟慧236", label: "玟慧" },
-            { id: "CK17658林裕生734", label: "裕生 Victor" },
-            { id: "CK17631羅仁武170", label: "仁武 Nick" },
-            { id: "CK17030陳筱玲020", label: "筱玲 Zoe" },
+            { id: "CK17802郭玟慧236", label: "玟慧", headCard: true },
+            { id: "CK17658林裕生734", label: "裕生 Victor", headCard: true },
+            { id: "CK17631羅仁武170", label: "仁武 Nick", headCard: true },
+            { id: "CK17030陳筱玲020", label: "筱玲 Zoe", headCard: true },
             { id: "CJ07U42 Rajath 371", label: "Rajath" },
             { id: "CK17887楊程凱357", label: "程凱 Jerry" },
             { id: "CK17888陳謝鎧588", label: "謝鎧 Kai" },
@@ -2775,6 +2780,7 @@
                     updateOutput();
                 };
                 btn.id = "btn_" + player.id;
+                if (player.headCard) btn.classList.add('head-card');
                 if (player.bench) {
                     benchButtonsDiv.appendChild(btn);
                 } else {
@@ -2915,6 +2921,43 @@
             renderBanList();
         }
 
+        // 人頭卡自動記點：當天名單裡有 headCard 的人，複製或分享名單時自動新增禁用紀錄（今天禁用，第 8 天可用）。
+        // 已在禁用中的卡會跳過，所以同一天重複複製不會重複記。
+        async function autoBanHeadCards() {
+            const scheduled = new Set(Object.values(assignments).flat());
+            const targets = players.filter(p => p.headCard && scheduled.has(p.id) && !activeBannedIds.has(p.id));
+            if (targets.length === 0) return;
+            const banDate = localDateStr(new Date());
+            const avail = new Date(banDate + 'T00:00:00');
+            avail.setDate(avail.getDate() + 8);
+            const availDate = localDateStr(avail);
+            const post = async p => {
+                try {
+                    const res = await apiWrite('/ban-records', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ playerId: p.id, playerLabel: p.label, banDate, availDate })
+                    });
+                    return res.ok;
+                } catch (e) { return false; }
+            };
+            // 第一筆先送（沒存過密碼時只會問一次驗證問題），其他再一起送
+            const firstOk = await post(targets[0]);
+            const restOk = firstOk ? await Promise.all(targets.slice(1).map(post)) : targets.slice(1).map(() => false);
+            const oks = [firstOk, ...restOk];
+            const done = targets.filter((p, i) => oks[i]);
+            const failed = targets.filter((p, i) => !oks[i]);
+            done.forEach(p => activeBannedIds.add(p.id));
+            applyBanWarnings();
+            if (done.length > 0) {
+                showSuccessMessage(`人頭卡已自動記點：${done.map(p => p.label).join('、')}，${formatBanDate(availDate)} 可再用`);
+                renderBanList();
+            }
+            if (failed.length > 0) {
+                alert(`這幾張人頭卡沒有記點成功，請到 🚫 禁用卡號紀錄 手動新增：${failed.map(p => p.label).join('、')}`);
+            }
+        }
+
         function initBanBlock() {
             const sel = document.getElementById('banPlayerSelect');
             sel.innerHTML = '<option value="">-- 選擇人員 --</option>' +
@@ -2988,6 +3031,7 @@
                 document.execCommand("copy");
                 showSuccessMessage("已複製到剪貼簿！");
             }
+            await autoBanHeadCards();
         }
 
         // 分享到 LINE
@@ -2999,7 +3043,10 @@
             }
 
             const url = `https://line.me/R/msg/text/?${encodeURIComponent(message)}`;
+            // 先把記點送出去再開 LINE（手機切到 LINE 後網頁可能被暫停）；window.open 不能等 await，否則會被擋
+            const banning = autoBanHeadCards();
             window.open(url);
+            await banning;
         }
 
         // 清空全部
