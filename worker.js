@@ -825,7 +825,9 @@ function parsePlayersFromHtml(html) {
     const block = html.slice(start, end);
     const players = [];
     for (const m of block.matchAll(/id:\s*"([^"]+)"\s*,\s*label:\s*"([^"]+)"([^}]*)\}/g)) {
-        players.push({ id: m[1], label: m[2], headCard: /headCard:\s*true/.test(m[3]) });
+        // nick: "奧斯卡"（逗號分隔可以放好幾個）：群組裡的綽號，打綽號也認得
+        const nick = (m[3].match(/nick:\s*"([^"]*)"/) || [])[1] || '';
+        players.push({ id: m[1], label: m[2], headCard: /headCard:\s*true/.test(m[3]), nicks: nick.split(/[,，、]/).map(x => x.trim()).filter(Boolean) });
     }
     return players;
 }
@@ -1174,6 +1176,7 @@ function playerNameTokens(p) {
     const tokens = String(p.label || '').split(/\s+/).filter(Boolean);
     const full = String(p.id || '').slice(7).replace(/[0-9\s]+/g, '');
     if (full) tokens.push(full);
+    for (const n of p.nicks || []) tokens.push(n);
     return tokens.map(t => t.toLowerCase());
 }
 

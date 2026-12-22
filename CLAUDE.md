@@ -89,7 +89,7 @@ A collapsible block inside the notification tab (`initBanBlock()`) records playe
 **Key constants at top of `<script>`:**
 ```js
 const WORKER_URL = 'https://gym-query.linlinlailai.workers.dev';
-const players = [...]; // 34 players: { id: "<card no><name><suffix>", label: "<中文名> <English name>", bench?: true }
+const players = [...]; // 34 players: { id: "<card no><name><suffix>", label: "<中文名> <English name>", nick?: "綽號,綽號", bench?: true }
 ```
 
 ## Backend API (worker.js)
@@ -151,7 +151,7 @@ Time + court replies like `730a` / `6:30 b` are booking reports, not sign-ups, a
 
 On the site, the 🙋 今天 LINE 報名 panel (`renderSignups()`) sits at the top of 👥 選擇參與者 and is hidden if the Worker lacks `/line-signups`. `autoArrange()` places each matched sign-up into the generator once (tracked in `autoPlaced`, saved with the generator state, so a player she removes by hand isn't re-added): the slot from the bot's notice (`GET /line-notice`) if it has one, else the earliest slot from 19:00 with fewer than two people; 18:30 gets the notice's head cards or two unbanned head cards, least recently banned first (`headAutoDone`, once a day). When the notice is `manual` and its `at` differs from `manualAppliedAt` (saved with the generator state), the site replaces its whole arrangement with the posted list, carries the court letters into the message (`slotCourts`), and only auto-adds sign-ups made after `at`. A head card whose holder +1'd themselves is placed like a normal player (moved out of 18:30 if it was there, and another head card fills in). ↺ 照報名重排 (`rearrangeFromSignups()`) clears and re-runs it. Tapping a matched name clicks that player's button; unmatched entries are shown as a note only (pairing happens in the bot). `POST /line-signups/bind` still exists but the site no longer calls it. Player buttons of signed-up players get `.signed-up` (🙋).
 
-The bot reads the player list (incl. `headCard`) and `const times` by fetching the live `index.html` from GitHub Pages and regex-parsing `const players = [...]` (`id: "...", label: "..."`), so keep that shape when editing the array.
+The bot reads the player list (incl. `headCard`) and `const times` by fetching the live `index.html` from GitHub Pages and regex-parsing `const players = [...]` (`id: "...", label: "..."`, then optional fields such as `nick: "奧斯卡"`, comma-separated nicknames the bot also accepts as names), so keep that shape when editing the array.
 
 When adding a new endpoint, also add it to the `endpoints` list in the fallback response at the end of the router in `worker.js`. New write endpoints are protected automatically by `checkClubPassword()`; call them from the frontend with `apiWrite()`.
 
