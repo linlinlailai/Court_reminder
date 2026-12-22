@@ -1112,7 +1112,7 @@ async function handleLineEventCore(env, event) {
         const res = await addSignup(env, { userId, groupId, msgId: msg.id, via: 'text', date: day });
         const need = n - 1;
         await env.BALL_KV.put(plusPendingKey(userId), JSON.stringify({ need, date: day || taipeiToday(), at: Date.now() }), { expirationTtl: PLUS_PENDING_TTL });
-        const ask = `還有 ${need} 位要幫誰報名？打他們的名字就好${need > 1 ? '（用空白或頓號隔開）' : ''}`;
+        const ask = pickOne(CUTE_ASK)(need) + (need > 1 ? '（用空白或頓號隔開）' : '');
         return joinLines(signupConfirm(res), ask, day ? null : await unbanSelfHead(env, userId));
     }
     // Will 也+1、德謙+1：幫別人報名
@@ -1484,7 +1484,7 @@ async function handlePlusNames(env, userId, groupId, msgId, text, compact) {
     }
     const fresh = added.filter(r => r.status === 'added');
     const lines = [];
-    if (fresh.length) lines.push(`✅ 已幫 ${fresh.map(r => r.name).join('、')} 報名（${dayWord}共 ${Math.max(...fresh.map(r => r.total))} 位）`);
+    if (fresh.length) lines.push(pickOne(CUTE_PROXY)(fresh.map(r => r.name).join('、'), dayWord, Math.max(...fresh.map(r => r.total))));
     for (const r of added.filter(r => r.status === 'already')) lines.push(`${r.name} ${dayWord}已經報名過了（第 ${r.pos} 位）`);
     lines.push(...sounds, ...ambiguous);
     if (unknown.length) lines.push(`「${unknown.join('、')}」不在名單上，沒有幫他報名（請打網站上的名字，或請團主把他加進網站名單）`);
@@ -1499,19 +1499,56 @@ async function handlePlusNames(env, userId, groupId, msgId, text, compact) {
 }
 
 // +1 成功就回一句，讓大家知道有報到（回覆不用錢，不佔訊息額度）
+// 每次隨機挑一句，名字和第幾位一定會寫到
+function pickOne(list) { return list[Math.floor(Math.random() * list.length)]; }
+
+const CUTE_ADDED = [
+    (n, d, p) => `✅ ${n} 報名成功！${d}第 ${p} 位 🏸`,
+    (n, d, p) => `收到～${n} +1 🏸（${d}第 ${p} 位）`,
+    (n, d, p) => `${n} 來啦 🙌 ${d}第 ${p} 位`,
+    (n, d, p) => `記下來了 📝 ${n} ${d}第 ${p} 位`,
+    (n, d, p) => `${n} 報到 ✋ ${d}第 ${p} 位，一起流汗吧 💦`,
+    (n, d, p) => `耶～${n} 要來打球 ✨ ${d}第 ${p} 位`,
+    (n, d, p) => `好的好的 👌 ${n} ${d}第 ${p} 位，球拍準備好囉 🏸`,
+];
+const CUTE_ALREADY = [
+    (n, d, p) => `${n} ${d}已經在名單上囉 😆（第 ${p} 位）`,
+    (n, d, p) => `放心～${n} ${d}早就報名了，第 ${p} 位不會跑掉 😉`,
+    (n, d, p) => `${n} ${d}已經報過啦 👌（第 ${p} 位）`,
+];
+const CUTE_MINUS = [
+    (n, d, l) => `收到，${n} ${d}先休息 🥲（${d}還有 ${l} 位）`,
+    (n, d, l) => `${n} 下次見～ 👋 ${d}還有 ${l} 位`,
+    (n, d, l) => `已幫 ${n} 取消${d}的報名 🙏（還有 ${l} 位）`,
+    (n, d, l) => `${n} -1 了，好好休息 💤（${d}還有 ${l} 位）`,
+];
+const CUTE_NOT_SIGNED = [
+    (n, d) => `${n} ${d}本來就沒有報名喔 🤔`,
+    (n, d) => `咦，${n} ${d}還沒報名耶 👀`,
+];
+const CUTE_PROXY = [
+    (names, d, t) => `✅ 已幫 ${names} 報名 🏸（${d}共 ${t} 位）`,
+    (names, d, t) => `收到～${names} 也來 🙌（${d}共 ${t} 位）`,
+    (names, d, t) => `${names} 加入 ✨ ${d}共 ${t} 位`,
+];
+const CUTE_ASK = [
+    (need) => `還有 ${need} 位要幫誰報名？打名字就好 🏸`,
+    (need) => `帶朋友來嗎 👀 另外 ${need} 位是誰？打名字就好`,
+    (need) => `還有 ${need} 位是誰呀？打名字我幫忙報 ✍️`,
+];
+
 function signupConfirm(res) {
     if (!res) return null;
     const dayWord = res.date === taipeiToday() ? '今天' : '明天';
-    if (res.status === 'already') return `${res.name} ${dayWord}已經報名過了（第 ${res.pos} 位）`;
-    return `✅ ${res.name} 報名成功（${dayWord}第 ${res.pos} 位）`;
+    return pickOne(res.status === 'already' ? CUTE_ALREADY : CUTE_ADDED)(res.name, dayWord, res.pos);
 }
 
 async function minusConfirm(env, n, name, date) {
     const day = date || taipeiToday();
     const dayWord = day === taipeiToday() ? '今天' : '明天';
-    if (!n) return `${name} ${dayWord}本來就沒有報名`;
+    if (!n) return pickOne(CUTE_NOT_SIGNED)(name, dayWord);
     const left = (await loadSignups(env, day)).length;
-    return `已取消 ${name} ${dayWord}的報名（${dayWord}還有 ${left} 位）`;
+    return pickOne(CUTE_MINUS)(name, dayWord, left);
 }
 
 async function nameOfUser(env, userId, groupId) {
