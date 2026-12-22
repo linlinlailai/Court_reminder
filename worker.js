@@ -747,7 +747,7 @@ async function handleLineCommand(env, rawText) {
             source: 'line',
         });
         changed = true;
-        lines.push(`已記點：${label}，${fmtMD(availDate)} 可再用${soundNote(card)}`);
+        lines.push(`已記點，設成禁用：${label}，${fmtMD(availDate)} 起可再用${soundNote(card)}`);
     }
     if (changed) await saveBanRecords(env, records);
     return lines.join('\n');
@@ -1024,7 +1024,7 @@ async function handleLineEventCore(env, event) {
     if (RESTORE_GAME_RE.test(compact)) return (await setNoGame(env, false)).reply;
     if (isNoGameMessage(compact)) return (await setNoGame(env, true)).reply;
     // 生通知：大家都可以；重新生通知（全部重排）只有團主可以
-    if (/^生通知$/.test(compact)) return await buildNotice(env, false);
+    if (/^(生通知|產生通知|排名單|排通知|生名單)$/.test(compact)) return await buildNotice(env, false);
     if (/^重新生通知$/.test(compact)) {
         if (!(await isAdmin(env, userId))) return '只有團主可以重新生通知';
         return await buildNotice(env, true);
@@ -1320,7 +1320,7 @@ async function unknownNoteForAdmin(env, event) {
     if (event.type !== 'message' || !event.source || !event.message || event.message.type !== 'text') return null;
     const isDm = !event.source.groupId && !event.source.roomId;
     const t = String(event.message.text || '').replace(/\s+/g, '');
-    if (!isDm && !/^(重新)?生通知$/.test(t) && !LIST_SIGNUPS_RE.test(t)) return null;
+    if (!isDm && !/^(重新)?(生通知|產生通知|排名單|排通知|生名單)$/.test(t) && !LIST_SIGNUPS_RE.test(t)) return null;
     if (/^(誰還沒對應|還沒對應|沒對應)$/.test(t)) return null; // 已經回過了
     if (!(await isAdmin(env, event.source.userId))) return null;
     return await unknownList(env);
@@ -1765,8 +1765,8 @@ async function buildNotice(env, fresh = false) {
     if (pair.length && noGame) {
         notes.push(`${HEAD_CARD_SLOT} 人頭卡：${pair.map(p => p.label).join('、')}，今天不成團所以沒有記點（又成團的話打「恢復成團」）`);
     } else if (pair.length) {
-        notes.push(`${HEAD_CARD_SLOT} 人頭卡：${pair.map(p => p.label).join('、')}` +
-            (newly.length ? `，已記點，${fmtMD(availDate)} 可再用` : '，今天已經記過點'));
+        notes.push(`${HEAD_CARD_SLOT} 人頭卡：${pair.map(p => shortName(p.label)).join('、')}` +
+            (newly.length ? `，今天照常用，系統已自動把卡設成禁用（${fmtMD(availDate)} 起可再用）` : '，今天已經自動設成禁用了'));
     }
     if (pair.length < PER_SLOT) notes.push(`可用的人頭卡只有 ${pair.length} 張` +
         (fillerNames.length ? `，${HEAD_CARD_SLOT} 由最早 +1 的 ${fillerNames.join('、')} 補位` : `，${HEAD_CARD_SLOT} 不夠兩位`));
@@ -1778,7 +1778,7 @@ async function buildNotice(env, fresh = false) {
         (unbanned.length ? '（今天原本的記點已取消）' : ''));
     if (headSigned.length) notes.push(`有人幫人頭卡 +1：${headSigned.map(p => p.label).join('、')}，要他本人 +1 才會排進去`);
     if (overflow.length) notes.push(`時段不夠、沒排到：${overflow.map(p => p.label).join('、')}`);
-    if (reused && newly.length) notes.push('（今天已記點的人頭卡不夠兩張，另外補了新的）');
+    if (reused && newly.length) notes.push('（今天已設成禁用的人頭卡不夠兩張，另外補了新的）');
     return [notice, notes.join('\n')];
 }
 
@@ -1972,7 +1972,7 @@ async function setNoGame(env, on, by = 'LINE') {
     }
     if (rebanned.length) await saveBanRecords(env, bans);
     const reply = !already ? '今天本來就沒有標記不成團' :
-        '好，今天恢復成團' + (rebanned.length ? `，人頭卡已記點：${rebanned.join('、')}，${fmtMD(availDate)} 可再用` : '，之後生通知會照常記點');
+        '好，今天恢復成團' + (rebanned.length ? `，人頭卡已重新設成禁用：${rebanned.map(shortName).join('、')}（${fmtMD(availDate)} 起可再用）` : '，之後生通知會照常把人頭卡設成禁用');
     return { noGame: false, rebanned, reply };
 }
 
