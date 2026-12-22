@@ -901,10 +901,18 @@ async function kvPutJson(env, key, value) {
     await env.BALL_KV.put(key, JSON.stringify(value));
 }
 
+// bot 被拉進群組時的自我介紹（團主定的版本，12/22）
+const JOIN_GREETING = '大家好，我是可愛球經 🏸\n' +
+    '• 要打球就打 +1，不打了打 -1\n' +
+    '• 打「生通知」我就排好搶場地名單\n' +
+    '• 排到的時間不行，說「這時間我不行」或「7:30 可以」我幫你換\n' +
+    '• 今天人不夠就說「今天不成團」\n' +
+    '有問題找韋伶～';
+
 async function handleLineEvent(env, event) {
     // bot 被加進群組：簡單打招呼（回覆不算額度）
     if (event.type === 'join') {
-        return '大家好，我是羽球秘書🏸 大家照平常 +1 就好，我會記下來；打「生通知」我會排好場地通知。';
+        return JOIN_GREETING;
     }
     if (event.type !== 'message' || !event.message) return null;
     const msg = event.message;
