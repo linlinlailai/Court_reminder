@@ -598,9 +598,10 @@ async function deleteBanRecord(env, id, origin) {
 // LINE 官方帳號的 Webhook 打到 POST /line-webhook。用 LINE 的簽章（Secret「LINE_CHANNEL_SECRET」）驗證，不用社團密碼。
 // 回覆用 reply API（免費、不算訊息額度），需要 Secret「LINE_CHANNEL_ACCESS_TOKEN」。
 // 群組指令：
-//   記點 CK17678          → 今天起禁用，第 8 天可再用（和網站手動新增同一規則）
-//   記點 CK17678 12/21    → 指定禁用日期
-//   取消記點 CK17678      → 刪掉這張卡最新一筆還在禁用中的紀錄
+//   記點 裕生（或卡號 CK17678）→ 今天起禁用，第 8 天可再用（和網站手動新增同一規則）
+//   記點 裕生 12/21              → 指定禁用日期
+//   取消記點 裕生                → 刪掉這個人最新一筆還在禁用中的紀錄
+//   名字可以用網站上的中文名、英文名或全名；同名好幾位時 bot 會列出來請你打中文名
 //   禁用名單              → 列出目前禁用中的卡
 // 球員名單直接從網站的 index.html 讀（const players），新增球員只要改網站，不用改這裡。
 const SITE_INDEX_URL = 'https://linlinlailai.github.io/Court_reminder/index.html';
@@ -659,25 +660,28 @@ async function handleLineCommand(env, rawText) {
 
     const cancel = /^取消記點/.test(text);
     if (!cancel && !/^記點/.test(text)) return null;
-
-    const cards = [...new Set([...text.matchAll(CARD_RE)].map(m => m[1].toUpperCase()))];
-    if (cards.length === 0) {
-        // 只有單打「記點」才提示格式；像「記點了嗎」這種聊天就不出聲。
-        if (!/^(取消)?記點$/.test(text)) return null;
+    // 只有單打「記點」才提示格式
+    if (/^(取消)?記點$/.test(text)) {
         return cancel
-            ? '要取消哪張卡？請打「取消記點 CK12345」'
-            : '要記哪張卡？請打「記點 CK12345」（可加日期，例如「記點 CK12345 12/21」）';
+            ? '要取消誰？請打「取消記點 名字」，例如「取消記點 裕生」'
+            : '要記誰？請打「記點 名字」，例如「記點 裕生」（可加日期，例如「記點 裕生 12/21」，也可以用卡號）';
     }
 
     const players = await loadSitePlayers();
+    const rest = text.replace(/^(取消)?記點/, '');
+    const { cards, lines: problems, any } = resolveTargets(rest, players);
+    // 「記點了嗎」這種聊天：什麼都對不到就不出聲
+    if (!any) return null;
+    if (cards.length === 0) return problems.join('\n');
+
     const records = await loadBanRecords(env);
     const today = taipeiToday();
-    const lines = [];
+    const lines = [...problems];
 
     if (cancel) {
         for (const card of cards) {
             const idx = findLastIndex(records, r => cardOf(r.playerId) === card && r.availDate > today);
-            if (idx === -1) { lines.push(`${card}：目前沒有禁用中的紀錄`); continue; }
+            if (idx === -1) { const p = players.find(x => cardOf(x.id) === card); lines.push(`${p ? p.label : card}：目前沒有禁用中的紀錄`); continue; }
             const [removed] = records.splice(idx, 1);
             lines.push(`已取消 ${removed.playerLabel} 的記點`);
         }
@@ -708,6 +712,30 @@ async function handleLineCommand(env, rawText) {
     }
     if (changed) await saveBanRecords(env, records);
     return lines.join('\n');
+}
+
+// 把「裕生 仁武 12/21」「CK17678」這種字串換成卡號。
+// 回傳 cards（對到的卡號）、lines（對不到或有好幾位同名時要回覆的話）、any（是否看起來像在指名誰）
+function resolveTargets(rest, players) {
+    const cards = [];
+    const lines = [];
+    let any = false;
+    const tokens = String(rest).split(/[\s,，、]+/).filter(Boolean).filter(t => !/^\d{1,2}\/\d{1,2}$/.test(t));
+    for (const raw of tokens) {
+        const cardMatch = raw.match(/^([A-Za-z]{2}[0-9A-Za-z]{5})$/);
+        if (cardMatch) { any = true; cards.push(cardMatch[1].toUpperCase()); continue; }
+        const name = raw.toLowerCase();
+        const matches = players.filter(p => playerNameTokens(p).includes(name));
+        if (matches.length === 1) { any = true; cards.push(cardOf(matches[0].id)); continue; }
+        if (matches.length > 1) {
+            any = true;
+            lines.push(`「${raw}」有 ${matches.length} 位：${matches.map(p => `${p.label}（${String(p.id).slice(7).replace(/[0-9\s]+/g, '')}）`).join('、')}，請打中文名`);
+            continue;
+        }
+        // 短短的又不像聊天語助詞，多半是打錯名字
+        if (raw.length <= 4 && !/[了嗎呢吧啊喔耶哦啦嘛囉]/.test(raw)) { any = true; lines.push(`找不到「${raw}」，請確認名字`); }
+    }
+    return { cards: [...new Set(cards)], lines, any };
 }
 
 async function lineListBans(env) {
@@ -820,7 +848,7 @@ async function updateBallStock(env, body, origin) {
 //   登記過的貼圖           → 算 +1
 //   報名名單               → 列出今天報名的人
 // LINE 帳號 ↔ 球員的對應由團主在網站上配對（POST /line-signups/bind），配一次就記住。
-// 團主自己要先綁：私訊 bot 打「我是 CK17671」（只有卡號還沒被綁過時才有效）。
+// 團主自己要先綁：私訊 bot 打「我是 韋伶」或「我是 CK17671」（只有這張卡還沒被綁過時才有效）。
 // 只有團主（ADMIN_CARDS 裡的卡綁定的 LINE 帳號）能做：
 //   重新生通知                 → 今天的通知全部重排（「生通知」大家都可以打，見下面 buildNotice）
 //   長按貼圖「回覆」打「算+1」或「算開團」 → 以後傳這張貼圖的人算報名；「取消貼圖」反過來
@@ -883,8 +911,13 @@ async function handleLineEvent(env, event) {
     const resched = userId ? await maybeReschedule(env, userId, text) : null;
     if (resched) return resched;
 
-    const bindMe = text.match(/^我是\s*([A-Za-z]{2}[0-9A-Za-z]{5})$/);
-    if (bindMe && userId) return await bindLineUser(env, userId, bindMe[1].toUpperCase());
+    // 我是 韋伶／我是 CK17671：只有對得到一位球員時才處理，「我是說…」這種聊天不理
+    const bindMe = text.match(/^我是\s*(\S{1,10})$/);
+    if (bindMe && userId) {
+        const { cards, lines } = resolveTargets(bindMe[1], await loadSitePlayers());
+        if (cards.length === 1) return await bindLineUser(env, userId, cards[0]);
+        if (lines.length && /有 \d+ 位/.test(lines[0])) return lines[0];
+    }
 
     // 團主用「回覆」做的指令
     if (msg.quotedMessageId && /^(算\+1|算開團|取消貼圖)$/.test(compact)) {
@@ -954,7 +987,7 @@ async function isAdmin(env, userId) {
 async function bindLineUser(env, userId, card) {
     const players = await loadSitePlayers();
     const player = players.find(p => cardOf(p.id) === card);
-    if (!player) return `網站名單裡找不到 ${card}，請確認卡號`;
+    if (!player) return `網站名單裡找不到 ${card}，請確認`;
     const members = await kvGetJson(env, KV_MEMBERS, {});
     const owner = Object.keys(members).find(uid => cardOf(members[uid].playerId) === card);
     if (owner && owner !== userId) return `${card} 已經綁定別的 LINE 了，要改請找團主在網站上配對`;
