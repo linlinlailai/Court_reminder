@@ -1608,9 +1608,15 @@ function joinLines(...parts) {
     return out.length ? out.join('\n') : null;
 }
 
+// 自己 -1：取消自己報的，也取消別人幫自己報的（例如別人打「韋伶+1」），但不動自己幫別人報的
 async function removeSignup(env, userId, date = null) {
     const day = date || taipeiToday();
-    const keys = (await loadSignups(env, day, false)).filter(s => s.userId === userId && s.via !== 'proxy').map(s => s.key);
+    const members = await kvGetJson(env, KV_MEMBERS, {});
+    const myCard = members[userId] && members[userId].playerId ? cardOf(members[userId].playerId) : null;
+    const keys = (await loadSignups(env, day, false)).filter(s => {
+        if (s.userId === userId && s.via !== 'proxy') return true;
+        return !!(myCard && s.playerId && cardOf(s.playerId) === myCard);
+    }).map(s => s.key);
     await deleteSignupKeys(env, day, keys);
     return keys.length;
 }
