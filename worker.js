@@ -941,6 +941,7 @@ const HELP_TEXT = '我是可愛球經 🏸 我會這些：\n' +
     '• 宇溢也+1：幫別人報名\n' +
     '• 開團問「打球嗎」的人也算 +1\n' +
     '• 報名名單：看今天誰報名\n' +
+    '• 想讓某張貼圖也算 +1：長按那張貼圖按「回覆」，打「算+1」（取消打「取消貼圖」）\n' +
     '\n【排場地】\n' +
     '• 生通知：排好搶場地名單，18:30 自動排兩張可用的人頭卡並記點\n' +
     '• 排到的時間不行：說「這時間我不行」「要更晚」或「7:30可以」，我幫你換\n' +
@@ -1036,9 +1037,8 @@ async function handleLineEventCore(env, event) {
         if (lines.length && /有 \d+ 位/.test(lines[0])) return lines[0];
     }
 
-    // 團主用「回覆」做的指令
+    // 用「回覆」登記貼圖：大家都可以（登記錯了，任何人回覆那張貼圖打「取消貼圖」就好）
     if (msg.quotedMessageId && /^(算\+1|算開團|取消貼圖)$/.test(compact)) {
-        if (!(await isAdmin(env, userId))) return '這個指令只有團主可以用';
         const quoted = await kvGetJson(env, `line_msg:${msg.quotedMessageId}`, null);
         if (!quoted) return '找不到你回覆的那則訊息（bot 只記得加入後的最近訊息），請回覆比較新的訊息';
         if (quoted.type !== 'sticker') return '要長按「貼圖」回覆才能登記喔';
@@ -1054,7 +1054,7 @@ async function handleLineEventCore(env, event) {
         await kvPutJson(env, KV_STICKERS, stickers);
         // 被回覆的那張貼圖本身也算報名
         await addSignup(env, { userId: quoted.userId, groupId, msgId: quoted.id, via: 'sticker' });
-        return compact === '算開團' ? '已登記，以後傳這張貼圖開團的人算 +1' : '已登記，以後這張貼圖算 +1';
+        return (compact === '算開團' ? '已登記，以後傳這張貼圖開團的人算 +1' : '已登記，以後這張貼圖算 +1') + '（登記錯了就回覆它打「取消貼圖」）';
     }
 
     if (!userId) return null;
