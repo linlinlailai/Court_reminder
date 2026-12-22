@@ -988,6 +988,8 @@
             font-size: 0.8em;
         }
         .ban-del-btn:hover { background: #fee; color: #e74c3c; border-color: #e74c3c; }
+        .ban-edit-btn { margin-right: 6px; }
+        .ban-edit-btn:hover { background: #eef0ff; color: #667eea; border-color: #667eea; }
         .ban-add-form {
             margin-top: 14px;
             padding: 14px;
@@ -2858,6 +2860,7 @@
         // === 禁用卡號管理 ===
         const WEEKDAYS_BAN = ['日', '一', '二', '三', '四', '五', '六'];
         let activeBannedIds = new Set();
+        let banRecordsCache = [];
 
         function applyBanWarnings() {
             players.forEach(p => {
@@ -2897,6 +2900,7 @@
                 const res = await fetch(`${WORKER_URL}/ban-records`);
                 const data = await res.json();
                 const records = data.records || [];
+                banRecordsCache = records;
                 const today = new Date(); today.setHours(0, 0, 0, 0);
                 activeBannedIds = new Set(
                     records.filter(r => new Date(r.availDate + 'T00:00:00') > today).map(r => r.playerId.slice(0, 7))
@@ -2915,6 +2919,7 @@
                             <div class="ban-record-dates">禁用：${formatBanDate(r.banDate)}　可用：${formatBanDate(r.availDate)}</div>
                         </div>
                         <span class="ban-status-badge ${isActive ? 'active' : 'expired'}">${isActive ? '禁用中' : '已解除'}</span>
+                        <button class="ban-del-btn ban-edit-btn" onclick="editBanDate('${r.id}')">改日期</button>
                         <button class="ban-del-btn" onclick="deleteBanRecord('${r.id}')">刪除</button>
                     </div>`;
                 }).join('');
@@ -2925,6 +2930,33 @@
 
         async function deleteBanRecord(id) {
             if (!confirm('確定刪除此禁用紀錄？')) return;
+            await apiWrite(`/ban-records/${id}`, { method: 'DELETE' });
+            renderBanList();
+        }
+
+        // 改禁用日期：可使用日期跟著移動，禁用天數不變。
+        // 用現有的新增 + 刪除做（先新增成功才刪舊的），Cloudflare Worker 不用改。
+        async function editBanDate(id) {
+            const r = banRecordsCache.find(x => x.id === id);
+            if (!r) return;
+            const oldBan = new Date(r.banDate + 'T00:00:00');
+            const gapDays = Math.round((new Date(r.availDate + 'T00:00:00') - oldBan) / 86400000);
+            const newBanDate = await askText({
+                title: `改 ${r.playerLabel} 的禁用日期`,
+                message: `可使用日期會自動跟著改，一樣是 ${gapDays} 天後`,
+                type: 'date',
+                value: r.banDate,
+            });
+            if (!newBanDate || newBanDate === r.banDate) return;
+            const avail = new Date(newBanDate + 'T00:00:00');
+            avail.setDate(avail.getDate() + gapDays);
+            const { id: _oldId, ...rest } = r;
+            const addRes = await apiWrite('/ban-records', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ ...rest, banDate: newBanDate, availDate: localDateStr(avail) })
+            });
+            if (!addRes.ok) { alert('改日期沒有成功，請再試一次'); return; }
             await apiWrite(`/ban-records/${id}`, { method: 'DELETE' });
             renderBanList();
         }
@@ -3105,7 +3137,7 @@
 
         // === 共用輸入對話框：回傳輸入的文字（或選到的選項），按取消回傳 null ===
         // 傳入 choices 時改成選擇題：點選項就直接回傳，不顯示輸入框
-        function askText({ title, message = '', placeholder = '', type = 'text', isError = false, choices = null }) {
+        function askText({ title, message = '', placeholder = '', type = 'text', isError = false, choices = null, value = '' }) {
             return new Promise(resolve => {
                 const overlay = document.getElementById('askOverlay');
                 const form = document.getElementById('askForm');
@@ -3117,7 +3149,7 @@
                 msg.classList.toggle('error', isError);
                 input.type = type;
                 input.placeholder = placeholder;
-                input.value = '';
+                input.value = value;
                 form.classList.toggle('choice-mode', !!choices);
                 choicesDiv.innerHTML = '';
                 (choices || []).forEach(c => {

@@ -74,7 +74,7 @@ Tactical fullscreen layout: `#tacticalControls` becomes an absolutely positioned
 
 ### 📋 通知產生器 — 🚫 禁用卡號紀錄
 
-A collapsible block inside the notification tab (`initBanBlock()`) records players whose gym card is temporarily banned (ban date + date the card becomes usable again, computed in local time). Banned players still appear in the notification generator's player list but are flagged with a red warning. Records are stored in the backend via `/ban-records`.
+A collapsible block inside the notification tab (`initBanBlock()`) records players whose gym card is temporarily banned (ban date + date the card becomes usable again, computed in local time). Banned players still appear in the notification generator's player list but are flagged with a red warning. Records are stored in the backend via `/ban-records`. Each record has 改日期 (`editBanDate()`): it moves the ban date and keeps the same gap to the usable date, implemented as POST the new record then DELETE the old one, so no Worker change is needed. `askText()` takes an optional `value` to prefill the input.
 
 **人頭卡 auto-ban:** players with `headCard: true` in `players` (grouped in their own 👤 人頭卡 block, `#headCardButtons`, between the main list and the bench, and shown with a 👤 prefix) are cards that are always 記點 on any day they are scheduled. When 📋 複製文字 or 💬 分享到 LINE is pressed, `autoBanHeadCards()` adds a ban record (today → today + 8, same rule as manual add) for every head card in today's `assignments` that isn't already actively banned. In `shareToLine()` the ban requests are started before `window.open` (which must not come after an `await`, or mobile browsers block it).
 
