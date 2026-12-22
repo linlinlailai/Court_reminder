@@ -871,10 +871,14 @@ async function handleLineEvent(env, event) {
     if (banReply !== null) return banReply;
 
     if (/^報名名單$/.test(compact)) return await lineListSignups(env);
-    if (/^生通知$/.test(compact)) {
+    if (/^(重新)?生通知$/.test(compact)) {
         if (!(await isAdmin(env, userId))) return '只有團主可以生通知';
-        return await buildNotice(env, userId);
+        return await buildNotice(env, userId, compact.startsWith('重新'));
     }
+
+    // 已經排進今天通知的人說時間不行／要晚一點／改幾點 → 幫他重排
+    const resched = userId ? await maybeReschedule(env, userId, text) : null;
+    if (resched) return resched;
 
     const bindMe = text.match(/^我是\s*([A-Za-z]{2}[0-9A-Za-z]{5})$/);
     if (bindMe && userId) return await bindLineUser(env, userId, bindMe[1].toUpperCase());
@@ -1097,7 +1101,19 @@ const FIRST_PLAYER_SLOT = '19:00';
 const PER_SLOT = 2;
 const DEFAULT_TIMES = ['18:00', '18:30', '19:00', '19:30', '20:00', '20:30'];
 
-async function buildNotice(env, requesterId) {
+// 今天排好的時段存在 line_notice:<日期> = { slots: { '19:00': [playerId, ...] }, head: [playerId, ...] }
+// 再打「生通知」會保留已經排好（含重排過）的位置，只把新 +1 的人補進有空位的時段；「重新生通知」才全部重排。
+const noticeKey = date => `line_notice:${date}`;
+
+function renderNotice(head, slots) {
+    let notice = NOTICE_HEADER;
+    const all = { ...slots };
+    if (head.length) all[HEAD_CARD_SLOT] = head;
+    for (const t of Object.keys(all).sort()) if (all[t].length) notice += `\n${t}\n` + all[t].join('\n');
+    return notice;
+}
+
+async function buildNotice(env, requesterId, fresh = false) {
     const today = taipeiToday();
     const site = await loadSiteData();
     const players = site.players;
@@ -1132,19 +1148,25 @@ async function buildNotice(env, requesterId) {
     const skippedBanned = order.filter(p => !p.headCard && isBanned(p));
     const toPlace = order.filter(p => !p.headCard && !isBanned(p));
 
-    const slots = {};
-    if (pair.length) slots[HEAD_CARD_SLOT] = pair;
+    // 保留之前排好的位置（已取消或被禁用的拿掉），新的人補進最早有空位的時段
     const playerSlots = times.filter(t => t >= FIRST_PLAYER_SLOT);
-    let i = 0;
+    const prev = fresh ? null : await kvGetJson(env, noticeKey(today), null);
+    const want = new Set(toPlace.map(p => p.id));
+    const slots = {};
+    const placed = new Set();
     for (const t of playerSlots) {
-        if (i >= toPlace.length) break;
-        slots[t] = toPlace.slice(i, i + PER_SLOT);
-        i += PER_SLOT;
+        slots[t] = ((prev && prev.slots && prev.slots[t]) || []).filter(id => want.has(id) && !placed.has(id));
+        slots[t].forEach(id => placed.add(id));
     }
-    const overflow = toPlace.slice(i);
-
-    let notice = NOTICE_HEADER;
-    for (const t of Object.keys(slots).sort()) notice += `\n${t}\n` + slots[t].map(p => p.id).join('\n');
+    const overflow = [];
+    for (const p of toPlace) {
+        if (placed.has(p.id)) continue;
+        const t = playerSlots.find(x => slots[x].length < PER_SLOT);
+        if (t) { slots[t].push(p.id); placed.add(p.id); } else overflow.push(p);
+    }
+    const head = pair.map(p => p.id);
+    await kvPutJson(env, noticeKey(today), { slots, head });
+    const notice = renderNotice(head, slots);
 
     // 3. 新挑的人頭卡記點（和網站同一規則：今天起禁用，第 8 天可再用）
     const availDate = addDays(today, BAN_DAYS);
@@ -1181,4 +1203,60 @@ async function loadSiteData() {
     } catch (e) {
         return { players: [], times: [] };
     }
+}
+
+// === LINE 秘書：時間不行就重排 ===
+// 只處理「已經排進今天通知」的人自己說的話（其他人說的不理），例如：
+//   這時間我不行／要更晚／晚一點／來不及   → 排到比現在晚、最早還有空位的時段
+//   19:30可以／改 7:30／我可能 7:00 可以   → 排到那個時段（那個時段滿了就不動，請團主調整）
+// 「730a」「6:30 b」這種後面接場地英文字母的是搶到場地的回報，不算。
+const LATER_WORDS = /(晚一點|晚點|更晚|晚到|來不及|趕不上|遲到|時間不行|時段不行|我不行|沒辦法那麼早|\d\s*不行)/;
+const PICK_WORDS = /(可以|改|排|換|才)/;
+
+function parseSlotTimes(text, times) {
+    const found = [];
+    for (const m of text.matchAll(/(\d{1,2})[:：]?(\d{2})(?!\d)(?!\s*[A-Da-dＡ-Ｄａ-ｄ])/g)) {
+        let h = Number(m[1]); const mm = m[2];
+        if (h >= 1 && h <= 11) h += 12; // 7:30 → 19:30
+        const t = `${String(h).padStart(2, '0')}:${mm}`;
+        if (times.includes(t)) found.push(t);
+    }
+    return found;
+}
+
+async function maybeReschedule(env, userId, text) {
+    const today = taipeiToday();
+    const state = await kvGetJson(env, noticeKey(today), null);
+    if (!state || text.length > 25) return null; // 長句多半是聊天，不當成改時間
+    const members = await kvGetJson(env, KV_MEMBERS, {});
+    const me = members[userId];
+    if (!me) return null;
+    const myId = Object.values(state.slots).flat().find(id => cardOf(id) === cardOf(me.playerId));
+    if (!myId) return null;
+    const current = Object.keys(state.slots).find(t => state.slots[t].includes(myId));
+
+    const site = await loadSiteData();
+    const times = (site.times.length ? site.times : DEFAULT_TIMES).filter(t => t >= FIRST_PLAYER_SLOT);
+    const mentioned = parseSlotTimes(text, times);
+    let target = null, mode = null;
+    if (mentioned.length && PICK_WORDS.test(text)) { target = mentioned[mentioned.length - 1]; mode = 'exact'; }
+    else if (LATER_WORDS.test(text)) { target = times.find(t => t > (mentioned[0] || current)); mode = 'later'; }
+    else return null;
+
+    const name = me.label;
+    if (!target) return `${name}：${current} 之後已經沒有時段了，請團主調整`;
+    if (target === current) return null;
+    let dest;
+    if (mode === 'exact') {
+        if ((state.slots[target] || []).length >= PER_SLOT) return `${name}：${target} 已經有兩位了，沒幫你改，請團主調整`;
+        dest = target;
+    } else {
+        dest = times.find(t => t >= target && (state.slots[t] || []).length < PER_SLOT);
+        if (!dest) return `${name}：${current} 之後的時段都滿了，沒幫你改，請團主調整`;
+    }
+    state.slots[current] = state.slots[current].filter(id => id !== myId);
+    (state.slots[dest] = state.slots[dest] || []).push(myId);
+    await kvPutJson(env, noticeKey(today), state);
+    const lonely = state.slots[current].length === 1 ? `（${current} 剩一位）` : '';
+    return [`已幫 ${name} 從 ${current} 改到 ${dest}${lonely}`, renderNotice(state.head || [], state.slots)];
 }
