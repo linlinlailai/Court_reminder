@@ -1382,6 +1382,7 @@ async function buildNotice(env, fresh = false) {
     }
     const skippedBanned = order.filter(p => !p.headCard && isBanned(p));
     const toPlace = order.filter(p => !p.headCard && !isBanned(p));
+    const headSigned = order.filter(p => p.headCard); // 人頭卡本人也 +1：通知只把人頭卡排在 18:30，不另外排
 
     // 保留之前排好的位置（已取消或被禁用的拿掉），新的人補進最早有空位的時段
     const playerSlots = times.filter(t => t >= FIRST_PLAYER_SLOT);
@@ -1420,6 +1421,7 @@ async function buildNotice(env, fresh = false) {
     if (toPlace.length === 0) notes.push('今天還沒有對得到的人 +1');
     if (unmatched.length) notes.push(`還沒對應、沒排進去：${unmatched.join('、')}（團主配好後再打一次「生通知」）`);
     if (skippedBanned.length) notes.push(`禁用中、沒排：${skippedBanned.map(p => p.label).join('、')}`);
+    if (headSigned.length) notes.push(`人頭卡本人也 +1 了：${headSigned.map(p => p.label).join('、')}（人頭卡只會排在 18:30，要讓他打請到網站手動排）`);
     if (overflow.length) notes.push(`時段不夠、沒排到：${overflow.map(p => p.label).join('、')}`);
     if (reused && newly.length) notes.push('（今天已記點的人頭卡不夠兩張，另外補了新的）');
     return [notice, notes.join('\n')];
