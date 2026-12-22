@@ -895,14 +895,15 @@ async function updateBallStock(env, body, origin) {
 //   +1、++、我也+1         → 自己報名今天
 //   打球嗎、打球不？       → 開團的人也算 +1（要先綁定才知道是誰；沒綁定的會在網站上顯示 LINE 名字，團主可以在網站綁定）
 //   Will 也+1、德謙+1      → 幫網站名單裡的那個人報名
-//   -1                     → 取消自己今天的報名
+//   -1、我-1               → 取消自己今天的報名
+//   富翔-1                 → 取消那個人今天的報名（誰報的都取消）
 //   登記過的貼圖           → 算 +1
-//   報名名單               → 列出今天報名的人
+//   報名名單、打球名單、名單 → 列出今天報名的人
 // LINE 帳號 ↔ 球員的對應由團主在網站上配對（POST /line-signups/bind），配一次就記住。
 // 團主自己要先綁：私訊 bot 打「我是 韋伶」或「我是 CK17671」（只有這張卡還沒被綁過時才有效）。
+// 大家都可以：長按貼圖「回覆」打「算+1」或「算開團」 → 以後傳這張貼圖的人算報名；「取消貼圖」反過來
 // 只有團主（ADMIN_CARDS 裡的卡綁定的 LINE 帳號）能做：
 //   重新生通知                 → 今天的通知全部重排（「生通知」大家都可以打，見下面 buildNotice）
-//   長按貼圖「回覆」打「算+1」或「算開團」 → 以後傳這張貼圖的人算報名；「取消貼圖」反過來
 // 時間＋場地的回覆（730a、6:30 b、19:30 A）是搶到場地的回報，不算報名。
 // bot 不會主動發訊息，只在指令時回覆（回覆不算 LINE 免費額度）。
 const ADMIN_CARDS = ['CK17671']; // 團主的卡號，要新增管理員就加在這裡
@@ -914,6 +915,8 @@ const KV_STICKERS = 'line_stickers'; // 算 +1 的貼圖 [{ packageId, stickerId
 //   line_signup:<日期>:<報名id>    → 值是空的，資料放在 metadata：{ id, userId, playerId?, label?, displayName?, rawName?, via, at }，14 天後自動刪
 const MSG_TTL = 3 * 86400;
 const SIGNUP_TTL = 14 * 86400;
+// 看報名名單：報名名單、打球名單、名單、今天名單、誰報名、誰要打、誰+1
+const LIST_SIGNUPS_RE = /^(看)?(今天|今晚)?(的)?(報名|打球)?名單[?？]?$|^(今天)?誰(有)?(報名|要打|要打球|\+1)(了)?[?？]?$/;
 
 async function kvGetJson(env, key, fallback) {
     const raw = await env.BALL_KV.get(key);
@@ -936,11 +939,11 @@ const BOT_NAME = '可愛球經';
 const HELP_TEXT = '我是可愛球經 🏸 我會這些：\n' +
     '\n【報名】\n' +
     '• +1、++、我也+1：報名今天\n' +
-    '• -1：取消自己今天的報名\n' +
+    '• -1：取消自己今天的報名；幫別人取消打「名字-1」，例如「富翔-1」\n' +
     '• 明天+1、明天-1：先報名／取消明天的（要講「明天」才算明天）\n' +
     '• 宇溢也+1：幫別人報名\n' +
     '• 開團問「打球嗎」的人也算 +1\n' +
-    '• 報名名單：看今天誰報名\n' +
+    '• 報名名單（或打球名單、名單）：看今天誰報名\n' +
     '• 想讓某張貼圖也算 +1：長按那張貼圖按「回覆」，打「算+1」（取消打「取消貼圖」）\n' +
     '\n【排場地】\n' +
     '• 生通知：排好搶場地名單，18:30 自動排兩張可用的人頭卡並記點\n' +
@@ -1004,7 +1007,7 @@ async function handleLineEventCore(env, event) {
         if (parsed) return await adoptSchedule(env, parsed, site.players);
     }
 
-    if (/^報名名單$/.test(compact)) return await lineListSignups(env);
+    if (LIST_SIGNUPS_RE.test(compact)) return await lineListSignups(env);
     // 今天不成團：當天人頭卡不記點（已經記的取消）；「恢復成團」再記回去
     if (RESTORE_GAME_RE.test(compact)) return (await setNoGame(env, false)).reply;
     if (isNoGameMessage(compact)) return (await setNoGame(env, true)).reply;
@@ -1067,9 +1070,26 @@ async function handleLineEventCore(env, event) {
     }
     const dayWord = day ? '明天' : '';
     // -1：取消自己今天（或明天）的報名
-    if (/^(我)?-1$/.test(sc)) {
+    if (/^(我也?|今天|今晚|我今天|今天我)?-1$/.test(sc)) {
         await removeSignup(env, userId, day);
         return null;
+    }
+    // 富翔-1、富翔也-1：幫別人取消（誰報的都取消，跟幫人 +1 一樣大家都可以）
+    const proxyOut = sc.match(/^(.+?)也?-1$/);
+    if (proxyOut) {
+        const rawName = proxyOut[1];
+        if (rawName.length > 12 || !/[A-Za-z\u4e00-\u9fff]/.test(rawName)) return null;
+        const players = await loadSitePlayers();
+        const { matches, bySound } = findPlayersByName(rawName, players, await loadPinyin());
+        if (matches.length > 1) {
+            return `「${rawName}」有 ${matches.length} 位：${matches.map(p => `${p.label}（${fullNameOf(p)}）`).join('、')}，請改打中文名，例如「${String(matches[0].label).split(/\s+/)[0]}-1」`;
+        }
+        if (matches.length === 0) {
+            return rawName.length <= 6 ? `名單裡找不到「${rawName}」，要幫誰 -1？請打網站上的名字` : null;
+        }
+        const n = await removePlayerSignups(env, matches[0], day);
+        if (n === 0) return `${fullNameOf(matches[0])}${dayWord || '今天'}本來就沒有報名`;
+        return bySound ? `已取消${fullNameOf(matches[0])}${dayWord}的報名（「${rawName}」照讀音對到）` : null;
     }
     // +1 / ++ / 我也+1；開團問「打球嗎」「打球不？」的人也算 +1
     if (/^(我也?)?(\+1|\+\+)$/.test(sc) || /^(今天|今晚)?(有人)?(要)?打球(嗎|不|嘛|ㄇ|沒|否)[?？!！~～]*$/.test(sc)) {
@@ -1270,7 +1290,7 @@ async function unknownNoteForAdmin(env, event) {
     if (event.type !== 'message' || !event.source || !event.message || event.message.type !== 'text') return null;
     const isDm = !event.source.groupId && !event.source.roomId;
     const t = String(event.message.text || '').replace(/\s+/g, '');
-    if (!isDm && !/^(重新)?生通知$|^報名名單$/.test(t)) return null;
+    if (!isDm && !/^(重新)?生通知$/.test(t) && !LIST_SIGNUPS_RE.test(t)) return null;
     if (/^(誰還沒對應|還沒對應|沒對應)$/.test(t)) return null; // 已經回過了
     if (!(await isAdmin(env, event.source.userId))) return null;
     return await unknownList(env);
@@ -1301,6 +1321,14 @@ async function loadSignups(env, date, dedupe = true) {
         for (const k of page.keys) if (k.metadata) list.push({ ...k.metadata, date, key: k.name });
         cursor = page.list_complete ? null : page.cursor;
     } while (cursor);
+    // KV 的 list 在新增、刪除後最多慢一分鐘才更新，所以剛 +1、-1 的另外記在一筆日誌裡補上
+    const j = await loadSignupJournal(env, date);
+    const removed = new Set(j.removed);
+    list = list.filter(s => !removed.has(s.key));
+    const seen = new Set(list.map(s => s.key));
+    for (const [key, meta] of Object.entries(j.added)) {
+        if (!seen.has(key) && !removed.has(key)) list.push({ ...meta, date, key });
+    }
     list.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
     if (!dedupe) return list;
     // 同一位球員只留一筆；別人幫他 +1 之後他自己也 +1，留他自己那筆（排序位置不變）
@@ -1318,7 +1346,31 @@ async function loadSignups(env, date, dedupe = true) {
 async function saveSignup(env, date, s) {
     const meta = { id: s.id, userId: s.userId, via: s.via, at: s.at };
     for (const f of ['playerId', 'label', 'displayName', 'rawName']) if (s[f]) meta[f] = s[f];
-    await env.BALL_KV.put(`line_signup:${date}:${s.id}`, '', { metadata: meta, expirationTtl: SIGNUP_TTL });
+    const key = `line_signup:${date}:${s.id}`;
+    await env.BALL_KV.put(key, '', { metadata: meta, expirationTtl: SIGNUP_TTL });
+    const j = await loadSignupJournal(env, date);
+    j.added[key] = meta;
+    await saveSignupJournal(env, date, j);
+}
+
+async function deleteSignupKeys(env, date, keys) {
+    if (keys.length === 0) return;
+    for (const k of keys) await env.BALL_KV.delete(k);
+    const j = await loadSignupJournal(env, date);
+    for (const k of keys) { delete j.added[k]; if (!j.removed.includes(k)) j.removed.push(k); }
+    await saveSignupJournal(env, date, j);
+}
+
+// 日誌：added 只留最近 5 分鐘（之後 list 已經看得到），removed 留整天
+async function loadSignupJournal(env, date) {
+    const j = await kvGetJson(env, `line_signup_journal:${date}`, null) || {};
+    const added = {};
+    const cutoff = Date.now() - 5 * 60 * 1000;
+    for (const [k, m] of Object.entries(j.added || {})) if (m && Date.parse(m.at) > cutoff) added[k] = m;
+    return { added, removed: Array.isArray(j.removed) ? j.removed : [] };
+}
+async function saveSignupJournal(env, date, j) {
+    await env.BALL_KV.put(`line_signup_journal:${date}`, JSON.stringify(j), { expirationTtl: SIGNUP_TTL });
 }
 
 // LINE 名字和大頭照（給網站「LINE 配對」分頁用）。每個人一週最多重新抓一次，改名、換大頭照會跟著更新。
@@ -1367,9 +1419,22 @@ async function addSignup(env, { userId, groupId, msgId, via, player = null, rawN
 }
 
 async function removeSignup(env, userId, date = null) {
-    for (const s of await loadSignups(env, date || taipeiToday(), false)) {
-        if (s.userId === userId && s.via !== 'proxy') await env.BALL_KV.delete(s.key);
-    }
+    const day = date || taipeiToday();
+    const keys = (await loadSignups(env, day, false)).filter(s => s.userId === userId && s.via !== 'proxy').map(s => s.key);
+    await deleteSignupKeys(env, day, keys);
+}
+
+// 幫別人 -1：這個人今天所有的報名（自己 +1、別人幫他 +1、貼圖）都取消，回傳取消幾筆
+async function removePlayerSignups(env, player, date = null) {
+    const day = date || taipeiToday();
+    const members = await kvGetJson(env, KV_MEMBERS, {});
+    const card = cardOf(player.id);
+    const keys = (await loadSignups(env, day, false)).filter(s => {
+        const pid = s.playerId || (members[s.userId] && s.via !== 'proxy' ? members[s.userId].playerId : null);
+        return pid && cardOf(pid) === card;
+    }).map(s => s.key);
+    await deleteSignupKeys(env, day, keys);
+    return keys.length;
 }
 
 async function lineListSignups(env) {
@@ -1419,7 +1484,7 @@ async function bindLineSignup(env, body, origin) {
 async function deleteLineSignup(env, date, id, origin) {
     const list = await loadSignups(env, date, false);
     const target = list.find(s => s.id === id);
-    if (target) for (const s of list) if (signupKey(s) === signupKey(target)) await env.BALL_KV.delete(s.key);
+    if (target) await deleteSignupKeys(env, date, list.filter(s => signupKey(s) === signupKey(target)).map(s => s.key));
     return jsonResp({ success: true }, origin);
 }
 
