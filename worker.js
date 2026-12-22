@@ -640,14 +640,15 @@ async function verifyLineSignature(bodyText, signature, secret) {
     return diff === 0;
 }
 
-async function lineReply(env, replyToken, text) {
+async function lineReply(env, replyToken, textOrList) {
+    const texts = (Array.isArray(textOrList) ? textOrList : [textOrList]).filter(Boolean).slice(0, 5);
     await fetch('https://api.line.me/v2/bot/message/reply', {
         method: 'POST',
         headers: {
             'Content-Type': 'application/json',
             'Authorization': `Bearer ${env.LINE_CHANNEL_ACCESS_TOKEN}`,
         },
-        body: JSON.stringify({ replyToken, messages: [{ type: 'text', text: text.slice(0, 4900) }] }),
+        body: JSON.stringify({ replyToken, messages: texts.map(t => ({ type: 'text', text: t.slice(0, 4900) })) }),
     });
 }
 
@@ -744,8 +745,8 @@ function parsePlayersFromHtml(html) {
     const end = html.indexOf('];', start);
     const block = html.slice(start, end);
     const players = [];
-    for (const m of block.matchAll(/id:\s*"([^"]+)"\s*,\s*label:\s*"([^"]+)"/g)) {
-        players.push({ id: m[1], label: m[2] });
+    for (const m of block.matchAll(/id:\s*"([^"]+)"\s*,\s*label:\s*"([^"]+)"([^}]*)\}/g)) {
+        players.push({ id: m[1], label: m[2], headCard: /headCard:\s*true/.test(m[3]) });
     }
     return players;
 }
@@ -820,6 +821,7 @@ async function updateBallStock(env, body, origin) {
 // LINE 帳號 ↔ 球員的對應由團主在網站上配對（POST /line-signups/bind），配一次就記住。
 // 團主自己要先綁：私訊 bot 打「我是 CK17671」（只有卡號還沒被綁過時才有效）。
 // 只有團主（ADMIN_CARDS 裡的卡綁定的 LINE 帳號）能做：
+//   生通知                     → 回覆今天的場地通知（見下面 buildNotice）
 //   長按貼圖「回覆」打「算+1」 → 以後這張貼圖算報名；「取消貼圖」反過來
 // 時間＋場地的回覆（730a、6:30 b、19:30 A）是搶到場地的回報，不算報名。
 // bot 不會主動發訊息，只在指令時回覆（回覆不算 LINE 免費額度）。
@@ -869,6 +871,10 @@ async function handleLineEvent(env, event) {
     if (banReply !== null) return banReply;
 
     if (/^報名名單$/.test(compact)) return await lineListSignups(env);
+    if (/^生通知$/.test(compact)) {
+        if (!(await isAdmin(env, userId))) return '只有團主可以生通知';
+        return await buildNotice(env, userId);
+    }
 
     const bindMe = text.match(/^我是\s*([A-Za-z]{2}[0-9A-Za-z]{5})$/);
     if (bindMe && userId) return await bindLineUser(env, userId, bindMe[1].toUpperCase());
@@ -1078,4 +1084,101 @@ async function deleteLineSignup(env, date, id, origin) {
     const target = list.find(s => s.id === id);
     if (target) for (const s of list) if (signupKey(s) === signupKey(target)) await env.BALL_KV.delete(s.key);
     return jsonResp({ success: true }, origin);
+}
+
+// === LINE 秘書：生通知 ===
+// 團主私訊 bot（或在群組）打「生通知」：
+//   1. 18:30 排兩張可用的人頭卡（今天已經用過的會沿用；不夠時從沒在禁用中的人頭卡挑「最久沒用過」的），並幫它們記點
+//   2. 今天 +1 的人（團主自己排第一個）照報名順序，兩個一組排進 19:00、19:30、20:00…
+//   3. 回兩則訊息：第一則是可以直接轉貼的通知，第二則是說明（誰記點了、誰沒對應、誰禁用中沒排）
+const NOTICE_HEADER = '麻煩14:00幫忙一起搶場地\n03-560-1068\n場地預約順序ABCD';
+const HEAD_CARD_SLOT = '18:30';
+const FIRST_PLAYER_SLOT = '19:00';
+const PER_SLOT = 2;
+const DEFAULT_TIMES = ['18:00', '18:30', '19:00', '19:30', '20:00', '20:30'];
+
+async function buildNotice(env, requesterId) {
+    const today = taipeiToday();
+    const site = await loadSiteData();
+    const players = site.players;
+    if (players.length === 0) return '讀不到網站的球員名單，等一下再試一次';
+    const times = site.times.length ? site.times : DEFAULT_TIMES;
+    const bans = await loadBanRecords(env);
+    const isBanned = p => bans.some(r => cardOf(r.playerId) === cardOf(p.id) && r.availDate > today);
+    const usedToday = p => bans.some(r => cardOf(r.playerId) === cardOf(p.id) && r.banDate === today);
+    const lastBan = p => bans.filter(r => cardOf(r.playerId) === cardOf(p.id)).map(r => r.banDate).sort().pop() || '';
+
+    // 1. 18:30 人頭卡
+    const heads = players.filter(p => p.headCard);
+    const pair = heads.filter(usedToday).slice(0, PER_SLOT);
+    const reused = pair.length;
+    const candidates = heads.filter(p => !pair.includes(p) && !isBanned(p))
+        .sort((a, b) => lastBan(a).localeCompare(lastBan(b))); // 最久沒用的優先（從沒記過點的最前面）
+    const newly = candidates.slice(0, PER_SLOT - pair.length);
+    pair.push(...newly);
+
+    // 2. 今天 +1 的人
+    const members = await kvGetJson(env, KV_MEMBERS, {});
+    const signups = await loadSignups(env, today);
+    const order = [];
+    const req = members[requesterId] && players.find(p => cardOf(p.id) === cardOf(members[requesterId].playerId));
+    if (req) order.push(req);
+    const unmatched = [];
+    for (const s of signups) {
+        const p = s.playerId && players.find(x => cardOf(x.id) === cardOf(s.playerId));
+        if (!p) { unmatched.push(s.rawName ? `「${s.rawName}」` : (s.displayName || 'LINE 用戶')); continue; }
+        if (!order.includes(p)) order.push(p);
+    }
+    const skippedBanned = order.filter(p => !p.headCard && isBanned(p));
+    const toPlace = order.filter(p => !p.headCard && !isBanned(p));
+
+    const slots = {};
+    if (pair.length) slots[HEAD_CARD_SLOT] = pair;
+    const playerSlots = times.filter(t => t >= FIRST_PLAYER_SLOT);
+    let i = 0;
+    for (const t of playerSlots) {
+        if (i >= toPlace.length) break;
+        slots[t] = toPlace.slice(i, i + PER_SLOT);
+        i += PER_SLOT;
+    }
+    const overflow = toPlace.slice(i);
+
+    let notice = NOTICE_HEADER;
+    for (const t of Object.keys(slots).sort()) notice += `\n${t}\n` + slots[t].map(p => p.id).join('\n');
+
+    // 3. 新挑的人頭卡記點（和網站同一規則：今天起禁用，第 8 天可再用）
+    const availDate = addDays(today, BAN_DAYS);
+    if (newly.length) {
+        const all = await loadBanRecords(env);
+        newly.forEach((p, k) => all.push({ id: `${Date.now()}${k}`, playerId: p.id, playerLabel: p.label, banDate: today, availDate, source: 'notice' }));
+        await saveBanRecords(env, all);
+    }
+
+    const notes = [];
+    if (pair.length) {
+        notes.push(`${HEAD_CARD_SLOT} 人頭卡：${pair.map(p => p.label).join('、')}` +
+            (newly.length ? `，已記點，${fmtMD(availDate)} 可再用` : '，今天已經記過點'));
+    }
+    if (pair.length < PER_SLOT) notes.push(`可用的人頭卡只有 ${pair.length} 張，${HEAD_CARD_SLOT} 不夠兩位`);
+    if (!req) notes.push('你的 LINE 還沒綁定，所以沒把你排進去（私訊我「我是 你的卡號」）');
+    if (toPlace.length === 0) notes.push('今天還沒有對得到的人 +1');
+    if (unmatched.length) notes.push(`還沒對應、沒排進去：${unmatched.join('、')}（到網站配對後再打一次「生通知」）`);
+    if (skippedBanned.length) notes.push(`禁用中、沒排：${skippedBanned.map(p => p.label).join('、')}`);
+    if (overflow.length) notes.push(`時段不夠、沒排到：${overflow.map(p => p.label).join('、')}`);
+    if (reused && newly.length) notes.push('（今天已記點的人頭卡不夠兩張，另外補了新的）');
+    return [notice, notes.join('\n')];
+}
+
+// 網站的球員名單（含 headCard）和時段
+async function loadSiteData() {
+    try {
+        const resp = await fetch(SITE_INDEX_URL, { cf: { cacheTtl: 300 } });
+        if (!resp.ok) return { players: [], times: [] };
+        const html = await resp.text();
+        const tm = html.match(/const times = \[([^\]]*)\]/);
+        const times = tm ? [...tm[1].matchAll(/"(\d{2}:\d{2})"/g)].map(m => m[1]) : [];
+        return { players: parsePlayersFromHtml(html), times };
+    } catch (e) {
+        return { players: [], times: [] };
+    }
 }
