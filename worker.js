@@ -60,7 +60,7 @@ function buildCookieString(setCookieHeaders) {
 }
 
 export default {
-    async fetch(request, env) {
+    async fetch(request, env, ctx) {
         const url = new URL(request.url);
         const origin = request.headers.get('Origin');
         if (request.method === 'OPTIONS') {
@@ -118,7 +118,7 @@ export default {
             }
 
             // === LINE 秘書 ===
-            if (url.pathname === '/line-webhook' && request.method === 'POST') return await handleLineWebhook(request, env);
+            if (url.pathname === '/line-webhook' && request.method === 'POST') return await handleLineWebhook(request, env, ctx);
             if (url.pathname === '/line-signups' && request.method === 'GET') return await getLineSignups(env, url, origin);
             // 網站「LINE 配對」分頁：讀取也要社團密碼（有 LINE 名字和大頭照）
             if (url.pathname === '/line-members' && request.method === 'GET') {
@@ -629,7 +629,7 @@ const SITE_INDEX_URL = 'https://linlinlailai.github.io/Court_reminder/index.html
 const BAN_DAYS = 8; // 禁用日 + 8 天 = 可使用日（與前端 addBanRecord 相同）
 const CARD_RE = /\b([A-Z]{2}[0-9A-Z]{5})\b/gi;
 
-async function handleLineWebhook(request, env) {
+async function handleLineWebhook(request, env, ctx) {
     if (!env.LINE_CHANNEL_SECRET || !env.LINE_CHANNEL_ACCESS_TOKEN) {
         return new Response('LINE secrets not set', { status: 500 });
     }
@@ -640,16 +640,25 @@ async function handleLineWebhook(request, env) {
     let body;
     try { body = JSON.parse(bodyText); } catch (e) { return new Response('bad json', { status: 400 }); }
 
-    for (const event of body.events || []) {
-        // 先認人：團主預先配好的 LINE 名字，第一次說話時自動綁定；對不到的記成「還不認得」
-        await autoBindOrRemember(env, event);
-        const reply = await handleLineEvent(env, event);
-        const list = reply ? (Array.isArray(reply) ? reply : [reply]) : [];
-        // 團主下指令（或私訊 bot）時，順便告訴她還有誰不認得
-        const unknownNote = list.length ? await unknownNoteForAdmin(env, event) : null;
-        if (unknownNote) list.push(unknownNote);
-        if (list.length && event.replyToken) await lineReply(env, event.replyToken, list);
-    }
+    // LINE 等 webhook 回應只等一兩秒，等太久就斷線，Cloudflare 會把還沒做完的工作砍掉（回覆就送不出去）。
+    // 所以先回 200，事情放到 waitUntil 裡慢慢做（回覆用 replyToken，一分鐘內有效）。
+    const work = (async () => {
+        for (const event of body.events || []) {
+            try {
+                // 先認人：團主預先配好的 LINE 名字，第一次說話時自動綁定；對不到的記成「還不認得」
+                await autoBindOrRemember(env, event);
+                const reply = await handleLineEvent(env, event);
+                const list = reply ? (Array.isArray(reply) ? reply : [reply]) : [];
+                // 團主下指令（或私訊 bot）時，順便告訴她還有誰不認得
+                const unknownNote = list.length ? await unknownNoteForAdmin(env, event) : null;
+                if (unknownNote) list.push(unknownNote);
+                if (list.length && event.replyToken) await lineReply(env, event.replyToken, list);
+            } catch (e) {
+                console.log('line event failed', event && event.type, e && e.stack || e);
+            }
+        }
+    })();
+    if (ctx && ctx.waitUntil) ctx.waitUntil(work); else await work;
     // LINE 只要求回 200；後台「Verify」按鈕送的是空 events，也會走到這裡。
     return new Response('OK', { status: 200 });
 }
@@ -671,7 +680,7 @@ async function verifyLineSignature(bodyText, signature, secret) {
 // 回覆：字串＝一般文字；物件＝直接送（例如 textV2 可以 @ 人）。一次最多 5 則。
 async function lineReply(env, replyToken, textOrList) {
     const texts = (Array.isArray(textOrList) ? textOrList : [textOrList]).filter(Boolean).slice(0, 5);
-    await fetch('https://api.line.me/v2/bot/message/reply', {
+    const resp = await fetch('https://api.line.me/v2/bot/message/reply', {
         method: 'POST',
         headers: {
             'Content-Type': 'application/json',
@@ -679,6 +688,7 @@ async function lineReply(env, replyToken, textOrList) {
         },
         body: JSON.stringify({ replyToken, messages: texts.map(t => typeof t === 'string' ? { type: 'text', text: t.slice(0, 4900) } : t) }),
     });
+    if (!resp.ok) console.log('line reply failed', resp.status, (await resp.text()).slice(0, 300));
 }
 
 // 回傳要回覆的文字；不是指令就回 null（bot 不出聲）。
