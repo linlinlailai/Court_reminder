@@ -856,6 +856,27 @@
 
         /* === 計分板樣式結束 === */
 
+        /* === 人頭卡區塊 === */
+        .head-card-title {
+            color: #333;
+            border-bottom: 2px solid #667eea;
+            padding-bottom: 10px;
+            margin-top: 25px;
+            margin-bottom: 20px;
+            font-size: 1.3em;
+            font-weight: bold;
+            display: flex;
+            align-items: baseline;
+            flex-wrap: wrap;
+            gap: 4px 10px;
+        }
+
+        .head-card-title span {
+            font-size: 0.6em;
+            font-weight: normal;
+            color: #888;
+        }
+
         /* === 板凳折疊區塊樣式 === */
         .bench-toggle {
             color: #333;
@@ -2172,6 +2193,9 @@
                 <h2>👥 選擇參與者</h2>
                 <div class="player-grid" id="playerButtons"></div>
 
+                <div class="head-card-title">👤 人頭卡<span>排進名單、按複製或分享就會自動記點</span></div>
+                <div class="player-grid" id="headCardButtons"></div>
+
                 <div class="bench-toggle" id="benchToggle" onclick="toggleBench()">
                     <span>🪑 太久沒打球會被板凳</span>
                     <span class="toggle-arrow">▼</span>
@@ -2756,6 +2780,7 @@
         function createPlayerButtons() {
             const playerButtonsDiv = document.getElementById("playerButtons");
             const benchButtonsDiv = document.getElementById("benchPlayerButtons");
+            const headCardButtonsDiv = document.getElementById("headCardButtons");
             players.forEach(player => {
                 const btn = document.createElement("button");
                 btn.textContent = player.label;
@@ -2782,7 +2807,9 @@
                 };
                 btn.id = "btn_" + player.id;
                 if (player.headCard) btn.classList.add('head-card');
-                if (player.bench) {
+                if (player.headCard) {
+                    headCardButtonsDiv.appendChild(btn);
+                } else if (player.bench) {
                     benchButtonsDiv.appendChild(btn);
                 } else {
                     playerButtonsDiv.appendChild(btn);

@@ -70,13 +70,13 @@ Tactical fullscreen layout: `#tacticalControls` becomes an absolutely positioned
 ### 📋 通知產生器 — 時段與球員
 
 - `const times = [...]` — time slot buttons (currently 18:00–20:30, every 30 min). The generated message sorts slots with `Object.keys(...).sort()`, so keep the `HH:MM` format.
-- Players with `bench: true` in `players` are rendered into the collapsible 🪑 板凳 block instead of the main list. Moving a player between the main list and the bench = toggling this flag.
+- Players with `bench: true` in `players` are rendered into the collapsible 🪑 板凳 block instead of the main list. `headCard: true` wins over `bench`: a head card always sits in the 👤 人頭卡 block. Moving a player between the main list and the bench = toggling this flag.
 
 ### 📋 通知產生器 — 🚫 禁用卡號紀錄
 
 A collapsible block inside the notification tab (`initBanBlock()`) records players whose gym card is temporarily banned (ban date + date the card becomes usable again, computed in local time). Banned players still appear in the notification generator's player list but are flagged with a red warning. Records are stored in the backend via `/ban-records`.
 
-**人頭卡 auto-ban:** players with `headCard: true` in `players` (shown with a 👤 prefix) are cards that are always 記點 on any day they are scheduled. When 📋 複製文字 or 💬 分享到 LINE is pressed, `autoBanHeadCards()` adds a ban record (today → today + 8, same rule as manual add) for every head card in today's `assignments` that isn't already actively banned. In `shareToLine()` the ban requests are started before `window.open` (which must not come after an `await`, or mobile browsers block it).
+**人頭卡 auto-ban:** players with `headCard: true` in `players` (grouped in their own 👤 人頭卡 block, `#headCardButtons`, between the main list and the bench, and shown with a 👤 prefix) are cards that are always 記點 on any day they are scheduled. When 📋 複製文字 or 💬 分享到 LINE is pressed, `autoBanHeadCards()` adds a ban record (today → today + 8, same rule as manual add) for every head card in today's `assignments` that isn't already actively banned. In `shareToLine()` the ban requests are started before `window.open` (which must not come after an `await`, or mobile browsers block it).
 
 ### 💰 分帳計算 Sub-tabs
 
