@@ -1008,7 +1008,7 @@ const HELP_TEXT = '我是可愛球經 🏸 我會這些：\n' +
     '\n【排場地】\n' +
     '• 生通知（或排名單）：排好搶場地名單，18:30 自動排兩張可用的人頭卡，並自動設成禁用\n' +
     '• 排到的時間不行：說「這時間我不行」「要更晚」或「7:30可以」，我幫你換（14:00 後換的，記得在時段前一小時打給場館改）\n' +
-    '• 幫別人排時間：「Roger 改 20:00」「把富翔換到7:30」，還沒排進去的也可以直接排；那個時段滿了就跟沒指定時間的人對調，空出來只剩一位的時段會從後面找人往前補，補不了我會提醒\n' +
+    '• 幫別人排時間：「Roger 改 20:00」「把富翔換到7:30」，還沒排進去的也可以直接排；那個時段滿了就跟沒指定時間的人對調，空出來只剩一位的時段會從後面找人往前補，補不了我會提醒；一次改好幾個人可以用逗號或換行分開，例如「Roger 改 7:00，顯德 改 7:30」\n' +
     '• 直接貼改好的名單（時段＋卡號），我會照那份排\n' +
     '\n【記點】\n' +
     '• 記點 名字（或禁用 名字）：今天起禁用，第 8 天可再用（可加日期，例如「記點 裕生 12/21」）\n' +
@@ -2160,37 +2160,77 @@ function parseSlotTimes(text, times) {
 // 幫別人排時間：「Roger 改 20:00」「把富翔換到7:30」「顯德 7:30 可以」「Roger排20:00」；誰都可以幫忙
 // 還沒排進通知的人也可以直接排進去（那個時段有空位才排）
 const PROXY_RESCHED_RE = /^(?:把|幫)?\s*(.+?)\s*(?:改到|改成|改去|改|換到|換成|換去|換|排到|排在|排進|排|移到|移去|移)\s*(?:時間|時段)?\s*(?:到|在|成)?\s*(\d{1,2}[:：]?\d{2})\s*(?:那場|的場|場)?\s*(?:吧|喔|好了|好嗎|可以嗎|[!！。~～])*$|^(.+?)\s*(\d{1,2}[:：]?\d{2})\s*(?:可以|ok|OK|Ok)\s*[!！。~～]*$/;
+// 一則可以改好幾個人：「Roger 改 20:00，富翔 改 7:00」「冠勳 友志 改 7:30」，每行或每個逗號一組
 async function maybeProxyReschedule(env, text) {
-    if (text.length > 30) return null;
-    const m = text.match(PROXY_RESCHED_RE);
-    if (!m) return null;
-    const rawName = (m[1] || m[3]).replace(/[，,、\s]+$/, '').replace(/也$/, '');
-    // 「我改 20:00」「這時間我不行」是自己改，交給 maybeReschedule
-    if (!rawName || /^(我|我要|我想|我可以|那我|這時間我|這個時間我|時間|時段)$/.test(rawName) || rawName.length > 12) return null;
+    if (text.length > 150) return null;
+    const segs = text.split(/[，,；;。\n]+/).map(t => t.trim()).filter(Boolean);
+    if (!segs.length || segs.length > 8) return null;
+    const parsed = [];
+    for (const seg of segs) {
+        const m = seg.length <= 40 && seg.match(PROXY_RESCHED_RE);
+        if (!m) return null;
+        const rawAll = (m[1] || m[3]).replace(/[，,、\s]+$/, '').replace(/也$/, '');
+        // 「我改 20:00」「這時間我不行」是自己改，交給 maybeReschedule
+        if (!rawAll || /^(我|我要|我想|我可以|那我|這時間我|這個時間我|時間|時段)$/.test(rawAll) || rawAll.length > 30) return null;
+        parsed.push({ rawAll, timeText: m[2] || m[4] });
+    }
     const site = await loadSiteData();
-    const { matches, bySound } = findPlayersByName(rawName, site.players, await loadPinyin());
-    if (matches.length !== 1) return matches.length > 1
-        ? `「${rawName}」有 ${matches.length} 位：${matches.map(p => `${p.label}（${fullNameOf(p)}）`).join('、')}，請打中文名，例如「${String(matches[0].label).split(/\s+/)[0]} 改 20:00」`
-        : null;
-    const player = matches[0];
-    const name = shortName(player.label);
+    const py = await loadPinyin();
     const times = (site.times.length ? site.times : DEFAULT_TIMES).filter(t => t >= FIRST_PLAYER_SLOT);
-    const target = parseSlotTimes(m[2] || m[4], times)[0];
-    if (!target) return `${name}：沒有 ${m[2] || m[4]} 這個時段（可以排 ${times.join('、')}）`;
+    const single = parsed.length === 1;
+    const moves = [], errors = [], sounds = [];
+    for (const { rawAll, timeText } of parsed) {
+        const target = parseSlotTimes(timeText, times)[0];
+        let groups = [rawAll];
+        const whole = findPlayersByName(rawAll, site.players, py);
+        if (whole.matches.length === 0) groups = rawAll.split(/[\s、,，和跟]+/).filter(Boolean);
+        for (const raw of groups) {
+            const { matches, bySound } = groups.length === 1 ? whole : findPlayersByName(raw, site.players, py);
+            if (matches.length > 1) { errors.push(`「${raw}」有 ${matches.length} 位：${matches.map(p => `${p.label}（${fullNameOf(p)}）`).join('、')}，請打中文名`); continue; }
+            if (matches.length === 0) {
+                if (single && groups.length === 1) return null; // 一句對不到名字的多半是聊天
+                errors.push(`「${raw}」不在名單上`); continue;
+            }
+            if (bySound) sounds.push(`「${raw}」照讀音對到${fullNameOf(matches[0])}`);
+            if (!target) { errors.push(`${shortName(matches[0].label)}：沒有 ${timeText} 這個時段（可以排 ${times.join('、')}）`); continue; }
+            moves.push({ player: matches[0], target });
+        }
+    }
+    if (!moves.length) return errors.length ? errors.join('\n') : null;
     const today = taipeiToday();
     const state = await kvGetJson(env, noticeKey(today), null);
     if (!state) return '今天還沒生通知，先打「生通知」再幫人改時間';
     state.slots = state.slots || {};
-    const soundNote = bySound ? `\n（「${rawName}」照讀音對到${fullNameOf(player)}）` : '';
-    if ((state.head || []).some(id => cardOf(id) === cardOf(player.id))) return `${name} 是今天 18:30 的人頭卡，沒幫他改，請團主調整`;
-    const curId = Object.values(state.slots).flat().find(id => cardOf(id) === cardOf(player.id));
-    const current = curId ? Object.keys(state.slots).find(t => state.slots[t].includes(curId)) : null;
-    if (current === target) return `${name} 本來就排在 ${target} 了 👌`;
-    const res = moveInNotice(state, curId || player.id, current, target, times, site.players);
-    if (!res.ok) return res.msg;
+    const where = () => { const w = {}; for (const t of Object.keys(state.slots)) for (const id of state.slots[t]) w[cardOf(id)] = t; return w; };
+    const before = where();
+    const lines = [], touched = [], movedCards = new Set();
+    for (const { player, target } of moves) {
+        const name = shortName(player.label);
+        if ((state.head || []).some(id => cardOf(id) === cardOf(player.id))) { errors.push(`${name} 是今天 18:30 的人頭卡，沒幫他改，請團主調整`); continue; }
+        const curId = Object.values(state.slots).flat().find(id => cardOf(id) === cardOf(player.id));
+        const current = curId ? Object.keys(state.slots).find(t => state.slots[t].includes(curId)) : null;
+        if (current === target) { lines.push(`${name} 本來就排在 ${target}`); continue; }
+        // 一次改好幾個人時，全部移完再一起補位，免得剛補上的人又被移走
+        const res = moveInNotice(state, curId || player.id, current, target, times, site.players, false);
+        if (!res.ok) { errors.push(`${name}：${res.msg}`); continue; }
+        movedCards.add(cardOf(player.id));
+        touched.push(target); if (current) touched.push(current);
+    }
+    if (!touched.length) return tidy([...lines, ...errors].join('\n')) || null;
+    const nm = x => shortName((site.players.find(p => p.id === x || cardOf(p.id) === cardOf(x)) || {}).label || x);
+    const warns = refillSlots(state, times, nm).filter(x => x.startsWith('⚠️'));
+    // 最後的結果一次說清楚：指定的人改到哪、誰被對調或往前補到哪
+    const after = where();
+    for (const card of movedCards) lines.push(before[card] ? `已幫 ${nm(card)} 從 ${before[card]} 改到 ${after[card]}` : `已把 ${nm(card)} 排進 ${after[card]}`);
+    for (const card of Object.keys(after)) {
+        if (movedCards.has(card) || !before[card] || before[card] === after[card]) continue;
+        lines.push(`${nm(card)} 從 ${before[card]} 換到 ${after[card]}（補位）`);
+        touched.push(before[card], after[card]);
+    }
+    lines.push(...warns);
     await kvPutJson(env, noticeKey(today), state);
-    const head = current ? `已幫 ${name} 從 ${current} 改到 ${target}` : `已把 ${name} 排進 ${target}`;
-    return [tidy([head, ...res.notes].join('\n')) + (current ? callGymReminder(current, target) : '') + soundNote, renderNotice(state.head || [], state.slots, state.courts)];
+    const first = touched.sort()[0];
+    return [tidy([...lines, ...errors, ...sounds.map(x => `（${x}）`)].join('\n')) + callGymReminder(first, first), renderNotice(state.head || [], state.slots, state.courts)];
 }
 
 async function maybeReschedule(env, userId, text) {
@@ -2233,7 +2273,7 @@ async function maybeReschedule(env, userId, text) {
 // - 移走之後剩一位的時段：從後面時段找沒指定過時間的人往前補，後面又空出來的再繼續往前補
 // - 說過「這時間不行／改幾點」的人（pinned）不會被拉去補位
 // 回傳 { ok, msg } 或 { ok: true, notes: [...] }，notes 是誰被對調、誰去補位、哪個時段還差一位
-function moveInNotice(state, id, current, dest, times, players) {
+function moveInNotice(state, id, current, dest, times, players, refill = true) {
     const nm = x => shortName((players.find(p => p.id === x || cardOf(p.id) === cardOf(x)) || {}).label || x);
     state.slots = state.slots || {};
     const pinned = new Set(state.pinned || []);
@@ -2251,7 +2291,7 @@ function moveInNotice(state, id, current, dest, times, players) {
     }
     pinned.add(id);
     state.pinned = [...pinned];
-    notes.push(...refillSlots(state, times, nm));
+    if (refill) notes.push(...refillSlots(state, times, nm));
     return { ok: true, notes };
 }
 
