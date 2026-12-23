@@ -1,0 +1,22 @@
+# Cloudflare Workers Builds：main 有新的 worker.js 就自動部署 gym-query（不用再手動貼）。
+# 設定照 Cloudflare 上現在的 gym-query；三個 Secret（CLUB_PASSWORD、LINE_CHANNEL_SECRET、
+# LINE_CHANNEL_ACCESS_TOKEN）放在 Cloudflare，不寫在這裡，部署時會保留。
+name = "gym-query"
+main = "worker.js"
+compatibility_date = "2026-02-16"
+workers_dev = true
+keep_vars = true
+
+[[kv_namespaces]]
+binding = "BALL_KV"
+id = "acc4161649e04f968cf28efb673ba9ea"
+
+[observability]
+enabled = true
+head_sampling_rate = 1
+
+[observability.logs]
+enabled = true
+head_sampling_rate = 1
+persist = true
+invocation_logs = true

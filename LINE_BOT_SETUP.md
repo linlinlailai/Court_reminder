@@ -4,6 +4,17 @@
 
 群組裡打「記點 名字」，bot 就把那張卡寫進網站的 🚫 禁用卡號紀錄（今天禁用，第 8 天可再用，和網站手動新增同一規則），並在群組回一句確認。
 
+## 自動部署（不用再手動貼 worker.js）
+
+repo 裡的 `wrangler.toml` 讓 Cloudflare 直接從 GitHub 更新 bot。設定一次就好：
+
+1. Cloudflare → Workers & Pages → gym-query → Settings → Build → Git repository 按「Connect」。
+2. 第一次會要你授權 Cloudflare 的 GitHub App，選 `linlinlailai/Court_reminder` 這個 repo。
+3. Branch 選 `main`，Build command 留空，Deploy command 用 `npx wrangler deploy`，Root directory 用 `/`，存檔。
+4. 建議在 Build watch paths 只放 `worker.js` 和 `wrangler.toml`，改網站時就不會重新部署 bot。
+
+之後 main 有新的 worker.js 就會自動部署，三個 Secret 會保留。
+
 ## 群組指令
 
 | 打這個 | bot 會做什麼 |

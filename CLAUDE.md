@@ -18,7 +18,7 @@ The Worker is deployed separately via the Cloudflare dashboard (copy-paste into 
 ## Deployment
 
 - **Worker URL:** `https://gym-query.linlinlailai.workers.dev`
-- **Worker deployment:** Paste `worker.js` into the Cloudflare Workers web editor and click Deploy. No CLI tooling is configured.
+- **Worker deployment:** `wrangler.toml` (name `gym-query`, `main = "worker.js"`, the `BALL_KV` binding, `keep_vars`, observability) is for Cloudflare Workers Builds: once the repo is connected in the dashboard, every push to `main` that touches `worker.js` / `wrangler.toml` deploys automatically (`npx wrangler deploy`). Secrets live only in Cloudflare and survive deploys. Keep `wrangler.toml` in step with the dashboard settings. Fallback: paste `worker.js` into the Cloudflare web editor and click Deploy.
 - **KV binding:** The Worker requires a KV namespace bound as `BALL_KV`.
 - **LINE secrets (LINE 秘書 bot):** Secrets `LINE_CHANNEL_SECRET` and `LINE_CHANNEL_ACCESS_TOKEN` (from LINE Developers). The webhook URL is `https://gym-query.linlinlailai.workers.dev/line-webhook`. Setup steps for Lynn are in `LINE_BOT_SETUP.md`.
 - **Secret:** The Worker requires a Secret named `CLUB_PASSWORD` (Settings → Variables and Secrets, type **Secret**, not KV). Its value is the correct answer to the frontend's verification question — never write the answer into the code or docs (the repo is public).
