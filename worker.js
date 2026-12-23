@@ -2049,7 +2049,7 @@ async function handleLineEventCore(env, event) {
             // 登記成 +2、+3 的貼圖：跟打「+2」一樣，再問要幫誰報名
             if ((st.count || 1) > 1) return await startPlusN(env, userId, groupId, msg.id, st.count, null, 'sticker');
             const res = await addSignup(env, { userId, groupId, msgId: msg.id, via: 'sticker' });
-            return joinLines(signupConfirm(res), await unbanSelfHead(env, userId));
+            return joinLines(signupConfirm(res), await unbanSelfHead(env, userId), await whoAskLine(env, userId, res));
         }
         return null;
     }
@@ -2129,6 +2129,10 @@ async function handleLineEventCore(env, event) {
         if (!(await isAdmin(env, userId))) return null;
         return (await unknownList(env)) || '大家都對應好了👍';
     }
+
+    // 球團：剛被問「你是誰」的人回名字
+    const whoReply = await maybeWhoAnswer(env, userId, text);
+    if (whoReply) return whoReply;
 
     // 我是 韋伶／我是 CK17671：只有對得到一位球員時才處理，「我是說…」這種聊天不理
     const bindMe = text.match(/^我是\s*(\S{1,10})$/);
@@ -2216,7 +2220,7 @@ async function handleLineEventCore(env, event) {
         // 已經報過名的人再問「打球嗎」只是在問大家，不用回「已經報名過了」
         const opener = OPENER_RE.test(sc);
         const late = /晚|遲|慢|\d點/.test(remark + (selfPrefix || '')) ? pickOne(CUTE_LATE) : null;
-        return joinLines(opener && res && res.status === 'already' ? null : signupConfirm(res, late), day ? null : await unbanSelfHead(env, userId));
+        return joinLines(opener && res && res.status === 'already' ? null : signupConfirm(res, late), day ? null : await unbanSelfHead(env, userId), await whoAskLine(env, userId, res));
     }
     // +2、+3、我+2：自己算一位，再問要幫誰報名（他下一則打名字）
     let plusN = sc.match(/^(.*?)[+]([2-9２-９])$/);
@@ -2378,8 +2382,108 @@ async function autoBindOrRemember(env, event) {
         return;
     }
     if (!groupId) return; // 私訊 bot 的陌生人不列
+    // 球團：LINE 名字剛好是名單上一個人的名字或綽號就直接配（網站上手動改過的人不再自動配）
+    if (scope().club && !(await kvGetJson(env, KV_PAIR_MANUAL, {}))[userId]) {
+        const card = autoMatchName(name, await loadSitePlayers());
+        if (card && await bindAuto(env, userId, card, 'name')) return;
+    }
     const unknown = await kvGetJson(env, KV_UNKNOWN, {});
     if (unknown[userId] !== name) { unknown[userId] = name; await kvPutJson(env, KV_UNKNOWN, unknown); }
+}
+
+// === 球團自動配對 ===
+// 1. LINE 名字剛好對到名單上「一位」的名字、全名、名（全名去掉姓）或綽號 → 自動配
+// 2. 對不到的人第一次 +1：確認那句後面問一次「回我你在名單上的名字」（每人只問一次）
+// 3. 他本人接著回名字（「小明」「我是小明啦」）→ 對到一位就存；對不到就說一聲，不再追問
+// 自動配的在網站「LINE 配對」看得到（標「球經自動配」），可以改；網站上改過的人之後不再自動配
+const KV_PAIR_MANUAL = 'line_pair_manual'; // { userId: true } 網站上手動配過、改過或取消過
+const KV_WHO_ASKED = 'line_who_asked';     // { userId: 日期 } 問過「你是誰」的人
+const WHO_TTL = 24 * 3600;                 // 問完一天內回的才算
+const whoPendingKey = uid => `line_who_pending:${uid}`;
+const WHO_ASK_LINE = '我還不認得你，回我你在名單上的名字就好 🙏';
+
+function nameKey(s) {
+    return String(s || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+}
+function autoMatchName(name, players) {
+    const n = nameKey(name);
+    if (n.length < 2 || !players || !players.length) return null;
+    const cards = new Set();
+    for (const p of players) {
+        const full = fullNameOf(p);
+        const keys = [...String(p.label || '').split(/\s+/), full, full.length >= 3 ? full.slice(1) : '', ...(p.nicks || [])];
+        if (keys.some(k => { const kk = nameKey(k); return kk.length >= 2 && kk === n; })) cards.add(cardOf(p.id));
+    }
+    return cards.size === 1 ? [...cards][0] : null;
+}
+
+// 自動配：那張卡已經配給別的 LINE 就不動
+async function bindAuto(env, userId, card, how) {
+    const members = await kvGetJson(env, KV_MEMBERS, {});
+    if (Object.keys(members).some(u => u !== userId && cardOf(members[u].playerId) === card)) return false;
+    const msg = await bindLineUser(env, userId, card, false);
+    const after = await kvGetJson(env, KV_MEMBERS, {});
+    if (!after[userId] || cardOf(after[userId].playerId) !== card) return false;
+    after[userId].auto = how;
+    await kvPutJson(env, KV_MEMBERS, after);
+    const unknown = await kvGetJson(env, KV_UNKNOWN, {});
+    if (unknown[userId]) { delete unknown[userId]; await kvPutJson(env, KV_UNKNOWN, unknown); }
+    await env.BALL_KV.delete(whoPendingKey(userId));
+    return msg;
+}
+
+// 第一次 +1 還不認得：問一次
+async function whoAskLine(env, userId, res) {
+    if (!scope().club || !userId || !res || res.status !== 'added') return null;
+    if ((await kvGetJson(env, KV_MEMBERS, {}))[userId] || (await kvGetJson(env, KV_IGNORED, {}))[userId]) return null;
+    if ((await kvGetJson(env, KV_PAIR_MANUAL, {}))[userId]) return null;
+    if (!(await loadSitePlayers()).length) return null; // 還沒填名單，問了也對不到
+    const asked = await kvGetJson(env, KV_WHO_ASKED, {});
+    if (asked[userId]) return null;
+    asked[userId] = taipeiToday();
+    await kvPutJson(env, KV_WHO_ASKED, asked);
+    await env.BALL_KV.put(whoPendingKey(userId), '1', { expirationTtl: WHO_TTL });
+    return WHO_ASK_LINE;
+}
+
+// 被問過的人回名字
+const WHO_PREFIX_RE = /^(?:我是|我叫|叫我|是|名單上是|名單上的|我在名單上是|我在名單上叫)/;
+const WHO_SUFFIX_RE = /(?:就好|就可以|就行|啦|喔|哦|唷|呦|囉|喲|耶|吧|呀|ㄛ|～|~|!|！|。|\.)+$/;
+const WHO_NOT_NAME_RE = /^(好|好的|好喔|ok|okay|謝謝|謝啦|感謝|收到|了解|知道了|嗯+|哈+|讚|對|是|沒問題|不用|晚安|早安)$/i;
+async function maybeWhoAnswer(env, userId, text) {
+    if (!scope().club || !userId) return null;
+    if (!(await env.BALL_KV.get(whoPendingKey(userId)))) return null;
+    if ((await kvGetJson(env, KV_MEMBERS, {}))[userId]) { await env.BALL_KV.delete(whoPendingKey(userId)); return null; }
+    const raw = String(text || '').replace(/@可愛球經/g, '').trim();
+    if (!raw || raw.length > 20 || /[+＋\-－?？\n]/.test(raw)) return null;
+    const compact = raw.replace(/\s+/g, '');
+    const prefixed = WHO_PREFIX_RE.test(compact);
+    const name = compact.replace(WHO_PREFIX_RE, '').replace(WHO_SUFFIX_RE, '');
+    if (!name || WHO_NOT_NAME_RE.test(name)) return null;
+    const nameLike = /^[\p{Script=Han}]{1,6}$/u.test(name) || /^[a-z][a-z .'-]{1,11}$/i.test(name);
+    const players = await loadSitePlayers();
+    // 直接打名字：要剛好對到一位才算（避免把聊天當成回答）；「我是…」才用讀音找
+    let card = autoMatchName(name, players);
+    let sound = null;
+    if (!card && prefixed) {
+        const r = resolveTargets(name, players, await loadPinyin());
+        if (r.cards.length > 1 && r.lines[0]) return r.lines[0] + '（再回我一次全名就好）';
+        if (r.cards.length === 1) { card = r.cards[0]; sound = r.sound[card] || null; }
+    }
+    if (!card) {
+        if (!prefixed || !nameLike) return null;
+        await env.BALL_KV.delete(whoPendingKey(userId));
+        return `名單上找不到「${name}」，之後可以打「我是 名字」，或請${await helperName()}在網站上配`;
+    }
+    const members = await kvGetJson(env, KV_MEMBERS, {});
+    if (Object.keys(members).some(u => u !== userId && cardOf(members[u].playerId) === card)) {
+        await env.BALL_KV.delete(whoPendingKey(userId));
+        const pl = players.find(p => cardOf(p.id) === card);
+        return `${pl ? pl.label : name} 已經配給別的 LINE 了，要改請${await helperName()}在網站上配`;
+    }
+    if (!(await bindAuto(env, userId, card, 'answer'))) return null;
+    const pl = players.find(p => cardOf(p.id) === card);
+    return `好，認得你了：${pl ? pl.label : name} 🙌${sound ? `（「${name}」照讀音對到${fullNameOf(pl)}）` : ''}`;
 }
 
 // 「A=冠勳\nB=裕生」→ 一行一行配對
@@ -3779,7 +3883,7 @@ async function getLineMembers(env, origin) {
         const m = members[uid];
         list.push({
             key: uid, lineName: names[uid] || unknown[uid] || '（還沒抓到 LINE 名字）', pictureUrl: pics[uid] || null,
-            playerId: m ? m.playerId : null, label: m ? m.label : null,
+            playerId: m ? m.playerId : null, label: m ? m.label : null, auto: m && m.auto ? m.auto : undefined,
             status: m ? 'bound' : ignored[uid] ? 'ignored' : 'unknown',
         });
     }
@@ -3823,5 +3927,11 @@ async function pairLineMember(env, body, origin) {
     }
     await kvPutJson(env, KV_IGNORED, ignored);
     await kvPutJson(env, KV_UNKNOWN, unknown);
+    // 球團：網站上配過、改過或取消的人，球經之後不再自動配、也不再問
+    if (scope().club) {
+        const manual = await kvGetJson(env, KV_PAIR_MANUAL, {});
+        if (!manual[key]) { manual[key] = true; await kvPutJson(env, KV_PAIR_MANUAL, manual); }
+        await env.BALL_KV.delete(whoPendingKey(key));
+    }
     return jsonResp({ success: true }, origin);
 }

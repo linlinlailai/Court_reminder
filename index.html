@@ -3477,7 +3477,8 @@
                 const badge = document.createElement('span');
                 const dup = m.playerId && counts[m.playerId.slice(0, 7)] > 1;
                 badge.className = 'lp-badge ' + (dup ? 'dup' : m.status);
-                badge.textContent = dup ? '重複了' : LP_STATUS[m.status] || m.status;
+                badge.textContent = dup ? '重複了' : (m.status === 'bound' && m.auto ? '球經自動配' : LP_STATUS[m.status] || m.status);
+                badge.title = m.status === 'bound' && m.auto ? (m.auto === 'answer' ? '他自己回名字，球經配的；不對可以直接改' : 'LINE 名字對到名單，球經配的；不對可以直接改') : '';
                 name.appendChild(badge);
                 const sel = document.createElement('select');
                 sel.setAttribute('aria-label', `${m.lineName} 是誰`);
@@ -3500,6 +3501,7 @@
                     if (!res.ok) { alert('沒有存成功，請再試一次'); return; }
                     const p = players.find(x => x.id === sel.value);
                     m.playerId = p ? p.id : null;
+                    m.auto = undefined;
                     m.status = sel.value === '__none' ? 'ignored' : p ? (m.key.startsWith('name:') ? 'pending' : 'bound') : (m.key.startsWith('name:') ? 'pending' : 'unknown');
                     renderLinePairs();
                     const again = [...document.querySelectorAll('#lpList .lp-row')].find(r => r.querySelector('select').getAttribute('aria-label') === `${m.lineName} 是誰`);
