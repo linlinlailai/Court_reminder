@@ -278,6 +278,8 @@ async function maybeClubCommand(rawEnv, env, event) {
     if (!gid && await isSuperAdmin(rawEnv, src.userId)) {
         if (ADMIN_HELP_RE.test(compact)) return ADMIN_HELP_TEXT;
         if (DUP_RE.test(compact)) return await dupListText(rawEnv);
+        const peek = await clubPeek(rawEnv, t);
+        if (peek) return peek;
         if (CLUB_MENU_RE.test(compact.replace(/[?？!！~～。]+$/, ''))) return clubMenuText() + '\n\n🔑 你是管理員：打「管理」看只有你能用的咒語';
         if (CLUB_LIST_RE.test(compact)) return await clubListText(rawEnv);
         if (AI_LIST_RE.test(compact)) return await aiListText(rawEnv);
@@ -487,7 +489,9 @@ const ADMIN_HELP_RE = /^(?:可愛)?(?:球經)?(?:管理|管理員|管理員功�
 const ADMIN_HELP_TEXT = '🔑 管理員咒語（只有你私訊我有用）\n\n' +
     '【球團】\n' +
     '• 球團清單：看全部球團、AI 開關、連結，還有已經離開的群組\n' +
-    '• 重複的卡：看今天哪張卡在兩團以上都排了、是哪幾團哪個時段\n\n' +
+    '• 重複的卡：看今天哪張卡在兩團以上都排了、是哪幾團哪個時段\n' +
+    '• 團名 名單：看那團今天和明天誰報名（例如「UC 名單」「丹尼斯 名單」）\n' +
+    '• 團名 通知：看那團今天排好的通知；「團名 狀況」兩個一起看（只看不改，群組裡看不到）\n\n' +
     '【AI】\n' +
     '• AI名單：看哪些群組和哪些人開了 AI\n' +
     '• 開啟AI 名字／關閉AI 名字：名字可以是團名、丹尼斯，或某個人（他的私訊）\n' +
@@ -601,6 +605,42 @@ async function dupListText(rawEnv) {
     }
     const lines = [...byCard].filter(([, v]) => v.length > 1).map(([card, v]) => `• ${card}：${v.join('、')}`);
     return lines.length ? `今天在兩團以上都排了的卡：\n${lines.join('\n')}` : '今天沒有卡在兩個團都排到 👍';
+}
+
+// 韋伶私訊「UC 名單」「UC 通知」「丹尼斯 狀況」：不用在那個群組裡也能看那團今天、明天的報名和排好的通知（只看不改）
+const CLUB_PEEK_RE = /^(.+?)\s*(?:的)?\s*(今天|明天)?\s*(?:的)?\s*(名單|報名名單|報名|誰要打|通知|排的通知|狀況|情況|現況)[?？]?$/;
+async function clubPeek(rawEnv, text) {
+    const m = String(text || '').trim().match(CLUB_PEEK_RE);
+    if (!m) return null;
+    const name = m[1].trim();
+    if (!name || /^(?:可愛)?(?:球經)?(?:今天|明天|今日|報名|打球|看|我的?|全部|禁用|球團)$/.test(name)) return null;
+    let env, label;
+    if (/^(?:丹尼斯|丹尼斯羽球團|主群組?)$/.test(nameKey(name))) { env = rawEnv; label = '丹尼斯羽球團'; }
+    else {
+        const many = await findClubsByName(rawEnv, name);
+        if (!many.length) return /\s/.test(m[0].trim()) ? await clubNameMiss(rawEnv, name) : null;
+        if (many.length > 1) return await clubNameMiss(rawEnv, name);
+        const c = many[0];
+        env = clubEnv(rawEnv, c); label = c.name + (c.leftAt ? '（球經已經被移出這團）' : '');
+    }
+    const what = /通知/.test(m[3]) ? 'notice' : /狀況|情況|現況/.test(m[3]) ? 'both' : 'list';
+    return await inScope(await buildScope(rawEnv, env), async () => {
+        const today = taipeiToday();
+        const parts = [`👀 ${label}`];
+        if (what !== 'notice') {
+            if (m[2] !== '明天') parts.push(await lineListSignups(env, today));
+            if (m[2] !== '今天') parts.push(await lineListSignups(env, addDays(today, 1)));
+        }
+        if (what !== 'list') {
+            const n = await kvGetJson(env, noticeKey(today), null);
+            const noGame = !!(await kvGetJson(env, noGameKey(today), null));
+            const has = n && (Object.values(n.slots || {}).some(a => a && a.length) || (n.head || []).length);
+            parts.push(has ? `今天排好的通知${n.manual ? '（有人在群組貼的名單）' : ''}：\n` + renderNotice(n.head || [], n.slots || {}, n.courts || {}) : '今天還沒有排好的通知（群組裡還沒人打「生通知」，或打了但今天沒人報名）');
+            if (noGame) parts.push('今天標記成不成團');
+        }
+        parts.push('（只看不改，群組裡看不到這則）');
+        return parts.join('\n\n');
+    });
 }
 
 const CLUB_LIST_RE = /^(球團列表|有哪些球團|所有球團|球團清單|列出球團)[?？]?$/;
