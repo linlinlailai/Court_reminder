@@ -274,17 +274,20 @@ async function maybeClubCommand(rawEnv, env, event) {
     // 韋伶私訊球經：看有哪些球團、幫某一團開關 AI（她不用在那個群組裡）
     if (!gid && await isSuperAdmin(rawEnv, src.userId)) {
         if (CLUB_LIST_RE.test(compact)) return await clubListText(rawEnv);
+        if (AI_LIST_RE.test(compact)) return await aiListText(rawEnv);
         const ai = compact.match(/^(?:可愛)?(?:球經)?(開啟|打開|關閉|關掉)ai(?:小幫手)?(.+)$/i);
         if (ai) {
-            const club = await findClubByName(rawEnv, ai[2]);
-            if (!club) return `找不到「${ai[2]}」這個球團，打「球團列表」看看有哪些`;
+            const target = await aiTargetByName(rawEnv, ai[2]);
+            if (!target) return `找不到「${ai[2]}」：可以打球團名字、「丹尼斯」，或某個人的名字（名單上的名字或 LINE 名字）`;
+            if (target.err) return target.err;
+            const on = /開啟|打開/.test(ai[1]);
             const chats = await kvGetJson(rawEnv, KV_AI_CHATS, {});
-            if (/開啟|打開/.test(ai[1])) {
+            if (on) {
                 if (!rawEnv.AI) return 'AI 還沒接上（Cloudflare 的 AI 設定還沒部署），先不能開';
-                chats[club.gid] = true;
-            } else delete chats[club.gid];
+                chats[target.id] = true;
+            } else delete chats[target.id];
             await kvPutJson(rawEnv, KV_AI_CHATS, chats);
-            return `好，「${club.name}」的 AI 小幫手${/開啟|打開/.test(ai[1]) ? '開了' : '關了'}`;
+            return `好，${target.label}的 AI 小幫手${on ? '開了' : '關了'}${target.dm && on ? '（他私訊球經時，看不懂的話會請 AI 幫忙，也可以陪聊；會用到每天的 AI 額度）' : ''}`;
         }
         const rp = compact.match(/^(?:重設|清除|重置|忘記)密碼(.+)$/);
         if (rp) {
@@ -420,6 +423,47 @@ async function botStillInGroup(rawEnv, gid) {
 }
 const mdOf = iso => { const d = new Date(new Date(iso).getTime() + 8 * 3600 * 1000); return `${d.getUTCMonth() + 1}/${d.getUTCDate()}`; };
 
+// === 誰可以用 AI：只有韋伶私訊球經能開關（群組、球團、個人私訊都是）===
+// 私訊預設不開 AI；「開啟AI 名字」幫某個人的私訊開，「AI名單」看全部
+const AI_LIST_RE = /^(?:可愛)?(?:球經)?ai(?:名單|清單|列表)$|^(?:誰有|哪些有|哪些開了?)ai$/i;
+async function aiTargetByName(rawEnv, raw) {
+    const n = String(raw || '').trim();
+    if (!n) return null;
+    if (/丹尼斯|主群組/.test(n)) {
+        const gid = await rawEnv.BALL_KV.get(KV_MAIN_GROUP);
+        return gid ? { id: gid, label: '丹尼斯羽球團' } : { err: '還沒記住丹尼斯群組的 ID（群組裡有人說話就會記住），先在丹尼斯群組打「開啟AI」' };
+    }
+    const club = await findClubByName(rawEnv, n);
+    if (club) return { id: club.gid, label: `「${club.name}」` };
+    // 個人：丹尼斯名單上的名字（要已經綁定 LINE），或 LINE 名字（任何群組說過話的人）
+    const members = await kvGetJson(rawEnv, KV_MEMBERS, {});
+    const r = resolveTargets(n, await loadSitePlayers(), await loadPinyin());
+    if (r.cards.length > 1) return { err: r.lines[0] || `「${n}」有好幾位，請打全名` };
+    if (r.cards.length === 1) {
+        const uid = Object.keys(members).find(u => cardOf(members[u].playerId) === r.cards[0]);
+        if (uid) return { id: uid, label: `${shortName(members[uid].label)}的私訊`, dm: true };
+    }
+    const names = await kvGetJson(rawEnv, KV_NAMES, {});
+    const hits = Object.keys(names).filter(u => nameKey(names[u]) === nameKey(n));
+    if (hits.length === 1) return { id: hits[0], label: `${names[hits[0]]}（LINE 名字）的私訊`, dm: true };
+    if (hits.length > 1) return { err: `LINE 名字叫「${n}」的有 ${hits.length} 位，請改打名單上的名字` };
+    if (r.cards.length === 1) return { err: `${n} 還沒綁定 LINE（要先在群組跟球經說過話），綁好才能開他的私訊 AI` };
+    return null;
+}
+async function aiListText(rawEnv) {
+    const chats = await kvGetJson(rawEnv, KV_AI_CHATS, {});
+    const mainGid = await rawEnv.BALL_KV.get(KV_MAIN_GROUP);
+    const clubs = await allClubs(rawEnv);
+    const members = await kvGetJson(rawEnv, KV_MEMBERS, {});
+    const names = await kvGetJson(rawEnv, KV_NAMES, {});
+    const groups = [`• 丹尼斯羽球團：${mainGid && chats[mainGid] ? '開' : '關'}`];
+    for (const c of clubs) if (!c.leftAt) groups.push(`• ${c.name}：${chats[c.gid] ? '開' : '關'}`);
+    const known = new Set([mainGid, ...clubs.map(c => c.gid)]);
+    const people = Object.keys(chats).filter(id => chats[id] && !known.has(id) && /^U/.test(id))
+        .map(id => `• ${members[id] ? shortName(members[id].label) : (names[id] || '（不知道名字）')}`);
+    return `🤖 AI 開關\n群組：\n${groups.join('\n')}\n私訊開了 AI 的人：\n${people.length ? people.join('\n') : '（沒有，私訊預設都不開）'}\n（私訊我「開啟AI 名字」「關閉AI 名字」，名字可以是球團、丹尼斯、或某個人）`;
+}
+
 const CLUB_LIST_RE = /^(球團列表|有哪些球團|所有球團|球團清單|列出球團)[?？]?$/;
 async function allClubs(rawEnv) {
     const out = [];
@@ -463,7 +507,7 @@ async function clubListText(rawEnv) {
         const l = clubLinks(c.code);
         lines.push(`• ${c.name}：${info.pwHash ? '已設密碼' : '還沒設密碼'}，AI ${ai[c.gid] ? '開' : '關'}\n  網站 ${l.site}\n  設定頁 ${l.setup}`);
     }
-    return `${mainLine}\n別的球團 ${active.length} 個：\n${lines.join('\n')}${leftText}\n（私訊我「開啟AI 團名」「關閉AI 團名」開關 AI；「重設密碼 團名」清掉那團的密碼讓他們重設）`;
+    return `${mainLine}\n別的球團 ${active.length} 個：\n${lines.join('\n')}${leftText}\n（私訊我「開啟AI 團名」「關閉AI 團名」開關 AI，也可以是某個人的名字；「AI名單」看誰開了；「重設密碼 團名」清掉那團的密碼讓他們重設）`;
 }
 
 function getRawSetCookies(response) {
@@ -1671,17 +1715,17 @@ function clubTopicText(key) {
         signup: '🙋 報名說明\n' +
             '• +1：報名今天（晚到+1、算我一個、我要打 也可以）\n' +
             '• +2、+3：自己加帶朋友，我會問名字\n' +
-            '• 阿華+1、阿華 大雄 +1：幫別人報名\n' +
-            '• -1：取消自己的；幫別人取消打「阿華-1」\n' +
+            '• 宇溢+1、宇溢 裕生 +1：幫別人報名\n' +
+            '• -1：取消自己的；幫別人取消打「宇溢-1」\n' +
             '• 明天+1、明天-1：先報明天的\n' +
             '• 名單、今天有誰：看誰報名\n' +
             '• 今天有成團嗎：4 個人以上就成團\n' +
             '• 第一次用先打「我是 自己的名字」，我才認得你',
         notice: '📝 排名單說明\n' +
             '• 生通知：照報名排好搶場地名單，誰都可以打；後來有人 +1 再打一次會補進去\n' +
-            '• 重新生通知：全部重排\n' +
+            (scope().club ? '• 重新生通知：全部重排\n' : `• 重新生通知：全部重排（只有${DEFAULT_GROUP_CONFIG.organizerName}可以）\n`) +
             '• 時間不行：「這時間我不行」「7:30 可以」「改 20:00」，我幫你換\n' +
-            '• 幫別人換：「大雄 改 20:00」「把小明換到7:30」\n' +
+            '• 幫別人換：「裕生 改 20:00」「把富翔換到7:30」\n' +
             '• 一個時段最多 4 位（兩面場），單數的時段我會找人補\n' +
             `• 也可以直接貼改好的名單（時段＋卡號），我照那份排\n• ${c.bookingTime} 後換時間，記得打給場館改`,
         head: '👤 人頭卡說明\n' + (scope().club ? headsHelp().replace(/^【人頭卡】\n/, '') :
@@ -1690,7 +1734,7 @@ function clubTopicText(key) {
             '• 人頭卡本人自己 +1，就照一般人排、不記點\n' +
             '• 今天不成團：今天人頭卡的記點都取消'),
         ban: '🚫 記點說明\n' +
-            `• 記點 名字：今天起禁用，第 ${c.banDays} 天可以再用（可加日期，例如「記點 大雄 12/21」）\n` +
+            `• 記點 名字：今天起禁用，第 ${c.banDays} 天可以再用（可加日期，例如「記點 裕生 12/21」）\n` +
             '• 取消記點 名字：記錯時刪掉\n' +
             '• 禁用名單：看誰還在禁用、幾號可用\n' +
             '• 生通知排到的人頭卡我會自動記點，但這些時候不記：\n' +
@@ -1774,7 +1818,10 @@ async function handleLineEvent(env, event) {
     if (aiToggle) return aiToggle;
     // @可愛球經，或開頭叫「球經」「可愛球經」（例如「球經今天幾個人」）都算在叫它
     const called = /^(可愛)?球經[\s,，:：~～!！、]*(?=\S)/.test(String(msg.text || '').trim()) && !THANKS_RE.test(String(msg.text || '').replace(/\s+/g, ''));
-    const mentioned = (msg.mention && (msg.mention.mentionees || []).some(m => m.isSelf)) || String(msg.text || '').includes('@' + BOT_NAME) || called;
+    // 私訊：韋伶幫他開了 AI 的人，每一句都算在跟球經說話
+    const src = event.source || {};
+    const dmAi = !src.groupId && !src.roomId && !!src.userId && !!(await kvGetJson(env, KV_AI_CHATS, {}))[src.userId];
+    const mentioned = (msg.mention && (msg.mention.mentionees || []).some(m => m.isSelf)) || String(msg.text || '').includes('@' + BOT_NAME) || called || dmAi;
     if (!mentioned) {
         const text = String(msg.text || '').trim();
         const r = (await handleLineEventCore(env, event)) || await aiFallback(env, event, text);
@@ -2030,7 +2077,7 @@ async function maybeToggleAi(env, event) {
     const m = t.match(/^(?:可愛)?(?:球經)?(開啟|打開|關閉|關掉)ai(?:小幫手)?$/i);
     if (!m) return null;
     const userId = event.source && event.source.userId;
-    if (!(await isAdmin(env, userId))) return `只有${await adminName()}可以開關 AI 小幫手`;
+    if (!(await isAdmin(env, userId))) return `只有${event.source && (event.source.groupId || event.source.roomId) ? await adminName() : '球經的管理員'}可以開關 AI 小幫手`;
     const id = chatIdOf(event);
     const chats = await kvGetJson(env, KV_AI_CHATS, {});
     if (/開啟|打開/.test(m[1])) {
@@ -2204,6 +2251,8 @@ async function handleLineEventCore(env, event) {
 
     // 我是 韋伶／我是 CK17671：只有對得到一位球員時才處理，「我是說…」這種聊天不理
     const bindMe = text.match(/^我是\s*(\S{1,10})$/);
+    // 私訊不能認領球員：任何人都能加球經好友，只有在球團的群組裡說才算（避免陌生人冒認後私訊改到真的資料）
+    if (bindMe && userId && !groupId) return '要在球團的 LINE 群組裡打「我是 名字」，我才能確認你是團員喔';
     if (bindMe && userId) {
         const { cards, lines, sound } = resolveTargets(bindMe[1], await loadSitePlayers(), await loadPinyin());
         if (cards.length === 1) return await bindLineUser(env, userId, cards[0], false, sound[cards[0]]);
@@ -3785,7 +3834,7 @@ async function maybeProxyReschedule(env, text) {
     const lines = [], touched = [], movedCards = new Set();
     for (const { player, target } of moves) {
         const name = shortName(player.label);
-        if ((state.head || []).some(id => cardOf(id) === cardOf(player.id))) { errors.push(`${name} 是今天 ${cfg().headCardSlot} 的人頭卡，沒幫他改，請團主調整`); continue; }
+        if ((state.head || []).some(id => cardOf(id) === cardOf(player.id))) { errors.push(`${name} 是今天 ${cfg().headCardSlot} 的人頭卡，沒幫他改，請${scope().club ? await helperName() : '團主'}調整`); continue; }
         const curId = Object.values(state.slots).flat().find(id => cardOf(id) === cardOf(player.id));
         const current = curId ? Object.keys(state.slots).find(t => state.slots[t].includes(curId)) : null;
         if (current === target) { lines.push(`${name} 本來就排在 ${target}`); continue; }
@@ -3832,7 +3881,7 @@ async function maybeReschedule(env, userId, text) {
     else return null;
 
     const name = shortName(me.label);
-    if (!target) return `${name}：${current} 之後已經沒有時段了，請團主調整`;
+    if (!target) return `${name}：${current} 之後已經沒有時段了，請${scope().club ? await helperName() : '團主'}調整`;
     if (target === current) return null;
     let dest;
     if (mode === 'exact') {

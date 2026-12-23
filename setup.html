@@ -152,6 +152,7 @@
     const $ = id => document.getElementById(id);
     let workerUrl = '';
     const CLUB_CODE = (new URLSearchParams(location.search).get('g') || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+    if (CLUB_CODE) document.addEventListener('DOMContentLoaded', () => { const a = document.getElementById('siteAnchor'); if (a) a.href = 'index.html?g=' + CLUB_CODE; });
     const PW_STORE = 'club:' + CLUB_CODE + ':' + PW_KEY;
     let needPw = true;
     let hasPw = false;
