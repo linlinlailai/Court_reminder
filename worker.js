@@ -1008,7 +1008,7 @@ const HELP_TEXT = '我是可愛球經 🏸 我會這些：\n' +
     '\n【排場地】\n' +
     '• 生通知（或排名單）：排好搶場地名單，18:30 自動排兩張可用的人頭卡，並自動設成禁用\n' +
     '• 排到的時間不行：說「這時間我不行」「要更晚」或「7:30可以」，我幫你換（14:00 後換的，記得在時段前一小時打給場館改）\n' +
-    '• 幫別人排時間：「Roger 改 20:00」「把富翔換到7:30」，還沒排進去的也可以直接排；一個時段最多 4 位（租兩面），單數的時段會從後面找人往前補，補不了我會提醒；一次改好幾個人可以用逗號或換行分開，例如「Roger 改 7:00，顯德 改 7:30」\n' +
+    '• 幫別人排時間：「Roger 改 20:00」「把富翔換到7:30」「20:00 Roger」「7點半 冠勳 友志」，還沒排進去的也可以直接排；一個時段最多 4 位（租兩面），單數的時段會從後面找人往前補，補不了我會提醒；一次改好幾個人可以用逗號或換行分開，例如「Roger 改 7:00，顯德 改 7:30」\n' +
     '• 直接貼改好的名單（時段＋卡號），我會照那份排\n' +
     '\n【記點】\n' +
     '• 記點 名字（或禁用 名字）：今天起禁用，第 8 天可再用（可加日期，例如「記點 裕生 12/21」）\n' +
@@ -2166,25 +2166,37 @@ function parseSlotTimes(text, times) {
 // 還沒排進通知的人也可以直接排進去（那個時段有空位才排）
 const PROXY_RESCHED_RE = /^(?:把|幫)?\s*(.+?)\s*(?:改到|改成|改去|改|換到|換成|換去|換|排到|排在|排進|排|移到|移去|移)\s*(?:時間|時段)?\s*(?:到|在|成)?\s*(\d{1,2}[:：]?\d{2})\s*(?:那場|的場|場)?\s*(?:吧|喔|好了|好嗎|可以嗎|[!！。~～])*$|^(.+?)\s*(\d{1,2}[:：]?\d{2})\s*(?:可以|ok|OK|Ok)\s*[!！。~～]*$/;
 // 一則可以改好幾個人：「Roger 改 20:00，富翔 改 7:00」「冠勳 友志 改 7:30」，每行或每個逗號一組
+// 「8點」「7點半」「8點30」也算時間
+function normalizeClock(t) {
+    return t.replace(/(\d{1,2})\s*點\s*半/g, '$1:30').replace(/(\d{1,2})\s*點\s*(\d{2})/g, '$1:$2').replace(/(\d{1,2})\s*點(?!\d)/g, '$1:00');
+}
+// 時間寫在前面也可以：「20:00 Roger」「7點半 冠勳 友志」（後面要全部都是名單上的名字，免得把「730a」這種搶場回報當成改時間）
+const TIME_FIRST_RE = /^(?:改到?|換到?|排到?)?\s*(\d{1,2}[:：]?\d{2})\s*(?:改|換|排|給|是)?\s*[:：]?\s*([^\d:：].*)$/;
+
 async function maybeProxyReschedule(env, text) {
     if (text.length > 150) return null;
-    const segs = text.split(/[，,；;。\n]+/).map(t => t.trim()).filter(Boolean);
+    const segs = normalizeClock(text).split(/[，,；;。\n]+/).map(t => t.trim()).filter(Boolean);
     if (!segs.length || segs.length > 8) return null;
     const parsed = [];
-    for (const seg of segs) {
+    for (let seg of segs) {
+        let strict = false;
+        if (!PROXY_RESCHED_RE.test(seg)) {
+            const tf = seg.match(TIME_FIRST_RE);
+            if (tf) { seg = `${tf[2].trim()} 改 ${tf[1]}`; strict = true; }
+        }
         const m = seg.length <= 40 && seg.match(PROXY_RESCHED_RE);
         if (!m) return null;
         const rawAll = (m[1] || m[3]).replace(/[，,、\s]+$/, '').replace(/也$/, '');
         // 「我改 20:00」「這時間我不行」是自己改，交給 maybeReschedule
         if (!rawAll || /^(我|我要|我想|我可以|那我|這時間我|這個時間我|時間|時段)$/.test(rawAll) || rawAll.length > 30) return null;
-        parsed.push({ rawAll, timeText: m[2] || m[4] });
+        parsed.push({ rawAll, timeText: m[2] || m[4], strict });
     }
     const site = await loadSiteData();
     const py = await loadPinyin();
     const times = (site.times.length ? site.times : DEFAULT_TIMES).filter(t => t >= FIRST_PLAYER_SLOT);
     const single = parsed.length === 1;
     const moves = [], errors = [], sounds = [];
-    for (const { rawAll, timeText } of parsed) {
+    for (const { rawAll, timeText, strict } of parsed) {
         const target = parseSlotTimes(timeText, times)[0];
         let groups = [rawAll];
         const whole = findPlayersByName(rawAll, site.players, py);
@@ -2193,7 +2205,7 @@ async function maybeProxyReschedule(env, text) {
             const { matches, bySound } = groups.length === 1 ? whole : findPlayersByName(raw, site.players, py);
             if (matches.length > 1) { errors.push(`「${raw}」有 ${matches.length} 位：${matches.map(p => `${p.label}（${fullNameOf(p)}）`).join('、')}，請打中文名`); continue; }
             if (matches.length === 0) {
-                if (single && groups.length === 1) return null; // 一句對不到名字的多半是聊天
+                if (strict || (single && groups.length === 1)) return null; // 對不到名字的多半是聊天或搶場回報
                 errors.push(`「${raw}」不在名單上`); continue;
             }
             if (bySound) sounds.push(`「${raw}」照讀音對到${fullNameOf(matches[0])}`);
