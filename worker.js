@@ -1134,9 +1134,7 @@ async function aiContext(env, text) {
         const players = await loadSitePlayers();
         const nameOf = id => shortName((players.find(p => cardOf(p.id) === cardOf(id)) || {}).label || id);
         const signups = await loadSignups(env, today);
-        lines.push(`今天在群組 +1 的 ${signups.length} 人：${signups.map(s => s.label ? shortName(s.label) : (s.rawName || s.displayName || '未知')).join('、') || '還沒有人'}`);
-        const extra = await placedWithoutSignup(env, today, signups);
-        if (extra.length) lines.push(`另外排進時段、沒 +1 但也會來打的：${extra.map(e => shortName(e.label)).join('、')}（所以今天共 ${signups.length + extra.length} 人）`);
+        lines.push(`今天報名 ${signups.length} 人：${signups.map(s => s.label ? shortName(s.label) : (s.rawName || s.displayName || '未知')).join('、') || '還沒有人'}`);
         const tmr = await loadSignups(env, addDays(today, 1));
         if (tmr.length) lines.push(`明天已報名 ${tmr.length} 人：${tmr.map(s => s.label ? shortName(s.label) : (s.rawName || '未知')).join('、')}`);
         const notice = await kvGetJson(env, noticeKey(today), null);
@@ -1354,7 +1352,7 @@ async function handleLineEventCore(env, event) {
     if (/\n/.test(text) && /\d{1,2}[:：]\d{2}/.test(text)) {
         const site = await loadSiteData();
         const parsed = site.players.length ? parseScheduleText(text, site.times.length ? site.times : DEFAULT_TIMES, site.players) : null;
-        if (parsed) return await adoptSchedule(env, parsed, site.players);
+        if (parsed) return await adoptSchedule(env, parsed, site.players, userId);
     }
 
     if (LIST_SIGNUPS_RE.test(compact)) return await lineListSignups(env);
@@ -1738,7 +1736,7 @@ async function loadSignups(env, date, dedupe = true) {
 
 async function saveSignup(env, date, s) {
     const meta = { id: s.id, userId: s.userId, via: s.via, at: s.at };
-    for (const f of ['playerId', 'label', 'displayName', 'rawName']) if (s[f]) meta[f] = s[f];
+    for (const f of ['playerId', 'label', 'displayName', 'rawName', 'src']) if (s[f]) meta[f] = s[f];
     const key = `line_signup:${date}:${s.id}`;
     await env.BALL_KV.put(key, '', { metadata: meta, expirationTtl: SIGNUP_TTL });
     const j = await loadSignupJournal(env, date);
@@ -2017,34 +2015,10 @@ async function removePlayerSignups(env, player, date = null) {
     return keys.length;
 }
 
-// 排進今天時段、但沒在群組 +1 的人（例如有人貼了名單、或被改時間排進去的），人頭卡不算
-async function placedWithoutSignup(env, day, signups) {
-    const notice = await kvGetJson(env, noticeKey(day), null);
-    if (!notice) return [];
-    const players = await loadSitePlayers();
-    const signed = new Set(signups.map(s => s.playerId && cardOf(s.playerId)).filter(Boolean));
-    const out = [];
-    for (const t of Object.keys(notice.slots || {}).sort()) {
-        for (const id of notice.slots[t] || []) {
-            const card = cardOf(id);
-            const p = players.find(x => cardOf(x.id) === card);
-            if (signed.has(card) || (p && p.headCard) || out.some(o => o.card === card)) continue;
-            out.push({ card, label: p ? p.label : id, slot: t });
-        }
-    }
-    return out;
-}
-
 async function lineListSignups(env) {
-    const day = taipeiToday();
-    const list = await loadSignups(env, day);
-    const extra = await placedWithoutSignup(env, day, list);
-    if (list.length === 0 && extra.length === 0) return '今天還沒有人報名';
-    const lines = [`今天報名 ${list.length} 人：`, ...list.map(s => s.label || (s.rawName ? `${s.rawName}（名字對不到）` : `${s.displayName || 'LINE 用戶'}（未綁定）`))];
-    if (extra.length) {
-        lines.push('', `名單上另外還有 ${extra.length} 人（排進時段、沒在群組 +1）：`, ...extra.map(e => `${e.label}（${e.slot}）`), '', `共 ${list.length + extra.length} 人`);
-    }
-    return lines.join('\n');
+    const list = await loadSignups(env, taipeiToday());
+    if (list.length === 0) return '今天還沒有人報名';
+    return `今天報名 ${list.length} 人：\n` + list.map(s => s.label || (s.rawName ? `${s.rawName}（名字對不到）` : `${s.displayName || 'LINE 用戶'}（未綁定）`)).join('\n');
 }
 
 // === 網站用的 API ===
@@ -2384,10 +2358,12 @@ async function maybeSetEnglishName(env, userId, text) {
     return reply;
 }
 
-async function adoptSchedule(env, parsed, players) {
+async function adoptSchedule(env, parsed, players, posterId = null) {
     const today = taipeiToday();
     const newPlayers = await addPlayersFromLines(env, parsed, players);
-    await kvPutJson(env, noticeKey(today), { slots: parsed.slots, head: [], courts: parsed.courts, manual: true, at: new Date().toISOString() });
+    const postedAt = new Date().toISOString();
+    await kvPutJson(env, noticeKey(today), { slots: parsed.slots, head: [], courts: parsed.courts, manual: true, at: postedAt });
+    await signupFromSchedule(env, today, parsed, players, posterId, postedAt); // 新球員已經加進 players 了
 
     const noGame = !!(await kvGetJson(env, noGameKey(today), null));
     const signups = await loadSignups(env, today);
@@ -2430,6 +2406,24 @@ async function adoptSchedule(env, parsed, players) {
     return '收到新名單。' + notes.join('\n');
 }
 
+// 貼的名單上有排到的人＝今天 +1（人頭卡不算，因為那是借卡、不是本人來打）。
+// 記成別人幫他 +1（via proxy、src schedule），所以他自己 -1、「名字-1」都取消得掉；
+// 再貼一份新名單時，上一份名單幫他 +1、這份沒有他的，那筆自動取消（自己或別人另外 +1 的不動）。
+async function signupFromSchedule(env, day, parsed, players, posterId, postedAt) {
+    const signups = await loadSignups(env, day, false);
+    const listed = new Set();
+    for (const id of Object.values(parsed.slots).flat()) {
+        const card = cardOf(id);
+        const p = players.find(x => cardOf(x.id) === card);
+        if (!p || p.headCard) continue;
+        listed.add(card);
+        if (signups.some(s => s.playerId && cardOf(s.playerId) === card)) continue;
+        await saveSignup(env, day, { id: `sched${Date.parse(postedAt)}_${card}`, userId: posterId || 'schedule', via: 'proxy', src: 'schedule', at: postedAt, playerId: p.id, label: p.label });
+    }
+    const stale = signups.filter(s => s.src === 'schedule' && s.playerId && !listed.has(cardOf(s.playerId))).map(s => s.key);
+    await deleteSignupKeys(env, day, stale);
+}
+
 async function buildFromManual(env, prev, players, times, signups, selfHead, isBanned) {
     const today = taipeiToday();
     const slots = {};
@@ -2450,7 +2444,7 @@ async function buildFromManual(env, prev, players, times, signups, selfHead, isB
         added.push(`${p.label}（${t}）`);
     }
     if (added.length) await kvPutJson(env, noticeKey(today), { ...prev, slots });
-    const notes = ['今天照群組裡貼的新名單（要全部重排請團主打「重新生通知」）'];
+    const notes = [`今天照群組裡貼的新名單（要全部重排請${adminShortName(players)}打「重新生通知」）`];
     if (added.length) notes.push(`之後新 +1 的已補上：${added.join('、')}`);
     if (unmatched.length) notes.push(`還沒對應、沒排進去：${unmatched.join('、')}`);
     if (skipped.length) notes.push(`禁用中、沒排：${skipped.join('、')}`);
