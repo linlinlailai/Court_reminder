@@ -1711,8 +1711,11 @@ const AI_PROMPT = `你是羽球團 LINE 群組的小幫手。把一則群組訊�
 - move：把 names 的人改到 time（24 小時制 HH:MM；晚上的 7 點是 19:00、八點半是 20:30）；改自己的時間 names 放 []
 - day：講「明天」才是 tomorrow，其他都是 today
 - 聊天、問別的事、不確定，一律 none
+- 要很明確說自己會來打球才是 plus；附和別人的話（我也是、我也要、我可以、同上、+0）、說想打（好想打、想打球）都是 none
 例子：
-「我也要」→{"action":"plus","names":[],"time":"","day":"today"}
+「今晚我ok喔」→{"action":"plus","names":[],"time":"","day":"today"}
+「我也是」→{"action":"none","names":[],"time":"","day":"today"}
+「好想打球」→{"action":"none","names":[],"time":"","day":"today"}
 「冠勳說他也要來」→{"action":"proxy_plus","names":["冠勳"],"time":"","day":"today"}
 「我跟裕生都可以」→{"action":"proxy_plus","names":["我","裕生"],"time":"","day":"today"}
 「富翔跟顯德今天不行」→{"action":"proxy_minus","names":["富翔","顯德"],"time":"","day":"today"}
@@ -1731,6 +1734,7 @@ const AI_CHAT_PROMPT = `你是「可愛球經」，丹尼斯羽球團 LINE 群�
   排搶場地名單打「生通知」；改時間打「改 20:00」、幫別人「名字 改 20:00」；記點打「記點 名字」、看禁用打「禁用名單」；
   人不夠打「今天不成團」。不要說出這裡沒有的指令。
 - 問「這句話什麼意思」「他在說什麼」這類，就看【群組對話】裡他回覆的那一句或最近的對話來解釋，不要拿【今天的資料】亂套；看不出是哪一句就直接說。
+- 羽球的術語、招式、球員或你沒聽過的詞，不確定意思就說不確定、可以請大家解釋，不要自己編解釋或編人名。
 - 不要說「團長」「團主」；管理球經的人用【今天的資料】裡的名字稱呼。
 - 不談政治、不罵人、不給個人資料；真的不知道的事實（例如今天的新聞）才說不知道。
 只輸出要回的話。`;
@@ -1945,9 +1949,11 @@ async function maybeToggleAi(env, event) {
     return 'AI 小幫手關掉了，回到只認固定說法';
 }
 
+const VAGUE_AGREE_RE = /^(我也是|我也要|我也|我可以|我也可以|同上|一樣|\+0|好想打.*|想打球?|好啊|好喔|好呀|可以啊?|真的|對啊)[!！~～。.]*$/;
 async function aiFallback(env, event, text) {
     if (!env.AI || !text || text.length < 2 || text.length > 60 || /https?:\/\//.test(text)) return null;
     if (!/[A-Za-z\u4e00-\u9fff]/.test(text)) return null;
+    if (VAGUE_AGREE_RE.test(text.replace(/\s+/g, ''))) return null; // 附和、說想打，不算報名（之前就決定「我也要」「我可以」不算 +1）
     const id = chatIdOf(event);
     if (!id || !(await kvGetJson(env, KV_AI_CHATS, {}))[id]) return null;
     let intent;
