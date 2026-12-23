@@ -280,6 +280,8 @@ async function maybeClubCommand(rawEnv, env, event) {
         if (DUP_RE.test(compact)) return await dupListText(rawEnv);
         const peek = await clubPeek(rawEnv, t);
         if (peek) return peek;
+        const mv = await dmReschedPreview(rawEnv, src.userId, t);
+        if (mv) return mv;
         // 私訊直接打「生通知」：也只是預覽丹尼斯，不存不記點
         if (/^(?:可愛)?(?:球經)?(?:(今天|明天)(?:的)?)?(重新生通知|生通知|產生通知|排通知|排名單)(今天|明天)?$|^(?:可愛)?(?:球經)?(?:重新生|產生|生|排)(?:今天|明天)(?:的)?(?:通知|名單)$/.test(compact)) return await clubPeek(rawEnv, '丹尼斯 ' + compact.replace(/^(?:可愛)?(?:球經)?/, ''));
         if (CLUB_MENU_RE.test(compact.replace(/[?？!！~～。]+$/, ''))) return clubMenuText() + '\n\n🔑 你是管理員：打「管理」看只有你能用的咒語';
@@ -635,10 +637,13 @@ async function clubPeek(rawEnv, text) {
         const tmr = day === '明天';
         const dry = { ...env, BALL_KV: dryKV(env.BALL_KV) };
         const sc = await buildScope(rawEnv, dry);
-        const r = await inScope(tmr ? { ...sc, today: addDays(taipeiToday(), 1) } : sc, () => buildNotice(dry, m[3] === '重新生通知'));
+        const r = await inScope(tmr ? { ...sc, today: addDays(taipeiToday(), 1), tmr: true } : sc, () => buildNotice(dry, m[3] === '重新生通知'));
         const [notice, rawNotes] = Array.isArray(r) ? r : [r, ''];
-        const notes = String(rawNotes || '').replace(/系統已自動把卡設成禁用/g, '真的排時會把卡設成禁用');
-        return [`👀 ${label} ${tmr ? '明天' : '今天'}的預覽（照現在${tmr ? '報名明天' : '報名'}的人排；只是給你看，沒存、沒記點，群組裡看不到）\n\n${notice}`, ...(notes ? [notes] : []), '真的要排，請在那團的群組打「生通知」' + (tmr ? '（明天再打）' : '')];
+        let notes = String(rawNotes || '');
+        notes = tmr
+            ? notes.replace(/，?今天照常用，系統已自動把卡設成禁用（.*?起可再用）/g, '，明天有人打「生通知」時才記點').replace(/，?系統已自動把卡設成禁用（.*?起可再用）/g, '，明天有人打「生通知」時才記點').replace(/今天/g, '明天')
+            : notes.replace(/系統已自動把卡設成禁用/g, '真的排時會把卡設成禁用');
+        return [`👀 ${label} ${tmr ? '明天' : '今天'}的預覽（照現在${tmr ? '報名明天' : '報名'}的人排；只是給你看，沒存、沒記點，群組裡看不到）\n\n${notice}`, ...(notes ? [notes] : []), tmr ? '真的要排，請在那團的群組打「生明天通知」' : '真的要排，請在那團的群組打「生通知」'];
     }
     m[2] = day;
     const what = /通知/.test(m[3]) ? 'notice' : /狀況|情況|現況/.test(m[3]) ? 'both' : 'list';
@@ -659,6 +664,27 @@ async function clubPeek(rawEnv, text) {
         parts.push('（只看不改，群組裡看不到這則）');
         return parts.join('\n\n');
     });
+}
+
+// 韋伶私訊「UC Roger 改 19:30」「Roger 改 20:00」：只預覽改完會怎樣，不真的改任何一團（12-23：私訊都是預覽）
+async function dmReschedPreview(rawEnv, userId, text) {
+    if (!/改|換|可以|不行|更晚|來不及|\d{1,2}\s*[:：點]|\d{3,4}/.test(text) || text.length > 60) return null;
+    let env = rawEnv, label = '丹尼斯羽球團', rest = text;
+    const m = text.match(/^(\S+)\s+(.+)$/);
+    if (m) {
+        if (/^(?:丹尼斯|丹尼斯羽球團)$/.test(nameKey(m[1]))) rest = m[2];
+        else {
+            const clubs = await findClubsByName(rawEnv, m[1]);
+            if (clubs.length === 1) { env = clubEnv(rawEnv, clubs[0]); label = clubs[0].name; rest = m[2]; }
+        }
+    }
+    const dry = { ...env, BALL_KV: dryKV(env.BALL_KV) };
+    const r = await inScope({ ...(await buildScope(rawEnv, dry)), preview: true }, () => maybeRescheduleAnyDay(dry, userId, rest));
+    if (!r) return null;
+    const lead = `👀 ${label} 改時間的預覽（只是給你看，沒改、沒存，群組裡看不到）`;
+    if (typeof r === 'string' && r.startsWith('今天和明天的通知都有排到')) return `${lead}\n今天和明天的通知都有他，加上「今天」或「明天」再打一次，例如「${label === '丹尼斯羽球團' ? '' : label + ' '}明天 ${rest}」`;
+    const tail = '真的要改，請在那團的群組打一樣的話';
+    return Array.isArray(r) ? [`${lead}\n${r[0]}`, ...r.slice(1), tail] : `${lead}\n${r}`;
 }
 
 const CLUB_LIST_RE = /^(球團列表|有哪些球團|所有球團|球團清單|列出球團)[?？]?$/;
@@ -2535,7 +2561,8 @@ async function handleLineEventCore(env, event) {
     }
 
     // 已經排進通知的人說時間不行／要晚一點／改幾點 → 幫他重排（今天和明天都有通知時，看要改哪一天）
-    const resched = await maybeRescheduleAnyDay(env, userId, text);
+    const isLynnDm = !groupId && await isSuperAdmin(scope().raw || env, userId);
+    const resched = isLynnDm ? null : await maybeRescheduleAnyDay(env, userId, text);
     if (resched) return resched;
 
     // 團主配對：私訊 bot 打「Anders€n=冠勳」，可以一次很多行（左邊 LINE 名字，右邊網站上的名字）
@@ -4430,7 +4457,7 @@ function refillSlots(state, times, nm) {
 
 // 14:00 起大家就打電話約場地了，之後改時間要提醒：在時段前一小時打去場館改
 function callGymReminder(from, to) {
-    if (scope().tmr) return ''; // 明天的通知：場地還沒約，不用打電話改
+    if (scope().tmr || scope().preview) return ''; // 明天的通知：場地還沒約；預覽：沒真的改，不用打電話
     const now = new Date(Date.now() + 8 * 3600 * 1000);
     const nowMin = now.getUTCHours() * 60 + now.getUTCMinutes();
     const [bh, bm] = cfg().bookingTime.split(':').map(Number);
