@@ -3469,6 +3469,10 @@ async function buildNotice(env, fresh = false) {
     }
 
     const notes = [];
+    if (noSignups && scope().club) {
+        const tmr = await loadSignups(env, addDays(today, 1));
+        notes.push('今天還沒有人報名，所以沒有人可以排' + (tmr.length ? `；明天已經有 ${tmr.length} 位報名，明天再打「生通知」就會照他們排（先看打「明天名單」）` : '；有人 +1 之後再打一次「生通知」'));
+    }
     if (pair.length && noGame) {
         notes.push(`${cfg().headCardSlot} 人頭卡：${pair.map(p => p.label).join('、')}，今天不成團所以沒有記點（又成團的話打「恢復成團」）`);
     } else if (pair.length && newly.length && noSignups) {
@@ -3713,6 +3717,10 @@ async function buildMultiHeadNotice(env, c) {
         await saveBanRecords(env, all);
     }
     const notes = [];
+    if (noSignups) {
+        const tmr = await loadSignups(env, addDays(c.today, 1));
+        notes.push('今天還沒有人報名，所以沒有人可以排' + (tmr.length ? `；明天已經有 ${tmr.length} 位報名，明天再打「生通知」就會照他們排（先看打「明天名單」）` : '；有人 +1 之後再打一次「生通知」'));
+    }
     const names = placedHeads.map(p => shortName(p.label)).join('、');
     if (placedHeads.length) {
         const what = `人頭卡 ${placedHeads.length} 張（從 ${plan.start} 開始，每個時段 ${plan.per || PER_SLOT} 張）：${names}`;
