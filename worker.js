@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+
 /**
  * Cloudflare Worker - 台元健身中心會員查詢代理
  * 部署：main 有新的 worker.js，Cloudflare Workers Builds 會自動部署（設定在 wrangler.toml）
@@ -22,16 +24,36 @@ function corsHeaders(origin) {
 // 密碼存在 Cloudflare Worker 的 Secret「CLUB_PASSWORD」，目前是前端驗證問題「團主是誰？」的正確選項（答案不要寫進程式碼）；前端用 encodeURIComponent 編碼後放在 X-Club-Password header（header 不能直接放中文）。
 // /login 是健身房會員登入，不需要社團密碼。
 // /line-webhook 是 LINE 打進來的，改用 LINE 簽章驗證（見 handleLineWebhook）。
-function checkClubPassword(request, env, url, origin) {
+// 別的球團（網址帶 ?g=<代碼>）：可以用那團自己的密碼，也可以用 CLUB_PASSWORD（團主韋伶管理全部的團）。
+async function checkClubPassword(request, env, url, origin) {
     const isWrite = ['POST', 'PUT', 'DELETE'].includes(request.method) && url.pathname !== '/login' && url.pathname !== '/line-webhook';
     if (!isWrite) return null;
-    if (!env.CLUB_PASSWORD) {
+    if (!env.CLUB_PASSWORD && !env.CLUB) {
         return jsonResp({ success: false, error: '伺服器尚未設定社團密碼 (CLUB_PASSWORD)' }, origin, 500);
     }
-    if (request.headers.get('X-Club-Password') !== encodeURIComponent(env.CLUB_PASSWORD)) {
+    if (!(await passwordOk(request, env))) {
         return jsonResp({ success: false, error: '社團密碼錯誤', authRequired: true }, origin, 401);
     }
     return null;
+}
+
+async function sha256Hex(text) {
+    const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+    return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join('');
+}
+
+// 回傳 'master'（CLUB_PASSWORD）、'club'（這團自己的密碼）或 false
+async function passwordOk(request, env) {
+    const got = request.headers.get('X-Club-Password');
+    if (!got) return false;
+    if (env.CLUB_PASSWORD && got === encodeURIComponent(env.CLUB_PASSWORD)) return 'master';
+    if (env.CLUB) {
+        const info = await kvGetJson(env, CLUB_INFO_KV_KEY, null);
+        let pw = '';
+        try { pw = decodeURIComponent(got); } catch (e) { return false; }
+        if (info && info.pwHash && (await sha256Hex(env.CLUB.code + ':' + pw)) === info.pwHash) return 'club';
+    }
+    return false;
 }
 
 function jsonResp(data, origin, status = 200) {
@@ -39,6 +61,221 @@ function jsonResp(data, origin, status = 200) {
         status,
         headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
     });
+}
+
+// === 球團設定與範圍（同一個可愛球經服務好幾個球團） ===
+// 丹尼斯羽球團（主群組）：資料用原本的 KV key，名單在網站 index.html，設定就是下面的 DEFAULT_GROUP_CONFIG。
+// 別的球團：韋伶在那個 LINE 群組打「開新團 名字」登記，拿到一個代碼。那團所有資料（名單、設定、報名、記點、帳）
+// 都存在 g:<群組ID>: 開頭的 key，網站和設定頁用 ?g=<代碼> 打開，只看得到自己那一份。
+// 每個請求、每則 LINE 訊息都在自己的範圍裡跑（scopeStore），cfg() 拿到的是那團的設定。
+const GROUP_CONFIG_KV_KEY = 'group_config';
+const ROSTER_KV_KEY = 'roster';
+const CLUB_INFO_KV_KEY = 'club_info';     // 球團自己的 { name, pwHash }（在那團的範圍裡）
+const CLUB_KEY_PREFIX = 'club:';          // club:<代碼> → { gid, name, at }
+const CLUB_GID_PREFIX = 'club_gid:';      // club_gid:<群組ID> → 代碼
+const DEFAULT_GROUP_CONFIG = {
+    groupName: '丹尼斯羽球團',
+    botName: '可愛球經',
+    organizerName: '韋伶',             // 說明最後的「有問題找〇〇」
+    adminCards: ['CK17671'],            // 團主的卡號（綁定這張卡的 LINE 帳號能「重新生通知」、開關 AI…）
+    venuePhone: '03-560-1068',          // 場館電話（通知第二行、改時間提醒）
+    bookingTime: '14:00',               // 幾點開始打電話約場地
+    courtOrder: 'ABCD',                 // 場地預約順序
+    noticeHeader: '',                   // 通知開頭整段自訂（空白＝用上面三項組）
+    times: ['18:00', '18:30', '19:00', '19:30', '20:00', '20:30'],
+    headCardSlot: '18:30',              // 人頭卡排的時段
+    firstPlayerSlot: '19:00',           // 報名的人從這個時段開始排
+    banDays: 8,                         // 禁用日 + 幾天 = 可使用日
+    siteUrl: 'https://linlinlailai.github.io/Court_reminder/', // 網站網址（讀名單、pinyin.txt、產生連結）
+    clubQuestion: '',                   // 網站寫入前的驗證題目（空白＝網站內建的）
+    clubChoices: [],                    // 題目選項（空白＝網站內建的；別的球團沒填就改成打字輸入密碼）
+};
+// 新球團一開始的設定：規則跟丹尼斯一樣（同一個場館），團名、團主、電話空白
+const CLUB_DEFAULT_CONFIG = { ...DEFAULT_GROUP_CONFIG, groupName: '', organizerName: '', adminCards: [], venuePhone: '' };
+
+const TIME_RE = /^\d{2}:\d{2}$/;
+const CARD_ONLY_RE = /^[A-Z]{2}[0-9A-Z]{5}$/;
+
+function normalizeGroupConfig(raw, base) {
+    const c = { ...base, times: [...base.times], adminCards: [...base.adminCards], clubChoices: [...base.clubChoices] };
+    const src = raw && typeof raw === 'object' ? raw : {};
+    const str = (k, max = 80) => { if (typeof src[k] === 'string') c[k] = src[k].trim().slice(0, max); };
+    ['groupName', 'organizerName', 'venuePhone', 'courtOrder', 'clubQuestion'].forEach(k => str(k));
+    str('noticeHeader', 300);
+    for (const k of ['bookingTime', 'headCardSlot', 'firstPlayerSlot']) {
+        if (typeof src[k] === 'string' && TIME_RE.test(src[k].trim())) c[k] = src[k].trim();
+    }
+    if (Array.isArray(src.times)) {
+        const t = [...new Set(src.times.map(x => String(x).trim()).filter(x => TIME_RE.test(x)))].sort();
+        if (t.length) c.times = t.slice(0, 12);
+    }
+    if (Array.isArray(src.adminCards)) c.adminCards = src.adminCards.map(x => String(x).trim().toUpperCase()).filter(x => CARD_ONLY_RE.test(x)).slice(0, 10);
+    if (Array.isArray(src.clubChoices)) c.clubChoices = src.clubChoices.map(x => String(x).trim().slice(0, 20)).filter(Boolean).slice(0, 12);
+    const bd = Number(src.banDays);
+    if (Number.isInteger(bd) && bd >= 1 && bd <= 60) c.banDays = bd;
+    // 球經名字和網站網址是大家共用的，不能各團自己改
+    c.botName = DEFAULT_GROUP_CONFIG.botName;
+    c.siteUrl = DEFAULT_GROUP_CONFIG.siteUrl;
+    return c;
+}
+
+const scopeStore = new AsyncLocalStorage();
+const MAIN_SCOPE = { cfg: normalizeGroupConfig(null, DEFAULT_GROUP_CONFIG), club: null, roster: null, extras: null, raw: null };
+function scope() { return scopeStore.getStore() || MAIN_SCOPE; }
+function cfg() { return scope().cfg; }
+function inScope(s, fn) { return scopeStore.run(s, fn); }
+
+// 球團的資料：除了大家共用的快取（LINE 名字、頭像、訊息紀錄、AI 開關和用量、球團登記），全部加上 g:<群組ID>:
+const CLUB_GLOBAL_KEY_RE = /^(line_names$|line_pics$|line_prof_seen:|line_ai_|line_msg:|club:|club_gid:|line_main_group$)/;
+function clubEnv(env, club) {
+    return { ...env, BALL_KV: scopedKV(env.BALL_KV, `g:${club.gid}:`, k => !CLUB_GLOBAL_KEY_RE.test(k)), SCOPE: 'club', CLUB: club };
+}
+
+async function findClubByGroup(env, gid) {
+    if (!gid) return null;
+    const code = await env.BALL_KV.get(CLUB_GID_PREFIX + gid);
+    if (!code) return null;
+    const club = await kvGetJson(env, CLUB_KEY_PREFIX + code, null);
+    return club ? { code, ...club } : null;
+}
+
+// 這個請求或這則訊息的範圍：主群組用原本的設定；球團讀自己的設定和名單
+async function buildScope(rawEnv, env) {
+    if (!env.CLUB) {
+        const saved = await kvGetJson(rawEnv, GROUP_CONFIG_KV_KEY, null).catch(() => null);
+        return { ...MAIN_SCOPE, cfg: normalizeGroupConfig(saved, DEFAULT_GROUP_CONFIG), raw: rawEnv };
+    }
+    const [saved, roster, extras] = await Promise.all([
+        kvGetJson(env, GROUP_CONFIG_KV_KEY, null), kvGetJson(env, ROSTER_KV_KEY, []), kvGetJson(env, KV_EXTRA_PLAYERS, []),
+    ]);
+    const c = normalizeGroupConfig(saved, CLUB_DEFAULT_CONFIG);
+    if (!c.groupName) c.groupName = env.CLUB.name || '';
+    return { cfg: c, club: env.CLUB, roster: Array.isArray(roster) ? roster : [], extras: Array.isArray(extras) ? extras : [], raw: rawEnv };
+}
+
+function noticeHeader() {
+    const c = cfg();
+    if (c.noticeHeader) return c.noticeHeader;
+    return [`麻煩${c.bookingTime}幫忙一起搶場地`, c.venuePhone, c.courtOrder ? `場地預約順序${c.courtOrder}` : ''].filter(Boolean).join('\n');
+}
+
+// 名單一筆：{ id: 卡號+全名+身分證末三碼, label: "中文名 英文名", nick?, bench?, headCard? }
+function normalizeRosterEntry(p) {
+    if (!p || typeof p !== 'object') return null;
+    const id = String(p.id || '').trim().normalize('NFKC');
+    const label = String(p.label || '').trim().slice(0, 40);
+    if (!/^[A-Z]{2}[0-9A-Z]{5}\S*$/i.test(id) || !label) return null;
+    const e = { id: id.slice(0, 7).toUpperCase() + id.slice(7, 40), label };
+    const nick = String(p.nick || '').trim().slice(0, 60);
+    if (nick) e.nick = nick;
+    if (p.bench) e.bench = true;
+    if (p.headCard) e.headCard = true;
+    return e;
+}
+
+// GET /group-config：網站和設定頁用。沒帶對密碼時不回團主卡號。
+async function getGroupConfig(env, request, origin) {
+    const auth = await passwordOk(request, env);
+    const s = scope();
+    const { adminCards, ...pub } = s.cfg;
+    const info = env.CLUB ? await kvGetJson(env, CLUB_INFO_KV_KEY, null) : null;
+    return jsonResp({
+        success: true, club: env.CLUB ? env.CLUB.code : null, name: s.cfg.groupName,
+        configured: !!(await env.BALL_KV.get(GROUP_CONFIG_KV_KEY)), rosterCount: s.roster ? s.roster.length : 0,
+        hasPassword: !!(info && info.pwHash), authed: !!auth, master: auth === 'master',
+        config: auth ? s.cfg : pub,
+    }, origin);
+}
+
+async function saveGroupConfig(env, body, origin) {
+    if (!env.CLUB) return jsonResp({ success: false, error: '丹尼斯羽球團的設定寫在程式裡，這裡只能改別的球團' }, origin, 400);
+    const c = normalizeGroupConfig(body && body.config, CLUB_DEFAULT_CONFIG);
+    await kvPutJson(env, GROUP_CONFIG_KV_KEY, c);
+    return jsonResp({ success: true, config: c }, origin);
+}
+
+async function getRoster(env, origin) {
+    if (!env.CLUB) return jsonResp({ success: true, players: [], inline: true }, origin);
+    return jsonResp({ success: true, players: scope().roster || [] }, origin);
+}
+
+async function saveRoster(env, body, origin) {
+    if (!env.CLUB) return jsonResp({ success: false, error: '丹尼斯羽球團的名單在網站程式裡，這裡只能改別的球團' }, origin, 400);
+    const list = Array.isArray(body && body.players) ? body.players : null;
+    if (!list) return jsonResp({ success: false, error: '缺少 players' }, origin, 400);
+    const out = [], seen = new Set(), bad = [];
+    list.slice(0, 200).forEach((p, i) => {
+        const e = normalizeRosterEntry(p);
+        if (!e || seen.has(e.id.slice(0, 7))) { bad.push(i + 1); return; }
+        seen.add(e.id.slice(0, 7));
+        out.push(e);
+    });
+    if (bad.length) return jsonResp({ success: false, error: `第 ${bad.join('、')} 筆格式不對或卡號重複` }, origin, 400);
+    await kvPutJson(env, ROSTER_KV_KEY, out);
+    return jsonResp({ success: true, count: out.length }, origin);
+}
+
+// POST /club-password { password }：設定或改這團的密碼（要先用韋伶的密碼或這團原本的密碼）
+async function saveClubPassword(env, body, origin) {
+    if (!env.CLUB) return jsonResp({ success: false, error: '只有別的球團可以設自己的密碼' }, origin, 400);
+    const pw = String((body && body.password) || '').trim();
+    if (pw.length < 4 || pw.length > 30) return jsonResp({ success: false, error: '密碼要 4 到 30 個字' }, origin, 400);
+    const info = (await kvGetJson(env, CLUB_INFO_KV_KEY, null)) || {};
+    info.pwHash = await sha256Hex(env.CLUB.code + ':' + pw);
+    info.name = info.name || env.CLUB.name;
+    await kvPutJson(env, CLUB_INFO_KV_KEY, info);
+    return jsonResp({ success: true }, origin);
+}
+
+function clubLinks(code) {
+    const base = DEFAULT_GROUP_CONFIG.siteUrl;
+    return { site: `${base}?g=${code}`, setup: `${base}setup.html?g=${code}` };
+}
+
+function newClubCode() {
+    const abc = 'abcdefghjkmnpqrstuvwxyz23456789';
+    const bytes = crypto.getRandomValues(new Uint8Array(10));
+    return [...bytes].map(b => abc[b % abc.length]).join('');
+}
+
+// 群組裡：韋伶打「開新團 名字」把這個群組登記成一個新球團；「這團的連結」再看一次連結
+const NEW_CLUB_RE = /^(開新團|新球團|建立球團|新增球團|開新球團)\s*[:：]?\s*(.{1,20})$/;
+const CLUB_LINKS_RE = /^(這團的?連結|球團連結|設定頁連結|網站連結|這團的?網站)[?？]?$/;
+async function maybeClubCommand(rawEnv, env, event) {
+    if (event.type !== 'message' || !event.message || event.message.type !== 'text') return null;
+    const t = String(event.message.text || '').replace(/@可愛球經/g, '').trim();
+    const src = event.source || {};
+    const gid = src.groupId || src.roomId;
+    const m = t.match(NEW_CLUB_RE);
+    if (m) {
+        if (!(await isSuperAdmin(rawEnv, src.userId))) return `只有${DEFAULT_GROUP_CONFIG.organizerName}可以開新團`;
+        if (!gid) return '要在那個球團的 LINE 群組裡打「開新團 名字」';
+        if (gid === await rawEnv.BALL_KV.get(KV_MAIN_GROUP)) return '這個群組是丹尼斯羽球團（主群組），不能改成別的球團';
+        const name = m[2].trim();
+        const existing = await findClubByGroup(rawEnv, gid);
+        if (existing) {
+            const l = clubLinks(existing.code);
+            return `這個群組已經是「${existing.name}」了\n設定頁：${l.setup}\n團員看的網站：${l.site}`;
+        }
+        const code = newClubCode();
+        await kvPutJson(rawEnv, CLUB_KEY_PREFIX + code, { gid, name, at: new Date().toISOString() });
+        await rawEnv.BALL_KV.put(CLUB_GID_PREFIX + gid, code);
+        const ce = clubEnv(rawEnv, { code, gid, name });
+        await kvPutJson(ce, GROUP_CONFIG_KV_KEY, normalizeGroupConfig({ groupName: name }, CLUB_DEFAULT_CONFIG));
+        await kvPutJson(ce, CLUB_INFO_KV_KEY, { name });
+        const l = clubLinks(code);
+        return `好，這個群組現在是「${name}」🏸 報名、記點、名單都是自己一份，看不到別團的。\n` +
+            `設定頁（第一次用${DEFAULT_GROUP_CONFIG.organizerName}的社團密碼打開，設這團的密碼、填名單）：${l.setup}\n` +
+            `團員看的網站：${l.site}`;
+    }
+    if (CLUB_LINKS_RE.test(t.replace(/\s+/g, ''))) {
+        const club = env.CLUB;
+        if (!club) return null;
+        if (!(await isAdmin(env, src.userId))) return null;
+        const l = clubLinks(club.code);
+        return `「${cfg().groupName || club.name}」\n設定頁：${l.setup}\n團員看的網站：${l.site}`;
+    }
+    return null;
 }
 
 function getRawSetCookies(response) {
@@ -67,13 +304,37 @@ export default {
         if (request.method === 'OPTIONS') {
             return new Response(null, { status: 204, headers: corsHeaders(origin) });
         }
-        const authError = checkClubPassword(request, env, url, origin);
+        // 別的球團的網站和設定頁：網址帶 ?g=<代碼>，只讀寫那團自己的一份資料
+        const code = url.searchParams.get('g');
+        let reqEnv = env;
+        if (code) {
+            const club = /^[a-z0-9]{6,20}$/.test(code) ? await kvGetJson(env, CLUB_KEY_PREFIX + code, null) : null;
+            if (!club) return jsonResp({ success: false, error: '找不到這個球團，連結可能打錯了' }, origin, 404);
+            reqEnv = clubEnv(env, { code, ...club });
+        }
+        const sc = await buildScope(env, reqEnv);
+        return inScope(sc, () => router.fetch(request, reqEnv, ctx));
+    }
+};
+
+const router = {
+    async fetch(request, env, ctx) {
+        const url = new URL(request.url);
+        const origin = request.headers.get('Origin');
+        const authError = await checkClubPassword(request, env, url, origin);
         if (authError) return authError;
         // bot 自動加進來、還沒寫進網站 index.html 的球員（每個請求讀一次，loadSitePlayers 會合併進去）
         if (url.pathname.startsWith('/line') || url.pathname === '/extra-players') {
-            EXTRA_PLAYERS = await kvGetJson(env, KV_EXTRA_PLAYERS, []).catch(() => []);
+            EXTRA_PLAYERS = await kvGetJson(env.CLUB ? scope().raw : env, KV_EXTRA_PLAYERS, []).catch(() => []);
         }
         try {
+            // === 球團設定、名單、密碼（setup.html） ===
+            if (url.pathname === '/group-config' && request.method === 'GET') return await getGroupConfig(env, request, origin);
+            if (url.pathname === '/group-config' && request.method === 'POST') return await saveGroupConfig(env, await request.json(), origin);
+            if (url.pathname === '/roster' && request.method === 'GET') return await getRoster(env, origin);
+            if (url.pathname === '/roster' && request.method === 'POST') return await saveRoster(env, await request.json(), origin);
+            if (url.pathname === '/club-password' && request.method === 'POST') return await saveClubPassword(env, await request.json(), origin);
+
             if (url.pathname === '/captcha') return await handleCaptcha(origin);
             if (url.pathname === '/login' && request.method === 'POST') return await handleLogin(await request.json(), origin);
             if (url.pathname === '/test') return await handleTest();
@@ -127,7 +388,7 @@ export default {
             if (url.pathname === '/line-signups' && request.method === 'GET') return await getLineSignups(env, url, origin);
             // 網站「LINE 配對」分頁：讀取也要社團密碼（有 LINE 名字和大頭照）
             if (url.pathname === '/line-members' && request.method === 'GET') {
-                if (request.headers.get('X-Club-Password') !== encodeURIComponent(env.CLUB_PASSWORD || '')) {
+                if (!(await passwordOk(request, env))) {
                     return jsonResp({ success: false, error: '社團密碼錯誤', authRequired: true }, origin, 401);
                 }
                 return await getLineMembers(env, origin);
@@ -138,7 +399,7 @@ export default {
                 return jsonResp({ success: true, result: (await adminPairLines(env, String(body.text || ''))) || '沒有看到「LINE名字=名字」的行' }, origin);
             }
             if (url.pathname === '/extra-players' && request.method === 'GET') {
-                return jsonResp({ success: true, players: EXTRA_PLAYERS.map(p => ({ id: p.id, label: p.label })) }, origin);
+                return jsonResp({ success: true, players: currentExtras().map(p => ({ id: p.id, label: p.label })) }, origin);
             }
             if (url.pathname === '/line-notice' && request.method === 'GET') {
                 const date = url.searchParams.get('date') || taipeiToday();
@@ -155,7 +416,7 @@ export default {
                 return await deleteLineSignup(env, date, decodeURIComponent(id || ''), origin);
             }
 
-            return jsonResp({ message: 'API ready', endpoints: ['GET /captcha', 'POST /login', 'GET /test', 'GET /ball-purchases', 'POST /ball-purchases', 'DELETE /ball-purchases/:id', 'GET /frequency-tiers', 'POST /frequency-tiers', 'GET /payment-status', 'POST /payment-status', 'GET /ball-inventory', 'POST /ball-inventory/purchase', 'PUT /ball-inventory/purchase/:id', 'DELETE /ball-inventory/purchase/:id', 'POST /ball-inventory/update-stock', 'GET /public-account', 'POST /public-account', 'DELETE /public-account/:id', 'GET /ban-records', 'POST /ban-records', 'DELETE /ban-records/:id', 'POST /line-webhook', 'GET /line-signups', 'GET /line-notice', 'GET /extra-players', 'POST /line-nogame', 'GET /line-members', 'POST /line-members/pair', 'POST /line-members/import', 'POST /line-signups/bind', 'DELETE /line-signups/:date/:id'] }, origin);
+            return jsonResp({ message: 'API ready', endpoints: ['GET /captcha', 'POST /login', 'GET /test', 'GET /ball-purchases', 'POST /ball-purchases', 'DELETE /ball-purchases/:id', 'GET /frequency-tiers', 'POST /frequency-tiers', 'GET /payment-status', 'POST /payment-status', 'GET /ball-inventory', 'POST /ball-inventory/purchase', 'PUT /ball-inventory/purchase/:id', 'DELETE /ball-inventory/purchase/:id', 'POST /ball-inventory/update-stock', 'GET /public-account', 'POST /public-account', 'DELETE /public-account/:id', 'GET /ban-records', 'POST /ban-records', 'DELETE /ban-records/:id', 'POST /line-webhook', 'GET /line-signups', 'GET /line-notice', 'GET /extra-players', 'POST /line-nogame', 'GET /line-members', 'POST /line-members/pair', 'POST /line-members/import', 'POST /line-signups/bind', 'DELETE /line-signups/:date/:id', 'GET /group-config', 'POST /group-config', 'GET /roster', 'POST /roster', 'POST /club-password'] }, origin);
         } catch (error) {
             return jsonResp({ success: false, error: error.message, stack: error.stack }, origin, 500);
         }
@@ -633,8 +894,7 @@ async function deleteBanRecord(env, id, origin) {
 //   名字可以用網站上的中文名、英文名或全名；同名好幾位時 bot 會列出來請你打中文名
 //   禁用名單              → 列出目前禁用中的卡
 // 球員名單直接從網站的 index.html 讀（const players），新增球員只要改網站，不用改這裡。
-const SITE_INDEX_URL = 'https://linlinlailai.github.io/Court_reminder/index.html';
-const BAN_DAYS = 8; // 禁用日 + 8 天 = 可使用日（與前端 addBanRecord 相同）
+// 網站網址、禁用天數在 DEFAULT_GROUP_CONFIG（cfg().siteUrl、cfg().banDays），每個球團可以不同
 const CARD_RE = /\b([A-Z]{2}[0-9A-Z]{5})\b/gi;
 
 async function handleLineWebhook(request, env, ctx) {
@@ -653,15 +913,21 @@ async function handleLineWebhook(request, env, ctx) {
     const work = (async () => {
         for (const event of body.events || []) {
             try {
-                // 先認人：團主預先配好的 LINE 名字，第一次說話時自動綁定；對不到的記成「還不認得」
-                await autoBindOrRemember(env, event);
-                // 只有丹尼斯羽球團動真的資料；其他群組（例如測試群組）和不認得的人私訊，各自用一份分開的資料
+                // 只有丹尼斯羽球團動真的資料；登記過的球團用自己那份（名單、配對、設定都分開）；
+                // 其他群組（例如測試群組）和不認得的人私訊，各自用一份分開的資料
                 const scoped = await envForEvent(env, event);
-                const reply = (await maybeMainGroupCommand(env, event)) || await handleLineEvent(scoped, event);
-                const list = reply ? (Array.isArray(reply) ? reply : [reply]) : [];
-                // 團主下指令（或私訊 bot）時，順便告訴她還有誰不認得
-                const unknownNote = list.length ? await unknownNoteForAdmin(env, event) : null;
-                if (unknownNote) list.push(unknownNote);
+                // 配對：球團用自己那份；其他照舊用共用的
+                const pairEnv = scoped.CLUB ? scoped : env;
+                const list = await inScope(await buildScope(env, scoped), async () => {
+                    // 先認人：團主預先配好的 LINE 名字，第一次說話時自動綁定；對不到的記成「還不認得」
+                    await autoBindOrRemember(pairEnv, event);
+                    const reply = (await maybeClubCommand(env, scoped, event)) || (await maybeMainGroupCommand(env, event)) || await handleLineEvent(scoped, event);
+                    const out = reply ? (Array.isArray(reply) ? reply : [reply]) : [];
+                    // 團主下指令（或私訊 bot）時，順便告訴她還有誰不認得
+                    const unknownNote = out.length ? await unknownNoteForAdmin(pairEnv, event) : null;
+                    if (unknownNote) out.push(unknownNote);
+                    return out;
+                });
                 if (list.length && event.replyToken) await lineReply(env, event.replyToken, list);
             } catch (e) {
                 console.log('line event failed', event && event.type, e && e.stack || e);
@@ -680,8 +946,8 @@ async function handleLineWebhook(request, env, ctx) {
 // LINE 帳號↔球員的配對、名字、頭像、AI 開關和用量是全部共用的。
 const KV_MAIN_GROUP = 'line_main_group';
 const SCOPED_KEY_RE = /^(line_signup:|line_signup_journal:|line_notice:|line_nogame:|line_plus_pending:|ban_records$|line_stickers$|line_extra_players$|line_eng_pending$)/;
-function scopedKV(kv, prefix) {
-    const sc = k => (SCOPED_KEY_RE.test(k) ? prefix + k : k);
+function scopedKV(kv, prefix, shouldScope = k => SCOPED_KEY_RE.test(k)) {
+    const sc = k => (shouldScope(k) ? prefix + k : k);
     return {
         get: (k, o) => kv.get(sc(k), o),
         getWithMetadata: (k, o) => kv.getWithMetadata(sc(k), o),
@@ -689,7 +955,7 @@ function scopedKV(kv, prefix) {
         delete: k => kv.delete(sc(k)),
         list: async (opt = {}) => {
             const p = opt.prefix || '';
-            if (!SCOPED_KEY_RE.test(p)) return kv.list(opt);
+            if (!shouldScope(p)) return kv.list(opt);
             const r = await kv.list({ ...opt, prefix: prefix + p });
             return { ...r, keys: r.keys.map(k => ({ ...k, name: k.name.slice(prefix.length) })) };
         },
@@ -719,6 +985,9 @@ async function envForEvent(env, event) {
     const src = (event && event.source) || {};
     const gid = src.groupId || src.roomId;
     if (gid) {
+        // 登記過的球團（韋伶在那個群組打過「開新團」）：全部資料自己一份
+        const club = await findClubByGroup(env, gid);
+        if (club) return clubEnv(env, club);
         if (gid === await mainGroupId(env, gid)) return env;
         return { ...env, BALL_KV: scopedKV(env.BALL_KV, `g:${gid}:`), SCOPE: 'group' };
     }
@@ -813,7 +1082,7 @@ async function handleLineCommand(env, rawText) {
     }
 
     const banDate = parseMonthDay(text, today) || today;
-    const availDate = addDays(banDate, BAN_DAYS);
+    const availDate = addDays(banDate, cfg().banDays);
     let changed = false;
     for (const card of cards) {
         const player = players.find(p => cardOf(p.id) === card);
@@ -898,17 +1167,28 @@ async function saveBanRecords(env, records) {
 const KV_EXTRA_PLAYERS = 'line_extra_players';
 const KV_ENG_PENDING = 'line_eng_pending';
 let EXTRA_PLAYERS = [];
+// 球團用自己那份新球員；主群組用 EXTRA_PLAYERS
+function currentExtras() {
+    const s = scope();
+    return (s.club ? s.extras : EXTRA_PLAYERS) || [];
+}
 function withExtraPlayers(players) {
-    if (!players.length) return players; // 讀不到網站時不要只剩新球員
+    if (!players.length && !scope().club) return players; // 讀不到網站時不要只剩新球員
     const have = new Set(players.map(p => cardOf(p.id)));
-    const extra = (EXTRA_PLAYERS || []).filter(p => p && p.id && !have.has(cardOf(p.id)))
+    const extra = currentExtras().filter(p => p && p.id && !have.has(cardOf(p.id)))
         .map(p => ({ id: p.id, label: p.label, headCard: false, nicks: [], extra: true }));
     return [...players, ...extra];
 }
 
+// 球團的名單（setup.html 填的，存在那團的 KV）
+function clubRosterPlayers() {
+    return (scope().roster || []).map(p => ({ id: p.id, label: p.label, headCard: !!p.headCard, nicks: String(p.nick || '').split(/[,，、]/).map(x => x.trim()).filter(Boolean) }));
+}
+
 async function loadSitePlayers() {
+    if (scope().club) return withExtraPlayers(clubRosterPlayers());
     try {
-        const resp = await fetch(SITE_INDEX_URL, { cf: { cacheTtl: 300 } });
+        const resp = await fetch(cfg().siteUrl + 'index.html', { cf: { cacheTtl: 300 } });
         if (!resp.ok) return [];
         return withExtraPlayers(parsePlayersFromHtml(await resp.text()));
     } catch (e) {
@@ -1006,7 +1286,7 @@ async function updateBallStock(env, body, origin) {
 //   重新生通知                 → 今天的通知全部重排（「生通知」大家都可以打，見下面 buildNotice）
 // 時間＋場地的回覆（730a、6:30 b、19:30 A）是搶到場地的回報，不算報名。
 // bot 不會主動發訊息，只在指令時回覆（回覆不算 LINE 免費額度）。
-const ADMIN_CARDS = ['CK17671']; // 團主的卡號，要新增管理員就加在這裡
+// 團主的卡號在 DEFAULT_GROUP_CONFIG.adminCards；別的球團在那團的設定頁填
 const KV_MEMBERS = 'line_members';   // { userId: { playerId, label } }
 const KV_NAMES = 'line_names';       // { userId: LINE 顯示名稱 }
 const KV_STICKERS = 'line_stickers'; // 算 +1 的貼圖 [{ packageId, stickerId }]
@@ -1067,15 +1347,15 @@ async function kvPutJson(env, key, value) {
 }
 
 // bot 被拉進群組時的自我介紹（團主定的版本，12/22）
-const JOIN_GREETING = '大家好，我是可愛球經 🏸\n' +
+const joinGreeting = () => `大家好，我是${cfg().botName} 🏸\n` +
     '• 要打球就打 +1，不打了打 -1\n' +
     '• 打「生通知」我就排好搶場地名單\n' +
     '• 排到的時間不行，說「這時間我不行」或「7:30 可以」我幫你換\n' +
-    '• 今天人不夠就說「今天不成團」\n' +
-    '有問題找韋伶～';
+    '• 今天人不夠就說「今天不成團」' +
+    (cfg().organizerName ? `\n有問題找${cfg().organizerName}～` : '');
 
 // 有人 @可愛球經：先把 @ 拿掉照一般訊息處理（「@可愛球經 生通知」照樣能用）；沒有對到任何功能就回完整說明
-const BOT_NAME = '可愛球經';
+const BOT_NAME = DEFAULT_GROUP_CONFIG.botName; // 大家共用同一個球經
 const CUTE_HELLO = [
     '叫我嗎～ 🏸',
     '在這裡 🙋 今天要打球嗎？',
@@ -1108,9 +1388,22 @@ function howToAnswer(compact) {
     if (!m) return null;
     const topic = m[6] || m[9] || '';
     const hit = HOWTO_FAQ.find(([re]) => re.test(topic));
-    return hit ? hit[1] + '\n（全部功能打「功能」）' : null;
+    return hit ? localizeExamples(hit[1]) + '\n（全部功能打「功能」）' : null;
 }
 
+// 說明和教學句子裡的例子用丹尼斯的團員名字；在別的球團換成一般的名字
+const EXAMPLE_NAMES = [['富翔', '小明'], ['宇溢', '阿華'], ['裕生', '大雄'], ['冠勳', '小美'], ['友志', '阿志'], ['顯德', '阿傑'], ['Roger', 'Leo']];
+function localizeExamples(text) {
+    if (!scope().club) return text;
+    let t = text;
+    for (const [a, b] of EXAMPLE_NAMES) t = t.split(a).join(b);
+    return t;
+}
+const helpText = () => localizeExamples(HELP_TEXT
+    .replace('18:30 自動排兩張', `${cfg().headCardSlot} 自動排兩張`)
+    .replace('（14:00 後換的', `（${cfg().bookingTime} 後換的`)
+    .replace('第 8 天可再用', `第 ${cfg().banDays} 天可再用`)
+    .replace('有問題找韋伶～', cfg().organizerName ? `有問題找${cfg().organizerName}～` : ''));
 const HELP_TEXT = '我是可愛球經 🏸 我會這些：\n' +
     '\n【報名】\n' +
     '• +1、+、++、+一、我也+1：報名今天\n' +
@@ -1214,7 +1507,7 @@ async function aiContext(env, text, userId = null) {
         const notice = await kvGetJson(env, noticeKey(today), null);
         if (notice) {
             const parts = [];
-            if ((notice.head || []).length) parts.push(`18:30 人頭卡 ${notice.head.map(nameOf).join('、')}`);
+            if ((notice.head || []).length) parts.push(`${cfg().headCardSlot} 人頭卡 ${notice.head.map(nameOf).join('、')}`);
             for (const t of Object.keys(notice.slots || {}).sort()) if (notice.slots[t].length) parts.push(`${t} ${notice.slots[t].map(nameOf).join('、')}`);
             lines.push(`今天排好的時段：${parts.join('；')}`);
         } else lines.push('今天還沒生通知（還沒排時段）');
@@ -1264,7 +1557,7 @@ async function aiChat(env, event, text) {
     if (!id || !(await kvGetJson(env, KV_AI_CHATS, {}))[id]) return null;
     try {
         const out = await aiRun(env, {
-            messages: [{ role: 'system', content: AI_CHAT_PROMPT + '\n\n【今天的資料】\n' + await aiContext(env, text, event.source && event.source.userId) + `\n跟你說話的人：${await nameOfUser(env, event.source && event.source.userId, event.source && (event.source.groupId || event.source.roomId))}` }, { role: 'user', content: text }],
+            messages: [{ role: 'system', content: AI_CHAT_PROMPT.replace('丹尼斯羽球團', cfg().groupName || '羽球團') + '\n\n【今天的資料】\n' + await aiContext(env, text, event.source && event.source.userId) + `\n跟你說話的人：${await nameOfUser(env, event.source && event.source.userId, event.source && (event.source.groupId || event.source.roomId))}` }, { role: 'user', content: text }],
             max_tokens: 200, chat_template_kwargs: { enable_thinking: false },
         });
         let c = out && (out.response ?? (out.choices && out.choices[0] && out.choices[0].message && out.choices[0].message.content));
@@ -1379,7 +1672,7 @@ function intentToCommand(it) {
 async function handleLineEventCore(env, event) {
     // bot 被加進群組：簡單打招呼（回覆不算額度）
     if (event.type === 'join') {
-        return JOIN_GREETING;
+        return joinGreeting();
     }
     if (event.type !== 'message' || !event.message) return null;
     const msg = event.message;
@@ -1437,13 +1730,13 @@ async function handleLineEventCore(env, event) {
     // 有人在群組貼自己改好的名單（時段 + 卡號）：照那份更新今天的安排和人頭卡記點
     if (/\n/.test(text) && /\d{1,2}[:：]\d{2}/.test(text)) {
         const site = await loadSiteData();
-        const parsed = site.players.length ? parseScheduleText(text, site.times.length ? site.times : DEFAULT_TIMES, site.players) : null;
+        const parsed = site.players.length ? parseScheduleText(text, site.times.length ? site.times : cfg().times, site.players) : null;
         if (parsed) return await adoptSchedule(env, parsed, site.players, userId);
     }
 
     if (GAME_ON_Q_RE.test(compact)) return await gameOnAnswer(env);
     if (LIST_SIGNUPS_RE.test(compact)) return await lineListSignups(env);
-    if (HELP_RE.test(compact)) return HELP_TEXT;
+    if (HELP_RE.test(compact)) return helpText();
     const howto = howToAnswer(compact);
     if (howto) return howto;
     if (THANKS_RE.test(compact) && !/^(可愛)?球經$/.test(compact)) return cuteThanks(compact);
@@ -1625,12 +1918,11 @@ function soundKeys(str, py) {
 }
 
 // 讀音表放在網站上（pinyin.txt，每行「拼音 同音字們」），讀不到就只比字
-const PINYIN_URL = 'https://linlinlailai.github.io/Court_reminder/pinyin.txt';
 let pinyinCache = null;
 async function loadPinyin() {
     if (pinyinCache) return pinyinCache;
     try {
-        const resp = await fetch(PINYIN_URL, { cf: { cacheTtl: 86400 } });
+        const resp = await fetch(DEFAULT_GROUP_CONFIG.siteUrl + 'pinyin.txt', { cf: { cacheTtl: 86400 } });
         if (!resp.ok) return null;
         const map = new Map();
         for (const line of (await resp.text()).split('\n')) {
@@ -1659,7 +1951,17 @@ async function isAdmin(env, userId) {
     if (!userId) return false;
     const members = await kvGetJson(env, KV_MEMBERS, {});
     const m = members[userId];
-    return !!(m && ADMIN_CARDS.includes(cardOf(m.playerId)));
+    if (m && cfg().adminCards.includes(cardOf(m.playerId))) return true;
+    // 在別的球團裡，韋伶（管理全部的團）也算團主
+    const s = scope();
+    return !!(s.club && s.raw && await isSuperAdmin(s.raw, userId));
+}
+
+// 韋伶：用共用的配對和丹尼斯的團主卡號判斷（不管現在在哪個球團）
+async function isSuperAdmin(rawEnv, userId) {
+    if (!userId) return false;
+    const m = (await kvGetJson(rawEnv, KV_MEMBERS, {}))[userId];
+    return !!(m && DEFAULT_GROUP_CONFIG.adminCards.includes(cardOf(m.playerId)));
 }
 
 // force：團主幫人綁定時可以蓋掉別人的綁定；soundRaw：照讀音對到時使用者打的字；lineName：團主幫綁時對方的 LINE 名字
@@ -1761,7 +2063,7 @@ async function unknownList(env) {
     const ignored = await kvGetJson(env, KV_IGNORED, {});
     const left = Object.keys(unknown).filter(u => !members[u] && !ignored[u]).map(u => unknown[u]);
     if (!left.length) return null;
-    return `還不認得這幾位：${left.join('、')}\n私訊我「LINE名字=網站上的名字」就能配好，例如「${left[0]}=裕生」`;
+    return localizeExamples(`還不認得這幾位：${left.join('、')}\n私訊我「LINE名字=網站上的名字」就能配好，例如「${left[0]}=裕生」`);
 }
 
 async function unknownNoteForAdmin(env, event) {
@@ -2158,25 +2460,22 @@ async function deleteLineSignup(env, date, id, origin) {
 //   1. 18:30 排兩張可用的人頭卡（今天已經用過的會沿用；不夠時從沒在禁用中的人頭卡挑「最久沒用過」的），並幫它們記點
 //   2. 今天 +1 的人（開團問「打球嗎」的人也算）照報名順序，兩個一組排進 19:00、19:30、20:00…
 //   3. 回兩則訊息：第一則是可以直接轉貼的通知，第二則是說明（誰記點了、誰沒對應、誰禁用中沒排）
-const NOTICE_HEADER = '麻煩14:00幫忙一起搶場地\n03-560-1068\n場地預約順序ABCD';
-const HEAD_CARD_SLOT = '18:30';
-const FIRST_PLAYER_SLOT = '19:00';
+// 通知開頭、人頭卡時段、第一個報名時段、時段清單：每個球團自己的設定（noticeHeader()、cfg().headCardSlot、cfg().firstPlayerSlot、cfg().times）
 const PER_SLOT = 2;
 // 人多的時候同一個時段租兩面場：一個時段最多 4 位（只有指定改時間才會超過 2 位），單數（1、3 位）就還差一位
 const MAX_PER_SLOT = 4;
 // 新 +1 的人先補到單數的時段（3 位的湊成兩面），再找還沒滿 2 位的時段
 const openSlot = (playerSlots, slots) => playerSlots.find(x => (slots[x] || []).length % 2 === 1 && (slots[x] || []).length < MAX_PER_SLOT)
     || playerSlots.find(x => (slots[x] || []).length < PER_SLOT);
-const DEFAULT_TIMES = ['18:00', '18:30', '19:00', '19:30', '20:00', '20:30'];
 
 // 今天排好的時段存在 line_notice:<日期> = { slots: { '19:00': [playerId, ...] }, head: [playerId, ...] }
 // 再打「生通知」會保留已經排好（含重排過）的位置，只把新 +1 的人補進有空位的時段；「重新生通知」才全部重排。
 const noticeKey = date => `line_notice:${date}`;
 
 function renderNotice(head, slots, courts = {}) {
-    let notice = NOTICE_HEADER;
+    let notice = noticeHeader();
     const all = { ...slots };
-    if (head.length) all[HEAD_CARD_SLOT] = [...head, ...(slots[HEAD_CARD_SLOT] || [])];
+    if (head.length) all[cfg().headCardSlot] = [...head, ...(slots[cfg().headCardSlot] || [])];
     for (const t of Object.keys(all).sort()) if (all[t].length) notice += `\n${t}${courts[t] ? ' ' + courts[t] : ''}\n` + all[t].join('\n');
     return notice;
 }
@@ -2186,7 +2485,7 @@ async function buildNotice(env, fresh = false) {
     const site = await loadSiteData();
     const players = site.players;
     if (players.length === 0) return '讀不到網站的球員名單，等一下再試一次';
-    const times = site.times.length ? site.times : DEFAULT_TIMES;
+    const times = site.times.length ? site.times : cfg().times;
     const signups = await loadSignups(env, today);
     // 人頭卡本人自己 +1（不是別人幫他 +1）＝今天真的來打：照一般人排，不當 18:30 人頭卡、不記點
     const selfCards = new Set(signups.filter(s => s.playerId && s.via !== 'proxy').map(s => cardOf(s.playerId)));
@@ -2233,7 +2532,7 @@ async function buildNotice(env, fresh = false) {
     const headSigned = order.filter(p => !plays(p)); // 別人幫人頭卡 +1：不算，本人 +1 才排
 
     // 保留之前排好的位置（已取消或被禁用的拿掉），新的人補進最早有空位的時段
-    const playerSlots = times.filter(t => t >= FIRST_PLAYER_SLOT);
+    const playerSlots = times.filter(t => t >= cfg().firstPlayerSlot);
     const prev = fresh ? null : await kvGetJson(env, noticeKey(today), null);
     const want = new Set(toPlace.map(p => p.id));
     const slots = {};
@@ -2242,7 +2541,7 @@ async function buildNotice(env, fresh = false) {
     const fillNeed = PER_SLOT - pair.length;
     const fillers = [];
     if (fillNeed > 0) {
-        for (const id of ((prev && prev.slots && prev.slots[HEAD_CARD_SLOT]) || [])) {
+        for (const id of ((prev && prev.slots && prev.slots[cfg().headCardSlot]) || [])) {
             if (fillers.length < fillNeed && want.has(id) && !placed.has(id)) { fillers.push(id); placed.add(id); }
         }
         // 已經排在別的時段的人不拉回來（例如說過 18:30 不行、被改到後面的人）
@@ -2251,7 +2550,7 @@ async function buildNotice(env, fresh = false) {
             if (fillers.length >= fillNeed) break;
             if (!placed.has(p.id) && !prevPlaced.has(p.id)) { fillers.push(p.id); placed.add(p.id); }
         }
-        if (fillers.length) slots[HEAD_CARD_SLOT] = fillers;
+        if (fillers.length) slots[cfg().headCardSlot] = fillers;
     }
     for (const t of playerSlots) {
         slots[t] = ((prev && prev.slots && prev.slots[t]) || []).filter(id => want.has(id) && !placed.has(id));
@@ -2269,7 +2568,7 @@ async function buildNotice(env, fresh = false) {
     const fillerNames = fillers.map(id => (players.find(p => p.id === id) || {}).label || id);
 
     // 3. 新挑的人頭卡記點（和網站同一規則：今天起禁用，第 8 天可再用）
-    const availDate = addDays(today, BAN_DAYS);
+    const availDate = addDays(today, cfg().banDays);
     // 還沒有人 +1 就先不記點（可能根本沒人打球）；有人 +1 後再打一次生通知才記
     const noSignups = signups.length === 0;
     if (newly.length && !noGame && !noSignups) {
@@ -2280,16 +2579,16 @@ async function buildNotice(env, fresh = false) {
 
     const notes = [];
     if (pair.length && noGame) {
-        notes.push(`${HEAD_CARD_SLOT} 人頭卡：${pair.map(p => p.label).join('、')}，今天不成團所以沒有記點（又成團的話打「恢復成團」）`);
+        notes.push(`${cfg().headCardSlot} 人頭卡：${pair.map(p => p.label).join('、')}，今天不成團所以沒有記點（又成團的話打「恢復成團」）`);
     } else if (pair.length && newly.length && noSignups) {
-        notes.push(`${HEAD_CARD_SLOT} 人頭卡：${pair.map(p => shortName(p.label)).join('、')}，今天還沒有人 +1，先不設成禁用；有人 +1 之後再打一次「生通知」才會設`);
+        notes.push(`${cfg().headCardSlot} 人頭卡：${pair.map(p => shortName(p.label)).join('、')}，今天還沒有人 +1，先不設成禁用；有人 +1 之後再打一次「生通知」才會設`);
     } else if (pair.length) {
-        notes.push(`${HEAD_CARD_SLOT} 人頭卡：${pair.map(p => shortName(p.label)).join('、')}` +
+        notes.push(`${cfg().headCardSlot} 人頭卡：${pair.map(p => shortName(p.label)).join('、')}` +
             (newly.length ? `，今天照常用，系統已自動把卡設成禁用（${fmtMD(availDate)} 起可再用）` : '，今天已經自動設成禁用了'));
     }
     if (pair.length < PER_SLOT) notes.push(`可用的人頭卡只有 ${pair.length} 張` +
-        (fillerNames.length ? `，${HEAD_CARD_SLOT} 由最早 +1 的 ${fillerNames.join('、')} 補位` : `，${HEAD_CARD_SLOT} 不夠兩位`));
-    if (toPlace.length === 0 && unmatched.length === 0 && !noSignups) notes.push('今天還沒有人 +1，所以只排了 18:30 的人頭卡');
+        (fillerNames.length ? `，${cfg().headCardSlot} 由最早 +1 的 ${fillerNames.join('、')} 補位` : `，${cfg().headCardSlot} 不夠兩位`));
+    if (toPlace.length === 0 && unmatched.length === 0 && !noSignups) notes.push(`今天還沒有人 +1，所以只排了 ${cfg().headCardSlot} 的人頭卡`);
     if (unmatched.length) notes.push(`還沒對應、沒排進去：${unmatched.join('、')}（${await adminName()}配好後再打一次「生通知」）`);
     if (skippedBanned.length) notes.push(`禁用中、沒排：${skippedBanned.map(p => p.label).join('、')}`);
     const selfPlaying = toPlace.filter(p => p.headCard);
@@ -2303,8 +2602,9 @@ async function buildNotice(env, fresh = false) {
 
 // 網站的球員名單（含 headCard）和時段
 async function loadSiteData() {
+    if (scope().club) return { players: withExtraPlayers(clubRosterPlayers()), times: cfg().times };
     try {
-        const resp = await fetch(SITE_INDEX_URL, { cf: { cacheTtl: 300 } });
+        const resp = await fetch(cfg().siteUrl + 'index.html', { cf: { cacheTtl: 300 } });
         if (!resp.ok) return { players: [], times: [] };
         const html = await resp.text();
         const tm = html.match(/const times = \[([^\]]*)\]/);
@@ -2326,7 +2626,7 @@ async function unbanSelfHead(env, userId) {
     const p = (await loadSiteData()).players.find(x => cardOf(x.id) === cardOf(m.playerId));
     if (!p || !p.headCard) return null;
     await saveBanRecords(env, bans.filter(r => !mine.includes(r)));
-    return `${p.label} 自己 +1 了，今天人頭卡記點已取消；再打一次「生通知」會換別張人頭卡排 18:30`;
+    return `${p.label} 自己 +1 了，今天人頭卡記點已取消；再打一次「生通知」會換別張人頭卡排 ${cfg().headCardSlot}`;
 }
 
 // === LINE 秘書：有人在群組貼自己改好的名單 ===
@@ -2404,13 +2704,14 @@ async function addPlayersFromLines(env, parsed, players) {
 }
 
 function adminShortName(players) {
-    const p = players.find(x => ADMIN_CARDS.includes(cardOf(x.id)));
-    return p ? shortName(p.label) : '團主';
+    const p = players.find(x => cfg().adminCards.includes(cardOf(x.id)));
+    return p ? shortName(p.label) : (cfg().organizerName || '團主');
 }
 
 // 回給群組的話寫管理員的名字（例如「韋伶」），大家不一定知道「團主」指誰
 async function adminName() {
-    try { return adminShortName(await loadSitePlayers()); } catch (e) { return '團主'; }
+    if (scope().club && cfg().organizerName) return cfg().organizerName;
+    try { return adminShortName(await loadSitePlayers()); } catch (e) { return cfg().organizerName || '團主'; }
 }
 
 // 團主回英文名：直接打「Adam」（有在等英文名的時候），或隨時打「杰凱英文名Adam」「杰凱 英文 Adam」；「沒有」＝沒有英文名
@@ -2459,7 +2760,7 @@ async function adoptSchedule(env, parsed, players, posterId = null) {
     const heads = players.filter(p => p.headCard);
     const headByCard = c => heads.find(p => cardOf(p.id) === c);
     let bans = await loadBanRecords(env);
-    const availDate = addDays(today, BAN_DAYS);
+    const availDate = addDays(today, cfg().banDays);
 
     // 不在名單上（或本人 +1）的人頭卡：今天自動記的點取消（用「記點」指令記的不動）
     const drop = bans.filter(r => {
@@ -2516,7 +2817,7 @@ async function buildFromManual(env, prev, players, times, signups, selfHead, isB
     const slots = {};
     for (const t of Object.keys(prev.slots)) slots[t] = [...prev.slots[t]];
     const listed = new Set(Object.values(slots).flat().map(cardOf));
-    const playerSlots = times.filter(t => t >= FIRST_PLAYER_SLOT);
+    const playerSlots = times.filter(t => t >= cfg().firstPlayerSlot);
     const added = [], overflow = [], unmatched = [], skipped = [];
     for (const s of signups) {
         const p = s.playerId && players.find(x => cardOf(x.id) === cardOf(s.playerId));
@@ -2589,7 +2890,7 @@ async function setNoGame(env, on, by = 'LINE') {
     // 把今天通知裡 18:30 的人頭卡記回去
     const notice = await kvGetJson(env, noticeKey(today), null);
     const bans = await loadBanRecords(env);
-    const availDate = addDays(today, BAN_DAYS);
+    const availDate = addDays(today, cfg().banDays);
     const rebanned = [];
     // 群組貼的名單（manual）沒有分 head，名單上的人頭卡都記回去
     const restoreIds = !notice ? [] : notice.manual
@@ -2656,7 +2957,7 @@ async function maybeProxyReschedule(env, text) {
     }
     const site = await loadSiteData();
     const py = await loadPinyin();
-    const times = (site.times.length ? site.times : DEFAULT_TIMES).filter(t => t >= FIRST_PLAYER_SLOT);
+    const times = (site.times.length ? site.times : cfg().times).filter(t => t >= cfg().firstPlayerSlot);
     const single = parsed.length === 1;
     const moves = [], errors = [], sounds = [];
     for (const { rawAll, timeText, strict } of parsed) {
@@ -2686,7 +2987,7 @@ async function maybeProxyReschedule(env, text) {
     const lines = [], touched = [], movedCards = new Set();
     for (const { player, target } of moves) {
         const name = shortName(player.label);
-        if ((state.head || []).some(id => cardOf(id) === cardOf(player.id))) { errors.push(`${name} 是今天 18:30 的人頭卡，沒幫他改，請團主調整`); continue; }
+        if ((state.head || []).some(id => cardOf(id) === cardOf(player.id))) { errors.push(`${name} 是今天 ${cfg().headCardSlot} 的人頭卡，沒幫他改，請團主調整`); continue; }
         const curId = Object.values(state.slots).flat().find(id => cardOf(id) === cardOf(player.id));
         const current = curId ? Object.keys(state.slots).find(t => state.slots[t].includes(curId)) : null;
         if (current === target) { lines.push(`${name} 本來就排在 ${target}`); continue; }
@@ -2725,7 +3026,7 @@ async function maybeReschedule(env, userId, text) {
     const current = Object.keys(state.slots).find(t => state.slots[t].includes(myId));
 
     const site = await loadSiteData();
-    const times = (site.times.length ? site.times : DEFAULT_TIMES).filter(t => t >= FIRST_PLAYER_SLOT);
+    const times = (site.times.length ? site.times : cfg().times).filter(t => t >= cfg().firstPlayerSlot);
     const mentioned = parseSlotTimes(text, times);
     let target = null, mode = null;
     if (mentioned.length && PICK_WORDS.test(text)) { target = mentioned[mentioned.length - 1]; mode = 'exact'; }
@@ -2780,7 +3081,7 @@ function moveInNotice(state, id, current, dest, times, players, refill = true) {
 function refillSlots(state, times, nm) {
     const pinned = new Set(state.pinned || []);
     const notes = [];
-    const order = times.filter(t => t >= FIRST_PLAYER_SLOT);
+    const order = times.filter(t => t >= cfg().firstPlayerSlot);
     for (let i = 0; i < order.length; i++) {
         const t = order[i];
         while ((state.slots[t] || []).length % 2 === 1 && state.slots[t].length < MAX_PER_SLOT) {
@@ -2808,12 +3109,14 @@ function refillSlots(state, times, nm) {
 function callGymReminder(from, to) {
     const now = new Date(Date.now() + 8 * 3600 * 1000);
     const nowMin = now.getUTCHours() * 60 + now.getUTCMinutes();
-    if (nowMin < 14 * 60) return '';
+    const [bh, bm] = cfg().bookingTime.split(':').map(Number);
+    if (nowMin < bh * 60 + bm) return '';
+    const phone = cfg().venuePhone ? `打 ${cfg().venuePhone} ` : '打電話';
     const toMin = t => { const [h, m] = t.split(':').map(Number); return h * 60 + m; };
     const deadline = Math.min(toMin(from), toMin(to)) - 60;
     const hhmm = m => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
-    if (nowMin >= deadline) return '\n📞 場地已經約好了，而且離時段不到一小時，請馬上打 03-560-1068 跟場館改時間';
-    return `\n📞 場地 14:00 已經約好了，記得在 ${hhmm(deadline)} 前打 03-560-1068 跟場館改時間`;
+    if (nowMin >= deadline) return `\n📞 場地已經約好了，而且離時段不到一小時，請馬上${phone}跟場館改時間`;
+    return `\n📞 場地 ${cfg().bookingTime} 已經約好了，記得在 ${hhmm(deadline)} 前${phone}跟場館改時間`;
 }
 
 // === 網站「LINE 配對」分頁 API ===

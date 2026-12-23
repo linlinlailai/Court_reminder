@@ -4,6 +4,8 @@
 name = "gym-query"
 main = "worker.js"
 compatibility_date = "2026-02-16"
+# AsyncLocalStorage（每個球團的設定分開，見 worker.js 的 scopeStore）
+compatibility_flags = ["nodejs_compat"]
 workers_dev = true
 keep_vars = true
 

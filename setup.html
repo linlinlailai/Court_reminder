@@ -1,0 +1,424 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>⚙️ 球團設定</title>
+    <style>
+        * { box-sizing: border-box; }
+        body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans TC", sans-serif; background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); min-height: 100vh; color: #333; }
+        .container { max-width: 760px; margin: 0 auto; padding: 16px; }
+        h1 { color: #fff; text-align: center; font-size: 22px; margin: 8px 0 16px; }
+        .card { background: #fff; border-radius: 14px; padding: 16px; margin-bottom: 14px; box-shadow: 0 4px 14px rgba(0,0,0,.12); }
+        .card h2 { font-size: 17px; margin: 0 0 10px; }
+        .hint { font-size: 13px; color: #666; line-height: 1.6; margin: 4px 0 10px; }
+        .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 12px; }
+        .grid .full { grid-column: 1 / -1; }
+        label { display: block; font-size: 13px; font-weight: 600; color: #444; }
+        label small { font-weight: 400; color: #888; }
+        input[type=text], input[type=password], input[type=number], textarea { width: 100%; margin-top: 4px; padding: 9px 10px; border: 1px solid #ccd; border-radius: 8px; font-size: 15px; font-family: inherit; }
+        textarea { min-height: 110px; }
+        button { font-family: inherit; font-size: 15px; border: none; border-radius: 8px; padding: 10px 14px; cursor: pointer; background: #667eea; color: #fff; }
+        button.secondary { background: #eef0fb; color: #4a54c9; }
+        button.danger { background: #fdecec; color: #c0392b; padding: 6px 10px; font-size: 13px; }
+        button:disabled { opacity: .5; cursor: default; }
+        .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 10px; }
+        .msg { font-size: 14px; margin-top: 8px; min-height: 1em; white-space: pre-line; }
+        .msg.ok { color: #1e8e3e; }
+        .msg.err { color: #c0392b; }
+        .locked { opacity: .45; pointer-events: none; }
+        .player { border: 1px solid #e3e5f3; border-radius: 10px; padding: 10px; margin-bottom: 8px; display: grid; grid-template-columns: 1.1fr 1.2fr .8fr; gap: 6px 8px; }
+        .player .wide { grid-column: span 2; }
+        .player .flags { display: flex; gap: 12px; align-items: center; font-size: 14px; grid-column: 1 / -1; }
+        .player .flags label { display: inline-flex; align-items: center; gap: 4px; font-weight: 400; font-size: 14px; }
+        .player .flags .spacer { flex: 1; }
+        .player input { font-size: 14px; padding: 7px 8px; }
+        .count { font-size: 13px; color: #666; }
+        code { background: #f3f4fb; padding: 2px 6px; border-radius: 5px; font-size: 13px; word-break: break-all; }
+        ol { padding-left: 20px; margin: 6px 0; line-height: 1.8; font-size: 14px; }
+        a { color: #4a54c9; }
+        @media (max-width: 560px) {
+            .grid { grid-template-columns: 1fr; }
+            .player { grid-template-columns: 1fr 1fr; }
+            .player .wide { grid-column: 1 / -1; }
+        }
+    </style>
+</head>
+<body>
+<div class="container">
+    <h1>⚙️ 球團設定</h1>
+
+    <div class="card" id="connCard">
+        <h2>1. 輸入密碼 <span class="count" id="clubName"></span></h2>
+        <p class="hint" id="connHint">輸入這團的密碼。第一次打開還沒有這團的密碼，請用韋伶的社團密碼，再到最下面設定這團的密碼。</p>
+        <label>密碼
+            <input type="password" id="clubPw" autocomplete="current-password">
+        </label>
+        <div class="row"><button id="loginBtn">打開設定</button></div>
+        <div class="msg" id="connMsg"></div>
+    </div>
+
+    <div class="card locked" id="cfgCard">
+        <h2>2. 球團資料</h2>
+        <p class="hint">這些會出現在 LINE 球經的回覆和網站產生的通知裡。時間都用 24 小時制，像 18:30。</p>
+        <div class="grid">
+            <label>球團名稱<input type="text" id="groupName" placeholder="例如：週三羽球團"></label>
+            <label>團主稱呼 <small>（說明最後「有問題找〇〇」）</small><input type="text" id="organizerName"></label>
+            <label>團主卡號 <small>（可以多張，用逗號隔開）</small><input type="text" id="adminCards" placeholder="CK12345"></label>
+            <label>場館電話<input type="text" id="venuePhone" placeholder="03-123-4567"></label>
+            <label>幾點開始打電話約場地<input type="text" id="bookingTime" placeholder="14:00"></label>
+            <label>場地預約順序<input type="text" id="courtOrder" placeholder="ABCD"></label>
+            <label>禁用天數 <small>（禁用日 + 幾天 = 可再用）</small><input type="number" id="banDays" min="1" max="60"></label>
+            <label class="full">時段 <small>（用逗號隔開）</small><input type="text" id="times" placeholder="18:00, 18:30, 19:00, 19:30, 20:00, 20:30"></label>
+            <label>人頭卡排的時段<input type="text" id="headCardSlot" placeholder="18:30"></label>
+            <label>報名的人從哪個時段開始排<input type="text" id="firstPlayerSlot" placeholder="19:00"></label>
+            <label class="full">通知開頭 <small>（空白＝自動用「麻煩〇〇幫忙一起搶場地 / 電話 / 場地預約順序」）</small><textarea id="noticeHeader" style="min-height:70px"></textarea></label>
+            <label>網站改資料前問的題目 <small>（空白＝「這團的密碼是？」）</small><input type="text" id="clubQuestion" placeholder="這團的密碼是？"></label>
+            <label>題目選項 <small>（逗號隔開，其中一個要等於這團的密碼；空白＝大家直接打密碼）</small><input type="text" id="clubChoices" placeholder="小明, 阿華, 大雄"></label>
+        </div>
+        <div class="row"><button id="saveCfgBtn">儲存球團資料</button></div>
+        <div class="msg" id="cfgMsg"></div>
+    </div>
+
+    <div class="card locked" id="rosterCard">
+        <h2>3. 球員名單 <span class="count" id="rosterCount"></span></h2>
+        <p class="hint" id="rosterHint">一位一張卡。卡號像 CK12345；全名和身分證末三碼會照原樣出現在搶場地通知裡（場館約場地要用）。人頭卡＝排在人頭卡時段、用了就自動禁用的卡；板凳＝不常來，網站上收在板凳區。</p>
+        <div id="playerList"></div>
+        <div class="row">
+            <button class="secondary" id="addPlayerBtn">＋ 新增一位</button>
+            <button class="secondary" id="toggleBulkBtn">📋 一次貼上多位</button>
+        </div>
+        <div id="bulkBox" style="display:none; margin-top:10px">
+            <p class="hint">可以直接貼以前手動複製的搶場地通知（一行「CK12345王小明123」），時段和說明的行會自動跳過，中文名先用名字後兩個字，貼完再改。<br>也可以一行一位，用空白隔開：<code>卡號 全名 末三碼 中文名 英文名</code>，後面可以加 <code>人頭卡</code>、<code>板凳</code>、<code>綽號:小胖,胖胖</code>。英文名可以不寫。<br>例如：<code>CK12345 王小明 123 小明 Ming 綽號:明明</code></p>
+            <textarea id="bulkText"></textarea>
+            <div class="row"><button class="secondary" id="bulkAddBtn">加進名單</button></div>
+        </div>
+        <div class="row"><button id="saveRosterBtn">儲存球員名單</button></div>
+        <div class="msg" id="rosterMsg"></div>
+    </div>
+
+    <div class="card locked" id="nextCard">
+        <h2>4. 給團員</h2>
+        <p class="hint">這團的網站只看得到這團的名單、記點和帳，傳給團員就好：</p>
+        <code id="siteLink"></code>
+        <div class="row"><button class="secondary" id="copyLinkBtn">複製網站連結</button></div>
+        <div class="msg" id="linkMsg"></div>
+        <ol>
+            <li>大家在群組打「我是 自己的名字」（或卡號），球經就認得誰是誰；也可以在網站「🔗 LINE 配對」分頁幫大家選。</li>
+            <li>團主自己也打一次「我是 名字」，用上面填的團主卡號，就能用團主才能用的指令。</li>
+            <li>在群組打「功能」看球經會什麼；打「這團的連結」可以再看一次網站和設定頁連結。</li>
+        </ol>
+        <div class="row"><a id="siteAnchor" href="index.html">打開這團的網站 →</a></div>
+    </div>
+
+    <div class="card locked" id="pwCard">
+        <h2>5. 這團的密碼</h2>
+        <p class="hint" id="pwHint">設定頁和網站改資料都用這個密碼。設好後告訴這團的團主就好，不用給韋伶的密碼。</p>
+        <div class="grid">
+            <label>新密碼 <small>（4 到 30 個字）</small><input type="password" id="newPw" autocomplete="new-password"></label>
+            <label>再輸入一次<input type="password" id="newPw2" autocomplete="new-password"></label>
+        </div>
+        <div class="row"><button id="savePwBtn">儲存這團的密碼</button></div>
+        <div class="msg" id="pwMsg"></div>
+    </div>
+</div>
+
+<script>
+    const PW_KEY = 'clubPassword';
+    const $ = id => document.getElementById(id);
+    let workerUrl = '';
+    const CLUB_CODE = (new URLSearchParams(location.search).get('g') || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+    const PW_STORE = 'club:' + CLUB_CODE + ':' + PW_KEY;   // 跟這團的網站共用同一個記住的密碼
+    let players = [];           // [{ card, fullName, last3, zh, en, nick, headCard, bench }]
+
+    function setMsg(id, text, ok) {
+        const el = $(id);
+        el.textContent = text || '';
+        el.className = 'msg' + (text ? (ok ? ' ok' : ' err') : '');
+    }
+
+    function pwHeader() {
+        return { 'X-Club-Password': encodeURIComponent($('clubPw').value.trim()), 'Content-Type': 'application/json' };
+    }
+
+    // 從網站 index.html 讀 WORKER_URL（大家共用同一個球經）
+    async function readSiteIndex() {
+        try {
+            const html = await (await fetch('index.html', { cache: 'no-store' })).text();
+            const m = html.match(/const WORKER_URL = ['"]([^'"]+)['"]/);
+            if (m && /^https:\/\//.test(m[1])) workerUrl = m[1].replace(/\/+$/, '');
+        } catch (e) { /* 讀不到就連不上 */ }
+    }
+
+    function api(path) {
+        return workerUrl + path + (path.includes('?') ? '&' : '?') + 'g=' + CLUB_CODE;
+    }
+
+    function splitList(s) {
+        return String(s || '').split(/[,，、\s]+/).map(x => x.trim()).filter(Boolean);
+    }
+
+    function fillConfig(c) {
+        const set = (id, v) => { $(id).value = v == null ? '' : v; };
+        ['groupName', 'organizerName', 'venuePhone', 'bookingTime', 'courtOrder', 'headCardSlot', 'firstPlayerSlot', 'noticeHeader', 'clubQuestion'].forEach(k => set(k, c[k]));
+        set('banDays', c.banDays);
+        set('adminCards', (c.adminCards || []).join(', '));
+        set('times', (c.times || []).join(', '));
+        set('clubChoices', (c.clubChoices || []).join(', '));
+    }
+
+    function readConfig() {
+        const v = id => $(id).value.trim();
+        return {
+            groupName: v('groupName'), organizerName: v('organizerName'),
+            adminCards: splitList(v('adminCards')).map(x => x.toUpperCase()),
+            venuePhone: v('venuePhone'), bookingTime: v('bookingTime'), courtOrder: v('courtOrder'),
+            banDays: Number(v('banDays')) || undefined,
+            times: splitList(v('times')), headCardSlot: v('headCardSlot'), firstPlayerSlot: v('firstPlayerSlot'),
+            noticeHeader: $('noticeHeader').value.trim(),
+            clubQuestion: v('clubQuestion'), clubChoices: String(v('clubChoices')).split(/[,，、]+/).map(x => x.trim()).filter(Boolean),
+        };
+    }
+
+    function checkConfig(c) {
+        const t = /^\d{2}:\d{2}$/;
+        const errs = [];
+        if (!c.groupName) errs.push('球團名稱要填');
+        if (!c.adminCards.length) errs.push('團主卡號至少填一張');
+        c.adminCards.forEach(x => { if (!/^[A-Z]{2}[0-9A-Z]{5}$/.test(x)) errs.push(`團主卡號「${x}」格式不對（像 CK12345）`); });
+        ['bookingTime', 'headCardSlot', 'firstPlayerSlot'].forEach(k => { if (c[k] && !t.test(c[k])) errs.push(`「${c[k]}」要寫成 18:30 這種格式`); });
+        c.times.forEach(x => { if (!t.test(x)) errs.push(`時段「${x}」要寫成 18:30 這種格式`); });
+        if (c.headCardSlot && c.times.length && !c.times.includes(c.headCardSlot)) errs.push('人頭卡時段要在時段清單裡');
+        if (c.firstPlayerSlot && c.times.length && !c.times.includes(c.firstPlayerSlot)) errs.push('報名開始的時段要在時段清單裡');
+        if (c.clubChoices.length && !clubPwKnown) errs.push('有題目選項時，要先設好這團的密碼（第 5 步），再用這團的密碼打開設定頁，確定選項裡有它');
+        if (c.clubChoices.length && clubPwKnown && !c.clubChoices.includes($('clubPw').value.trim())) errs.push('題目選項裡要有一個跟這團的密碼一樣，不然大家選不到正確答案');
+        return errs;
+    }
+
+    // playerId = 卡號 + 全名 + 末三碼；label = 中文名 英文名
+    function fromEntry(p) {
+        const id = String(p.id || '');
+        const rest = id.slice(7);
+        const m = rest.match(/^(.*?)(\d{3})$/);
+        const words = String(p.label || '').split(/\s+/);
+        return { card: id.slice(0, 7), fullName: m ? m[1] : rest, last3: m ? m[2] : '', zh: words[0] || '', en: words.slice(1).join(' '), nick: p.nick || '', headCard: !!p.headCard, bench: !!p.bench };
+    }
+
+    function toEntry(p) {
+        const e = { id: p.card.toUpperCase() + p.fullName + p.last3, label: [p.zh, p.en].filter(Boolean).join(' ') };
+        if (p.nick) e.nick = p.nick;
+        if (p.headCard) e.headCard = true;
+        if (p.bench) e.bench = true;
+        return e;
+    }
+
+    function renderPlayers() {
+        const list = $('playerList');
+        list.textContent = '';
+        players.forEach((p, i) => {
+            const box = document.createElement('div');
+            box.className = 'player';
+            const field = (key, ph, cls) => {
+                const inp = document.createElement('input');
+                inp.type = 'text';
+                inp.placeholder = ph;
+                inp.value = p[key];
+                if (cls) inp.className = cls;
+                inp.oninput = () => { p[key] = inp.value.trim(); };
+                return inp;
+            };
+            box.appendChild(field('card', '卡號 CK12345'));
+            box.appendChild(field('fullName', '全名'));
+            box.appendChild(field('last3', '末三碼'));
+            box.appendChild(field('zh', '中文名（大家叫的）'));
+            const en = field('en', '英文名（可不填）', 'wide');
+            box.appendChild(en);
+            box.appendChild(field('nick', '綽號（逗號隔開，可不填）', 'wide'));
+            const flags = document.createElement('div');
+            flags.className = 'flags';
+            const check = (key, text) => {
+                const l = document.createElement('label');
+                const c = document.createElement('input');
+                c.type = 'checkbox';
+                c.checked = p[key];
+                c.onchange = () => { p[key] = c.checked; };
+                l.appendChild(c);
+                l.appendChild(document.createTextNode(text));
+                return l;
+            };
+            flags.appendChild(check('headCard', '👤 人頭卡'));
+            flags.appendChild(check('bench', '🪑 板凳'));
+            const sp = document.createElement('span');
+            sp.className = 'spacer';
+            flags.appendChild(sp);
+            const del = document.createElement('button');
+            del.className = 'danger';
+            del.textContent = '刪除';
+            del.onclick = () => { players.splice(i, 1); renderPlayers(); };
+            flags.appendChild(del);
+            box.appendChild(flags);
+            list.appendChild(box);
+        });
+        $('rosterCount').textContent = players.length ? `（${players.length} 位）` : '';
+    }
+
+    function parseBulk(text) {
+        const out = [], bad = [];
+        text.split(/\r?\n/).forEach((line, idx) => {
+            const clean = line.normalize('NFKC').trim();
+            if (!clean) return;
+            // 以前手動貼的搶場地通知：「CK12345王小明123」一行一位，時段和說明的行跳過
+            const stuck = clean.match(/^([A-Z]{2}[0-9A-Z]{5})\s*([^\d\s]+?)\s*(\d{3})$/i);
+            if (stuck) {
+                const full = stuck[2];
+                out.push({ card: stuck[1].toUpperCase(), fullName: full, last3: stuck[3], zh: full.length >= 3 ? full.slice(-2) : full, en: '', nick: '', headCard: false, bench: false });
+                return;
+            }
+            if (/^\d{1,2}[:：]\d{2}/.test(clean) || !/[A-Za-z]{2}[0-9A-Za-z]{5}/.test(clean)) return;
+            const words = clean.split(/\s+/).filter(Boolean);
+            const p = { card: '', fullName: '', last3: '', zh: '', en: '', nick: '', headCard: false, bench: false };
+            const rest = [];
+            words.forEach(w => {
+                if (w === '人頭卡') p.headCard = true;
+                else if (w === '板凳') p.bench = true;
+                else if (/^綽號[:：]/.test(w)) p.nick = w.replace(/^綽號[:：]/, '');
+                else rest.push(w);
+            });
+            [p.card, p.fullName, p.last3, p.zh, ...p.en] = rest;
+            p.en = (p.en || []).join(' ');
+            p.card = (p.card || '').toUpperCase();
+            if (!/^[A-Z]{2}[0-9A-Z]{5}$/.test(p.card) || !p.fullName || !/^\d{3}$/.test(p.last3 || '') || !p.zh) { bad.push(idx + 1); return; }
+            out.push(p);
+        });
+        return { out, bad };
+    }
+
+    function checkPlayers() {
+        const errs = [], seen = new Set();
+        players.forEach((p, i) => {
+            const n = `第 ${i + 1} 位`;
+            p.card = (p.card || '').toUpperCase();
+            if (!/^[A-Z]{2}[0-9A-Z]{5}$/.test(p.card)) errs.push(`${n}卡號格式不對（像 CK12345）`);
+            if (!p.fullName) errs.push(`${n}要填全名`);
+            if (p.last3 && !/^\d{3}$/.test(p.last3)) errs.push(`${n}末三碼要是三個數字`);
+            if (!p.zh) errs.push(`${n}要填中文名`);
+            if (seen.has(p.card)) errs.push(`${n}卡號重複了`);
+            seen.add(p.card);
+        });
+        return errs;
+    }
+
+    let clubPwKnown = false;   // 現在是用這團自己的密碼登入（不是韋伶的）
+    async function connect() {
+        if (!workerUrl) { setMsg('connMsg', '讀不到網站設定，請重新整理再試'); return; }
+        if (!$('clubPw').value.trim()) { setMsg('connMsg', '請輸入密碼'); return; }
+        setMsg('connMsg', '讀取中…', true);
+        try {
+            const r = await fetch(api('/group-config'), { headers: pwHeader() });
+            const d = await r.json();
+            if (!d.success) { setMsg('connMsg', d.error || '讀不到這團的設定'); return; }
+            if (!d.authed) { setMsg('connMsg', d.hasPassword ? '密碼不對' : '這團還沒設密碼，請用韋伶的社團密碼打開'); return; }
+            clubPwKnown = !d.master;
+            try { localStorage.setItem(PW_STORE, $('clubPw').value.trim()); } catch (e) { }
+            fillConfig(d.config);
+            const rr = await (await fetch(api('/roster'))).json();
+            players = (rr.players || []).map(fromEntry);
+            renderPlayers();
+            const site = location.href.replace(/setup\.html.*$/, '') + '?g=' + CLUB_CODE;
+            $('siteLink').textContent = site;
+            $('siteAnchor').href = 'index.html?g=' + CLUB_CODE;
+            ['cfgCard', 'rosterCard', 'nextCard', 'pwCard'].forEach(id => $(id).classList.remove('locked'));
+            $('pwHint').textContent = d.hasPassword
+                ? '要換這團的密碼就在這裡改。設定頁和網站改資料都用這個密碼。'
+                : '這團還沒有自己的密碼：請先設一個，再告訴這團的團主，不用給韋伶的密碼。設定頁和網站改資料都用這個密碼。';
+            setMsg('connMsg', `已打開「${d.name || '球團'}」，目前 ${players.length} 位球員` + (d.hasPassword ? '' : '。這團還沒有自己的密碼，記得到最下面設定'), true);
+        } catch (e) {
+            setMsg('connMsg', '連不上球經：' + e.message);
+        }
+    }
+
+    async function post(path, body) {
+        const r = await fetch(api(path), { method: 'POST', headers: pwHeader(), body: JSON.stringify(body) });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok || !d.success) throw new Error(d.error || ('HTTP ' + r.status));
+        return d;
+    }
+
+    $('loginBtn').onclick = connect;
+    $('saveCfgBtn').onclick = async () => {
+        const c = readConfig();
+        const errs = checkConfig(c);
+        if (errs.length) { setMsg('cfgMsg', errs.join('\n')); return; }
+        try {
+            const d = await post('/group-config', { config: c });
+            fillConfig(d.config);
+            setMsg('cfgMsg', '已儲存 ✓', true);
+        } catch (e) { setMsg('cfgMsg', '沒存成功：' + e.message); }
+    };
+    $('addPlayerBtn').onclick = () => {
+        players.push({ card: '', fullName: '', last3: '', zh: '', en: '', nick: '', headCard: false, bench: false });
+        renderPlayers();
+        const inputs = $('playerList').querySelectorAll('.player:last-child input');
+        if (inputs[0]) inputs[0].focus();
+    };
+    $('toggleBulkBtn').onclick = () => {
+        const b = $('bulkBox');
+        b.style.display = b.style.display === 'none' ? 'block' : 'none';
+    };
+    $('bulkAddBtn').onclick = () => {
+        const { out, bad } = parseBulk($('bulkText').value);
+        const have = new Set(players.map(p => p.card));
+        const fresh = out.filter(p => !have.has(p.card) && have.add(p.card));
+        players.push(...fresh);
+        renderPlayers();
+        const notes = [`加了 ${fresh.length} 位`];
+        if (out.length > fresh.length) notes.push(`${out.length - fresh.length} 位卡號重複，沒有重複加`);
+        if (bad.length) notes.push(`第 ${bad.join('、')} 行看不懂（要有 卡號 全名 末三碼 中文名）`);
+        setMsg('rosterMsg', notes.join('，') + '。記得按「儲存球員名單」。', !bad.length);
+        if (!bad.length) $('bulkText').value = '';
+    };
+    $('saveRosterBtn').onclick = async () => {
+        const errs = checkPlayers();
+        if (errs.length) { setMsg('rosterMsg', errs.join('\n')); return; }
+        try {
+            const d = await post('/roster', { players: players.map(toEntry) });
+            setMsg('rosterMsg', `已儲存 ${d.count} 位球員 ✓ 網站重新整理就會看到`, true);
+        } catch (e) { setMsg('rosterMsg', '沒存成功：' + e.message); }
+    };
+
+    $('savePwBtn').onclick = async () => {
+        const a = $('newPw').value.trim(), b = $('newPw2').value.trim();
+        if (a.length < 4 || a.length > 30) { setMsg('pwMsg', '密碼要 4 到 30 個字'); return; }
+        if (a !== b) { setMsg('pwMsg', '兩次輸入的不一樣'); return; }
+        try {
+            await post('/club-password', { password: a });
+            $('clubPw').value = a;
+            clubPwKnown = true;
+            try { localStorage.setItem(PW_STORE, a); } catch (e) { }
+            $('newPw').value = $('newPw2').value = '';
+            setMsg('pwMsg', '已儲存 ✓ 以後用這個密碼打開這一頁和網站', true);
+        } catch (e) { setMsg('pwMsg', '沒存成功：' + e.message); }
+    };
+    $('copyLinkBtn').onclick = async () => {
+        try { await navigator.clipboard.writeText($('siteLink').textContent); setMsg('linkMsg', '已複製 ✓', true); }
+        catch (e) { setMsg('linkMsg', '請長按上面的連結複製'); }
+    };
+
+    (async () => {
+        if (!CLUB_CODE) {
+            $('connHint').textContent = '這一頁要用每個球團自己的連結打開：在那團的 LINE 群組打「這團的連結」就會看到。';
+            $('loginBtn').disabled = true;
+            return;
+        }
+        try { $('clubPw').value = localStorage.getItem(PW_STORE) || ''; } catch (e) { }
+        await readSiteIndex();
+        try {
+            const d = await (await fetch(api('/group-config'))).json();
+            if (!d.success) { setMsg('connMsg', d.error || '找不到這個球團'); $('loginBtn').disabled = true; return; }
+            $('clubName').textContent = `（${d.name || '新球團'}）`;
+            if (d.hasPassword) $('connHint').textContent = '輸入這團的密碼（韋伶的社團密碼也可以）。';
+        } catch (e) { setMsg('connMsg', '連不上球經，請稍後再試'); }
+    })();
+</script>
+</body>
+</html>
