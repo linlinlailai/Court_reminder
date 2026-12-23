@@ -324,7 +324,7 @@
             const rr = await (await fetch(api('/roster'))).json();
             players = (rr.players || []).map(fromEntry);
             renderPlayers();
-            const site = location.href.replace(/setup\.html.*$/, '') + '?g=' + CLUB_CODE;
+            const site = location.origin + location.pathname.replace(/[^/]*$/, '') + '?g=' + CLUB_CODE;
             $('siteLink').textContent = site;
             $('siteAnchor').href = 'index.html?g=' + CLUB_CODE;
             ['cfgCard', 'rosterCard', 'nextCard', 'pwCard'].forEach(id => $(id).classList.remove('locked'));
