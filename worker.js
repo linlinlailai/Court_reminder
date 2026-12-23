@@ -2354,6 +2354,8 @@ const KV_PENDING = 'line_pending_names'; // { LINE名字小寫: { card, lineName
 const KV_UNKNOWN = 'line_unknown';       // { userId: LINE 名字 }
 const KV_IGNORED = 'line_ignored';       // { userId: true } 團主說「不是球員」的人：不列為不認得、+1 也不算
 
+// 有人在群組說話：已配對就略過；LINE 名字有人預先配好（配對頁或「LINE名字=名字」）就自動綁定；
+// 都沒有就記成「還不認得」（不在群組裡提醒，配對頁和「誰還沒對應」看得到）
 async function autoBindOrRemember(env, event) {
     if (event.type !== 'message' || !event.source || !event.source.userId) return;
     const userId = event.source.userId;
