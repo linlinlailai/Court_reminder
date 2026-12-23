@@ -154,7 +154,8 @@ async function findClubByGroup(env, gid) {
 async function buildScope(rawEnv, env) {
     if (!env.CLUB) {
         const saved = await kvGetJson(rawEnv, GROUP_CONFIG_KV_KEY, null).catch(() => null);
-        return { ...MAIN_SCOPE, cfg: normalizeGroupConfig(saved, DEFAULT_GROUP_CONFIG), raw: rawEnv };
+        // sandbox＝不認得的人私訊球經：他可能是別團的人，回覆不寫韋伶的名字
+        return { ...MAIN_SCOPE, cfg: normalizeGroupConfig(saved, DEFAULT_GROUP_CONFIG), raw: rawEnv, sandbox: env.SCOPE === 'sandbox' };
     }
     const [saved, roster, extras] = await Promise.all([
         kvGetJson(env, GROUP_CONFIG_KV_KEY, null), kvGetJson(env, ROSTER_KV_KEY, []), kvGetJson(env, KV_EXTRA_PLAYERS, []),
@@ -555,6 +556,21 @@ async function dupWatchEnd(rawEnv, scopedEnv, w) {
     await pushDupToAdmin(rawEnv, [...dup]);
     return `⚠️ ${[...dup].join('、')} 今天在別的球團也排了，請確認一下`;
 }
+// 主動私訊韋伶（綁定 adminCards 的人）；用 LINE 官方帳號每月的免費推播則數，只用在少數提醒
+async function pushToAdmin(rawEnv, text) {
+    try {
+        const members = await kvGetJson(rawEnv, KV_MEMBERS, {});
+        const adminId = Object.keys(members).find(u => DEFAULT_GROUP_CONFIG.adminCards.includes(cardOf(members[u].playerId)));
+        if (!adminId) return false;
+        const r = await fetch('https://api.line.me/v2/bot/message/push', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${rawEnv.LINE_CHANNEL_ACCESS_TOKEN}` },
+            body: JSON.stringify({ to: adminId, messages: [{ type: 'text', text }] }),
+        });
+        if (!r.ok) { console.log('push failed', r.status, await r.text().catch(() => '')); return false; }
+        return true;
+    } catch (e) { console.log('push error', e && e.message); return false; }
+}
 // 主動私訊韋伶哪幾團、哪個時段重複（同一張卡一天只傳一次，用 LINE 每月的免費推播額度）
 const dupPushedKey = d => `line_dup_pushed:${d}`;
 async function pushDupToAdmin(rawEnv, cards) {
@@ -563,20 +579,12 @@ async function pushDupToAdmin(rawEnv, cards) {
         const sent = await kvGetJson(rawEnv, dupPushedKey(d), {});
         const fresh = cards.filter(c => !sent[c]);
         if (!fresh.length) return;
-        const members = await kvGetJson(rawEnv, KV_MEMBERS, {});
-        const adminId = Object.keys(members).find(u => DEFAULT_GROUP_CONFIG.adminCards.includes(cardOf(members[u].playerId)));
-        if (!adminId) return;
         const groups = await allNoticesToday(rawEnv);
         const lines = fresh.map(card => {
             const where = groups.map(g => [g, noticeCardSlots(g.notice, g.headSlot).get(card)]).filter(([, slot]) => slot).map(([g, slot]) => `${g.name} ${slot}`);
             return `• ${card}：${where.join('、')}`;
         });
-        const r = await fetch('https://api.line.me/v2/bot/message/push', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${rawEnv.LINE_CHANNEL_ACCESS_TOKEN}` },
-            body: JSON.stringify({ to: adminId, messages: [{ type: 'text', text: `⚠️ 今天有卡在兩團都排了：\n${lines.join('\n')}\n（私訊我「重複的卡」可以再看一次）` }] }),
-        });
-        if (!r.ok) { console.log('dup push failed', r.status, await r.text().catch(() => '')); return; }
+        if (!(await pushToAdmin(rawEnv, `⚠️ 今天有卡在兩團都排了：\n${lines.join('\n')}\n（私訊我「重複的卡」可以再看一次）`))) return;
         for (const c of fresh) sent[c] = true;
         await rawEnv.BALL_KV.put(dupPushedKey(d), JSON.stringify(sent), { expirationTtl: 2 * 86400 });
     } catch (e) { console.log('dup push error', e && e.message); }
@@ -1761,6 +1769,7 @@ const joinGreeting = () => scope().club ? clubJoinGreeting() : `大家好，我�
     askLine();
 // 「有問題找〇〇」：別的球團沒填就不寫（韋伶不一定在那個群組）
 const askLine = () => {
+    if (scope().sandbox) return '';
     const who = cfg().organizerName || (scope().club ? '' : DEFAULT_GROUP_CONFIG.organizerName);
     return who ? `\n有問題找${who}～` : '';
 };
@@ -2033,7 +2042,7 @@ const AI_PROMPT = `你是羽球團 LINE 群組的小幫手。把一則群組訊�
 只輸出 JSON。`;
 
 // 有人叫球經、但不是指令時的聊天回覆（只回一句話，不做任何事）
-const AI_CHAT_PROMPT = `你是「可愛球經」，丹尼斯羽球團 LINE 群組裡的小幫手，個性可愛、活潑、有點撒嬌，像團裡的小學妹。
+const AI_CHAT_PROMPT = `你是「可愛球經」，{WHO}，個性可愛、活潑、有點撒嬌，像團裡的小學妹。
 有人叫你或跟你聊天時，用繁體中文（台灣用字）回答，簡短自然，一般 1～2 句、60 個字以內，可以加一個 emoji。
 規則：
 - 問今天誰報名、幾個人、幾點打、誰被禁用、天氣，就用【今天的資料】直接回答，要把人數、名字、時間、溫度講出來；資料裡沒有的不要編。
@@ -2045,11 +2054,12 @@ const AI_CHAT_PROMPT = `你是「可愛球經」，丹尼斯羽球團 LINE 群�
 - 問「這句話什麼意思」「他在說什麼」這類，就看【群組對話】裡他回覆的那一句或最近的對話來解釋，不要拿【今天的資料】亂套；看不出是哪一句就直接說。
 - 羽球的術語、招式、球員或你沒聽過的詞，不確定意思就說不確定、可以請大家解釋，不要自己編解釋或編人名。
 - 不要說「團長」「團主」；管理球經的人用【今天的資料】裡的名字稱呼。
+- 有人問你是誰、是什麼、什麼模型：就照第一行介紹自己是可愛球經、會幫大家做什麼，可以說你會用 AI 幫忙聊天，不用講模型名稱。
 - 不談政治、不罵人、不給個人資料；真的不知道的事實（例如今天的新聞）才說不知道。
 只輸出要回的話。`;
 
 // 給 AI 的今天資料：報名、排好的時段、禁用中的卡；問天氣才去查天氣
-async function aiContext(env, text, userId = null) {
+async function aiContext(env, text, userId = null, dm = false) {
     const today = taipeiToday();
     const wd = '日一二三四五六'[new Date(today + 'T00:00:00Z').getUTCDay()];
     const lines = [`今天是 ${today}（週${wd}），現在台北時間 ${new Date(Date.now() + 8 * 3600e3).toISOString().slice(11, 16)}`];
@@ -2072,7 +2082,7 @@ async function aiContext(env, text, userId = null) {
         if (bans.length) lines.push(`禁用中：${bans.map(r => `${nameOf(r.playerId)}（${fmtMD(r.availDate)}可用）`).join('、')}`);
     } catch (e) { /* 資料讀不到就少給一點 */ }
     const admin = await adminName();
-    if (scope().club) lines.push(`不要提到任何管理員或團主的名字；開關 AI、看 AI 用量這些只有「球經的管理員」能做`);
+    if (scope().club || (dm && !(await isAdmin(env, userId)))) lines.push(`不要提到任何管理員或團主的名字；開關 AI、看 AI 用量這些只有「球經的管理員」能做`);
     else lines.push(`管理球經的人是${admin}（她不是團長；提到她就叫「${admin}」，絕對不要說「團長」或「團主」）`);
     if (/(用量|額度|neuron|token|撐多久|剩多少|還剩|夠不夠用|夠用嗎|用完|免費)/i.test(text)) {
         if (await isAdmin(env, userId)) {
@@ -2185,6 +2195,13 @@ const CHIME_RULE = `\n\n【這則訊息沒有叫你】先判斷要不要插話�
 const CHIME_TO_BOT_RULE = `\n\n【他在回覆你（球經）說的話，但沒有叫你名字】由你判斷要不要回：他在問你、糾正你、吐槽你、誇你或謝謝你，就簡短可愛地回一句（被說笨就可愛地認錯或撒嬌）；只是貼個表情、跟別人講話、或不需要回的，就不要回。
 不回的話只輸出 SKIP 四個字母，其他什麼都不要寫。`;
 
+// AI 的自我介紹：丹尼斯群組說丹尼斯；別的球團說自己那團；私訊不提任何球團（球經是好幾團共用的）
+function aiWho(event) {
+    const src = (event && event.source) || {};
+    if (!src.groupId && !src.roomId) return '好幾個羽球團一起用的 LINE 小幫手（幫大家報名、排搶場地名單、記人頭卡的點），現在是在私訊裡跟一個人聊天；不要提到任何羽球團或群組的名字';
+    if (scope().club) return `${cfg().groupName || '這個羽球團'} LINE 群組裡的小幫手`;
+    return `${cfg().groupName || '丹尼斯羽球團'} LINE 群組裡的小幫手`;
+}
 async function aiChat(env, event, text, opts = {}) {
     if (!env.AI || !text || text.length > 80) return null;
     const id = chatIdOf(event);
@@ -2192,7 +2209,7 @@ async function aiChat(env, event, text, opts = {}) {
     try {
         const convo = await aiChatContext(env, event).catch(() => '');
         const out = await aiRun(env, {
-            messages: [{ role: 'system', content: AI_CHAT_PROMPT.replace('丹尼斯羽球團', cfg().groupName || '羽球團') + '\n\n【今天的資料】\n' + await aiContext(env, text, event.source && event.source.userId) + `\n跟你說話的人：${await nameOfUser(env, event.source && event.source.userId, event.source && (event.source.groupId || event.source.roomId))}` + (convo ? '\n\n【群組對話】\n' + convo : '') + (opts.toBot ? CHIME_TO_BOT_RULE : opts.uninvited ? CHIME_RULE : '') }, { role: 'user', content: text }],
+            messages: [{ role: 'system', content: AI_CHAT_PROMPT.replace('{WHO}', aiWho(event)) + '\n\n【今天的資料】\n' + await aiContext(env, text, event.source && event.source.userId, !(event.source && (event.source.groupId || event.source.roomId))) + `\n跟你說話的人：${await nameOfUser(env, event.source && event.source.userId, event.source && (event.source.groupId || event.source.roomId))}` + (convo ? '\n\n【群組對話】\n' + convo : '') + (opts.toBot ? CHIME_TO_BOT_RULE : opts.uninvited ? CHIME_RULE : '') }, { role: 'user', content: text }],
             max_tokens: 200, chat_template_kwargs: { enable_thinking: false },
         });
         let c = out && (out.response ?? (out.choices && out.choices[0] && out.choices[0].message && out.choices[0].message.content));
@@ -2214,16 +2231,29 @@ function chatIdOf(event) {
 // 團主打「開啟AI」「關閉AI」（前面可以加「球經」）
 // 每次叫 AI 都記下用量（Cloudflare 免費額度每天 10,000 neurons，UTC 00:00 = 台北早上 8 點重算）
 const AI_FREE_NEURONS = 10000;
+// 免費額度快用完就整天停 AI（群組、私訊都停），不會用到要付錢的部分。
+// 停在 9,000：留一點空間給同時進來的訊息和記錯的部分。Cloudflare 的額度是 UTC 0 點（台北早上 8 點）重算，這裡用同一天。
+const AI_STOP_NEURONS = 9000;
+const AI_EST_NEURONS = 30; // 回應沒附用量時，一次先當 30 算（寧可算多）
+const aiUsageKey = () => 'line_ai_usage:' + new Date().toISOString().slice(0, 10);
+async function aiCapped(env) {
+    const cur = await kvGetJson(env, aiUsageKey(), { neurons: 0 });
+    return (Number(cur.neurons) || 0) >= AI_STOP_NEURONS;
+}
 async function aiRun(env, input) {
+    if (await aiCapped(env)) throw new Error('AI daily cap reached');
     const out = await env.AI.run(AI_MODEL, input);
     try {
         const u = (out && out.usage) || {};
-        const key = 'line_ai_usage:' + new Date().toISOString().slice(0, 10);
+        const key = aiUsageKey();
         const cur = await kvGetJson(env, key, { calls: 0, neurons: 0, tokens: 0 });
         cur.calls += 1;
-        cur.neurons += Number(u.neurons) || 0;
+        cur.neurons += Number(u.neurons) || AI_EST_NEURONS;
         cur.tokens += Number(u.total_tokens) || 0;
+        const tripped = cur.neurons >= AI_STOP_NEURONS && !cur.stopped;
+        if (tripped) cur.stopped = new Date().toISOString();
         await env.BALL_KV.put(key, JSON.stringify(cur), { expirationTtl: 86400 * 3 });
+        if (tripped) await pushToAdmin((scope() && scope().raw) || env, `🤖 今天的 AI 免費額度快用完了（約 ${Math.round(cur.neurons)} / ${AI_FREE_NEURONS.toLocaleString('en-US')}），我先把群組和私訊的 AI 都停了，明天早上 8 點自動恢復。固定的咒語照常可以用。`);
     } catch (e) { /* 記不到不影響回覆 */ }
     return out;
 }
@@ -2231,8 +2261,9 @@ async function aiRun(env, input) {
 async function aiUsageText(env) {
     const cur = await kvGetJson(env, 'line_ai_usage:' + new Date().toISOString().slice(0, 10), { calls: 0, neurons: 0, tokens: 0 });
     const per = cur.calls ? cur.neurons / cur.calls : 25;
-    const left = Math.max(0, AI_FREE_NEURONS - cur.neurons);
-    return `🤖 球經今天用 AI ${cur.calls} 次，約 ${Math.round(cur.neurons)} / ${AI_FREE_NEURONS.toLocaleString('en-US')} neurons（${cur.tokens} tokens）\n還剩約 ${Math.round(left)}，大概還能回 ${Math.floor(left / per)} 次\n每天早上 8 點重算；這裡只算球經自己的用量`;
+    const left = Math.max(0, AI_STOP_NEURONS - cur.neurons);
+    if (cur.neurons >= AI_STOP_NEURONS) return `🤖 球經今天用 AI ${cur.calls} 次，約 ${Math.round(cur.neurons)} / ${AI_FREE_NEURONS.toLocaleString('en-US')} neurons，已經到我設的 ${AI_STOP_NEURONS.toLocaleString('en-US')} 上限\n群組和私訊的 AI 都先停了，明天早上 8 點自動恢復；固定的咒語照常可以用`;
+    return `🤖 球經今天用 AI ${cur.calls} 次，約 ${Math.round(cur.neurons)} / ${AI_FREE_NEURONS.toLocaleString('en-US')} neurons（${cur.tokens} tokens）\n到 ${AI_STOP_NEURONS.toLocaleString('en-US')} 我會自己先停 AI（不會用到要付錢的），還剩約 ${Math.round(left)}，大概還能回 ${Math.floor(left / per)} 次\n每天早上 8 點重算；這裡只算球經自己的用量`;
 }
 
 async function maybeToggleAi(env, event) {
@@ -3736,7 +3767,7 @@ function adminShortName(players) {
 const helperName = async () => (scope().club ? (cfg().organizerName || '負責設定的人') : await adminName());
 async function adminName() {
     // 別的球團：韋伶不一定在那個群組，不寫她的名字（開關 AI 這些只有球經的管理員能做）
-    if (scope().club) return '球經的管理員';
+    if (scope().club || scope().sandbox) return '球經的管理員';
     try { return adminShortName(await loadSitePlayers()); } catch (e) { return cfg().organizerName || '團主'; }
 }
 
