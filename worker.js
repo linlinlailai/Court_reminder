@@ -332,9 +332,10 @@ async function clubOnJoin(rawEnv, event) {
     const gid = src.groupId || src.roomId;
     if (!gid) return null;
     const existing = await findClubByGroup(rawEnv, gid);
-    const main = await rawEnv.BALL_KV.get(KV_MAIN_GROUP);
-    // 還沒認出主群組、或這就是主群組：照原本打招呼（不要把丹尼斯變成別的球團）
-    if (!existing && (!main || gid === main)) return null;
+    // 這個群組是不是主群組（丹尼斯）：主群組還沒記下來時，照群組名稱和人數判斷（跟平常認主群組一樣）；
+    // 查不到 LINE 的話 mainGroupId 會當成主群組，這時就照原本打招呼，不開新團
+    const main = existing ? null : await mainGroupId(rawEnv, gid);
+    if (!existing && gid === main) return null;
     let club = existing;
     if (!club) {
         let name = '';
