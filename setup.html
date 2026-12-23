@@ -62,8 +62,10 @@
         <h2>1. 輸入密碼 <span class="count" id="clubName"></span></h2>
         <p class="hint" id="connHint">輸入這團的密碼。</p>
         <label>密碼
-            <input type="password" id="clubPw" autocomplete="current-password">
+            <input type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" id="clubPw">
         </label>
+        <div class="chips" id="loginChoices" style="margin-top:8px"></div>
+
         <div class="row"><button id="loginBtn">打開設定</button></div>
         <div class="msg" id="connMsg"></div>
     </div>
@@ -139,8 +141,8 @@
             <label class="full" id="pwChoiceRow">3. 哪一個是正確答案？<select id="pwAnswer"></select></label>
         </div>
         <div class="grid" id="pwTextBox" style="display:none">
-            <label>密碼 <small>（2 到 30 個字）</small><input type="password" id="newPw" autocomplete="new-password"></label>
-            <label>再輸入一次<input type="password" id="newPw2" autocomplete="new-password"></label>
+            <label>密碼 <small>（2 到 30 個字）</small><input type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" id="newPw"></label>
+            <label>再輸入一次<input type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" id="newPw2"></label>
         </div>
         <div class="row"><button id="savePwBtn">儲存這團的密碼</button></div>
         <div class="msg" id="pwMsg"></div>
@@ -514,7 +516,19 @@
             $('clubName').textContent = `（${d.name || '新球團'}）`;
             // 新球團還沒設密碼：直接打開，不用密碼
             if (!d.hasPassword) { needPw = false; $('connHint').textContent = '這團還沒設密碼，直接打開。'; connect(); }
-            else if ($('clubPw').value) connect();
+            else {
+                // 選擇題：顯示題目和選項，點一下就填好（中文名字在 iPhone 也不用打）
+                const c = d.config || {};
+                if (c.clubQuestion) $('connHint').textContent = `請回答「${c.clubQuestion}」（中文也可以打）`;
+                const box = $('loginChoices');
+                (c.clubChoices || []).forEach(x => {
+                    const b = document.createElement('button');
+                    b.type = 'button'; b.textContent = x;
+                    b.onclick = () => { $('clubPw').value = x; connect(); };
+                    box.appendChild(b);
+                });
+                if ($('clubPw').value) connect();
+            }
         } catch (e) { setMsg('connMsg', '連不上球經，請稍後再試'); }
     })();
 </script>
