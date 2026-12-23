@@ -1008,6 +1008,7 @@ const HELP_TEXT = '我是可愛球經 🏸 我會這些：\n' +
     '\n【排場地】\n' +
     '• 生通知（或排名單）：排好搶場地名單，18:30 自動排兩張可用的人頭卡，並自動設成禁用\n' +
     '• 排到的時間不行：說「這時間我不行」「要更晚」或「7:30可以」，我幫你換（14:00 後換的，記得在時段前一小時打給場館改）\n' +
+    '• 幫別人排時間：「Roger 改 20:00」「把富翔換到7:30」，還沒排進去的也可以直接排\n' +
     '• 直接貼改好的名單（時段＋卡號），我會照那份排\n' +
     '\n【記點】\n' +
     '• 記點 名字（或禁用 名字）：今天起禁用，第 8 天可再用（可加日期，例如「記點 裕生 12/21」）\n' +
@@ -1105,7 +1106,7 @@ async function handleLineEventCore(env, event) {
     }
 
     // 已經排進今天通知的人說時間不行／要晚一點／改幾點 → 幫他重排
-    const resched = userId ? await maybeReschedule(env, userId, text) : null;
+    const resched = (await maybeProxyReschedule(env, text)) || (userId ? await maybeReschedule(env, userId, text) : null);
     if (resched) return resched;
 
     // 團主配對：私訊 bot 打「Anders€n=冠勳」，可以一次很多行（左邊 LINE 名字，右邊網站上的名字）
@@ -1218,8 +1219,10 @@ async function handleLineEventCore(env, event) {
     if (proxy) {
         const rawName = proxy[1];
         // 「今天打球的+1+1」這種長句或沒有字的就不當成幫人報名
-        if (rawName.length > 12 || !/[A-Za-z\u4e00-\u9fff]/.test(rawName)) return null;
+        if (!/[A-Za-z\u4e00-\u9fff]/.test(rawName)) return null;
         const players = await loadSitePlayers();
+        // 很長的就看是不是一串名字（「冠勳 友志 Roger 富翔 顯德 +1」），不是就當聊天
+        if (rawName.length > 12) return await proxyMany(env, { userId, groupId, msgId: msg.id, text, day, players });
         const { matches, bySound } = findPlayersByName(rawName, players, await loadPinyin());
         if (matches.length > 1) {
             return `「${rawName}」有 ${matches.length} 位：${matches.map(p => `${p.label}（${fullNameOf(p)}）`).join('、')}，請改打中文名，例如「${String(matches[0].label).split(/\s+/)[0]}也+1」`;
@@ -1570,7 +1573,7 @@ async function proxyMany(env, { userId, groupId, msgId, text, day, players }) {
     const split = re => m[1].split(re).map(x => x.replace(/也$/, '').trim()).filter(Boolean);
     let tokens = split(/[\s、,，/／&]+/);
     if (tokens.length < 2) tokens = split(/和|跟|還有/);
-    if (tokens.length < 2 || tokens.length > 6) return null;
+    if (tokens.length < 2 || tokens.length > 10) return null;
     const py = await loadPinyin();
     const added = [], unknown = [], ambiguous = [], sounds = [];
     for (let i = 0; i < tokens.length; i++) {
@@ -2152,6 +2155,44 @@ function parseSlotTimes(text, times) {
         if (times.includes(t)) found.push(t);
     }
     return found;
+}
+
+// 幫別人排時間：「Roger 改 20:00」「把富翔換到7:30」「顯德 7:30 可以」「Roger排20:00」；誰都可以幫忙
+// 還沒排進通知的人也可以直接排進去（那個時段有空位才排）
+const PROXY_RESCHED_RE = /^(?:把|幫)?\s*(.+?)\s*(?:改到|改成|改去|改|換到|換成|換去|換|排到|排在|排進|排|移到|移去|移)\s*(?:時間|時段)?\s*(?:到|在|成)?\s*(\d{1,2}[:：]?\d{2})\s*(?:那場|的場|場)?\s*(?:吧|喔|好了|好嗎|可以嗎|[!！。~～])*$|^(.+?)\s*(\d{1,2}[:：]?\d{2})\s*(?:可以|ok|OK|Ok)\s*[!！。~～]*$/;
+async function maybeProxyReschedule(env, text) {
+    if (text.length > 30) return null;
+    const m = text.match(PROXY_RESCHED_RE);
+    if (!m) return null;
+    const rawName = (m[1] || m[3]).replace(/[，,、\s]+$/, '').replace(/也$/, '');
+    // 「我改 20:00」「這時間我不行」是自己改，交給 maybeReschedule
+    if (!rawName || /^(我|我要|我想|我可以|那我|這時間我|這個時間我|時間|時段)$/.test(rawName) || rawName.length > 12) return null;
+    const site = await loadSiteData();
+    const { matches, bySound } = findPlayersByName(rawName, site.players, await loadPinyin());
+    if (matches.length !== 1) return matches.length > 1
+        ? `「${rawName}」有 ${matches.length} 位：${matches.map(p => `${p.label}（${fullNameOf(p)}）`).join('、')}，請打中文名，例如「${String(matches[0].label).split(/\s+/)[0]} 改 20:00」`
+        : null;
+    const player = matches[0];
+    const name = shortName(player.label);
+    const times = (site.times.length ? site.times : DEFAULT_TIMES).filter(t => t >= FIRST_PLAYER_SLOT);
+    const target = parseSlotTimes(m[2] || m[4], times)[0];
+    if (!target) return `${name}：沒有 ${m[2] || m[4]} 這個時段（可以排 ${times.join('、')}）`;
+    const today = taipeiToday();
+    const state = await kvGetJson(env, noticeKey(today), null);
+    if (!state) return '今天還沒生通知，先打「生通知」再幫人改時間';
+    state.slots = state.slots || {};
+    const soundNote = bySound ? `\n（「${rawName}」照讀音對到${fullNameOf(player)}）` : '';
+    if ((state.head || []).some(id => cardOf(id) === cardOf(player.id))) return `${name} 是今天 18:30 的人頭卡，沒幫他改，請團主調整`;
+    const curId = Object.values(state.slots).flat().find(id => cardOf(id) === cardOf(player.id));
+    const current = curId ? Object.keys(state.slots).find(t => state.slots[t].includes(curId)) : null;
+    if (current === target) return `${name} 本來就排在 ${target} 了 👌`;
+    if ((state.slots[target] || []).length >= PER_SLOT) return `${target} 已經有兩位了（${state.slots[target].map(id => shortName((site.players.find(p => p.id === id) || {}).label || id)).join('、')}），沒幫 ${name} 改`;
+    if (current) state.slots[current] = state.slots[current].filter(id => id !== curId);
+    (state.slots[target] = state.slots[target] || []).push(curId || player.id);
+    await kvPutJson(env, noticeKey(today), state);
+    const lonely = current && state.slots[current].length === 1 ? `（${current} 剩一位）` : '';
+    const head = current ? `已幫 ${name} 從 ${current} 改到 ${target}${lonely}` : `已把 ${name} 排進 ${target}`;
+    return [tidy(head) + (current ? callGymReminder(current, target) : '') + soundNote, renderNotice(state.head || [], state.slots, state.courts)];
 }
 
 async function maybeReschedule(env, userId, text) {
