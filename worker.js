@@ -274,6 +274,7 @@ async function maybeClubCommand(rawEnv, env, event) {
     // 韋伶私訊球經：看有哪些球團、幫某一團開關 AI（她不用在那個群組裡）
     if (!gid && await isSuperAdmin(rawEnv, src.userId)) {
         if (ADMIN_HELP_RE.test(compact)) return ADMIN_HELP_TEXT;
+        if (DUP_RE.test(compact)) return await dupListText(rawEnv);
         if (CLUB_MENU_RE.test(compact.replace(/[?？!！~～。]+$/, ''))) return clubMenuText() + '\n\n🔑 你是管理員：打「管理」看只有你能用的咒語';
         if (CLUB_LIST_RE.test(compact)) return await clubListText(rawEnv);
         if (AI_LIST_RE.test(compact)) return await aiListText(rawEnv);
@@ -479,7 +480,8 @@ const ADMIN_HELP_RE = /^(?:可愛)?(?:球經)?(?:管理|管理員|管理員功�
 const ADMIN_HELP_TEXT = '🔑 管理員咒語（只有你私訊我有用）\n\n' +
     '【球團】\n' +
     '• 球團清單：看全部球團、密碼設了沒、AI 開關、連結，還有已經離開的群組\n' +
-    '• 重設密碼 團名：清掉那團的密碼，讓他們從設定頁重設\n\n' +
+    '• 重設密碼 團名：清掉那團的密碼，讓他們從設定頁重設\n' +
+    '• 重複的卡：看今天哪張卡在兩團以上都排了、是哪幾團哪個時段\n\n' +
     '【AI】\n' +
     '• AI名單：看哪些群組和哪些人開了 AI\n' +
     '• 開啟AI 名字／關閉AI 名字：名字可以是團名、丹尼斯，或某個人（他的私訊）\n' +
@@ -491,6 +493,102 @@ const ADMIN_HELP_TEXT = '🔑 管理員咒語（只有你私訊我有用）\n\n'
     '• 開啟AI／關閉AI：開關那個群組的 AI\n' +
     '• 重新生通知：丹尼斯只有你能全部重排\n\n' +
     '一般功能打「功能」';
+
+// === 同一張卡今天在兩個團都排了 ===
+// 名單一改（生通知、貼名單、改時間），比對其他團今天的名單：群組裡只說「這張卡在別的球團也排了」，不說哪一團；
+// 韋伶私訊「重複的卡」才看是哪幾團、哪個時段（球經只回話、不主動傳訊息）
+const DUP_RE = /^(?:可愛)?(?:球經)?(?:重複的?卡|重複|撞卡|卡重複了?|今天重複的?卡)[?？]?$/;
+function noticeCardSlots(n, headSlot = '') {
+    const out = new Map();
+    if (!n) return out;
+    for (const [time, ids] of Object.entries(n.slots || {})) for (const id of ids || []) out.set(cardOf(id), time);
+    for (const id of n.head || []) if (!out.has(cardOf(id))) out.set(cardOf(id), `${headSlot} 人頭卡`.trim());
+    return out;
+}
+// 今天每一團（丹尼斯和還在的球團）的名單
+async function allNoticesToday(rawEnv) {
+    const d = taipeiToday();
+    const mainCfg = normalizeGroupConfig(await kvGetJson(rawEnv, GROUP_CONFIG_KV_KEY, null), DEFAULT_GROUP_CONFIG);
+    const list = [{ key: 'main', name: '丹尼斯羽球團', headSlot: mainCfg.headCardSlot, notice: await kvGetJson(rawEnv, noticeKey(d), null) }];
+    for (const c of await allClubs(rawEnv)) {
+        if (c.leftAt) continue;
+        const ce = clubEnv(rawEnv, c);
+        const cc = normalizeGroupConfig(await kvGetJson(ce, GROUP_CONFIG_KV_KEY, null), CLUB_DEFAULT_CONFIG);
+        list.push({ key: c.gid, name: c.name, headSlot: cc.headCardSlot, notice: await kvGetJson(ce, noticeKey(d), null) });
+    }
+    return list;
+}
+function scopeKeyOf(scopedEnv, event) {
+    if (scopedEnv.CLUB) return scopedEnv.CLUB.gid;
+    return null; // 丹尼斯另外判斷（要比對記住的群組 ID）
+}
+async function dupWatchStart(rawEnv, scopedEnv, event) {
+    if (!event || event.type !== 'message') return null;
+    const src = event.source || {};
+    const gid = src.groupId || src.roomId;
+    if (!gid) return null;
+    let key = scopeKeyOf(scopedEnv, event);
+    if (!key) { if (gid !== await rawEnv.BALL_KV.get(KV_MAIN_GROUP)) return null; key = 'main'; }
+    const t = String((event.message && event.message.text) || '').replace(/@可愛球經|\s+/g, '');
+    return { key, notice: /^(重新)?(生通知|產生通知|排名單|排通知|生名單)$/.test(t), before: await scopedEnv.BALL_KV.get(noticeKey(taipeiToday())) };
+}
+async function dupWatchEnd(rawEnv, scopedEnv, w) {
+    if (!w) return null;
+    const after = await scopedEnv.BALL_KV.get(noticeKey(taipeiToday()));
+    if (!after || (after === w.before && !w.notice)) return null;
+    let mine;
+    try { mine = noticeCardSlots(JSON.parse(after)); } catch (e) { return null; }
+    if (!mine.size) return null;
+    const dup = new Set();
+    for (const g of await allNoticesToday(rawEnv)) {
+        if (g.key === w.key || !g.notice) continue;
+        for (const card of noticeCardSlots(g.notice).keys()) if (mine.has(card)) dup.add(card);
+    }
+    if (!dup.size) return null;
+    await pushDupToAdmin(rawEnv, [...dup]);
+    return `⚠️ ${[...dup].join('、')} 今天在別的球團也排了，請確認一下`;
+}
+// 主動私訊韋伶哪幾團、哪個時段重複（同一張卡一天只傳一次，用 LINE 每月的免費推播額度）
+const dupPushedKey = d => `line_dup_pushed:${d}`;
+async function pushDupToAdmin(rawEnv, cards) {
+    try {
+        const d = taipeiToday();
+        const sent = await kvGetJson(rawEnv, dupPushedKey(d), {});
+        const fresh = cards.filter(c => !sent[c]);
+        if (!fresh.length) return;
+        const members = await kvGetJson(rawEnv, KV_MEMBERS, {});
+        const adminId = Object.keys(members).find(u => DEFAULT_GROUP_CONFIG.adminCards.includes(cardOf(members[u].playerId)));
+        if (!adminId) return;
+        const groups = await allNoticesToday(rawEnv);
+        const lines = fresh.map(card => {
+            const where = groups.map(g => [g, noticeCardSlots(g.notice, g.headSlot).get(card)]).filter(([, slot]) => slot).map(([g, slot]) => `${g.name} ${slot}`);
+            return `• ${card}：${where.join('、')}`;
+        });
+        const r = await fetch('https://api.line.me/v2/bot/message/push', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${rawEnv.LINE_CHANNEL_ACCESS_TOKEN}` },
+            body: JSON.stringify({ to: adminId, messages: [{ type: 'text', text: `⚠️ 今天有卡在兩團都排了：\n${lines.join('\n')}\n（私訊我「重複的卡」可以再看一次）` }] }),
+        });
+        if (!r.ok) { console.log('dup push failed', r.status, await r.text().catch(() => '')); return; }
+        for (const c of fresh) sent[c] = true;
+        await rawEnv.BALL_KV.put(dupPushedKey(d), JSON.stringify(sent), { expirationTtl: 2 * 86400 });
+    } catch (e) { console.log('dup push error', e && e.message); }
+}
+async function dupCountToday(rawEnv) {
+    const seen = new Map();
+    for (const g of await allNoticesToday(rawEnv)) for (const card of noticeCardSlots(g.notice).keys()) seen.set(card, (seen.get(card) || 0) + 1);
+    return [...seen.values()].filter(n => n > 1).length;
+}
+async function dupListText(rawEnv) {
+    const groups = await allNoticesToday(rawEnv);
+    const byCard = new Map();
+    for (const g of groups) for (const [card, slot] of noticeCardSlots(g.notice, g.headSlot)) {
+        if (!byCard.has(card)) byCard.set(card, []);
+        byCard.get(card).push(`${g.name} ${slot}`);
+    }
+    const lines = [...byCard].filter(([, v]) => v.length > 1).map(([card, v]) => `• ${card}：${v.join('、')}`);
+    return lines.length ? `今天在兩團以上都排了的卡：\n${lines.join('\n')}` : '今天沒有卡在兩個團都排到 👍';
+}
 
 const CLUB_LIST_RE = /^(球團列表|有哪些球團|所有球團|球團清單|列出球團)[?？]?$/;
 async function allClubs(rawEnv) {
@@ -554,7 +652,9 @@ async function clubListText(rawEnv) {
         const l = clubLinks(c.code);
         lines.push(`• ${c.name}：${info.pwHash ? '已設密碼' : '還沒設密碼'}，AI ${ai[c.gid] ? '開' : '關'}\n  網站 ${l.site}\n  設定頁 ${l.setup}`);
     }
-    return `${mainLine}\n別的球團 ${active.length} 個：\n${lines.join('\n')}${leftText}\n（私訊我「開啟AI 團名」「關閉AI 團名」開關 AI，也可以是某個人的名字；「AI名單」看誰開了；「重設密碼 團名」清掉那團的密碼讓他們重設）`;
+    const dupN = await dupCountToday(rawEnv);
+    const dupText = dupN ? `\n⚠️ 今天有 ${dupN} 張卡在兩團以上都排了，打「重複的卡」看` : '';
+    return `${mainLine}\n別的球團 ${active.length} 個：\n${lines.join('\n')}${leftText}${dupText}\n（私訊我「開啟AI 團名」「關閉AI 團名」開關 AI，也可以是某個人的名字；「AI名單」看誰開了；「重設密碼 團名」清掉那團的密碼讓他們重設）`;
 }
 
 function getRawSetCookies(response) {
@@ -1211,8 +1311,12 @@ async function handleLineWebhook(request, env, ctx) {
                 const list = await inScope(await buildScope(env, scoped), async () => {
                     // 先認人：團主預先配好的 LINE 名字，第一次說話時自動綁定；對不到的記成「還不認得」
                     await autoBindOrRemember(pairEnv, event);
+                    // 今天的名單有沒有被這則訊息改到（生通知、貼名單、改時間）：改到了就看有沒有卡在別團也排了
+                    const dupWatch = await dupWatchStart(env, scoped, event);
                     const reply = (await maybeClubCommand(env, scoped, event)) || (await maybeMainGroupCommand(env, event)) || await handleLineEvent(scoped, event);
                     const out = reply ? (Array.isArray(reply) ? reply : [reply]) : [];
+                    const dupLine = await dupWatchEnd(env, scoped, dupWatch);
+                    if (dupLine) { if (out.length < 5) out.push(dupLine); else out[out.length - 1] += '\n\n' + dupLine; }
                     // 團主下指令（或私訊 bot）時，順便告訴她還有誰不認得
                     const unknownNote = out.length ? await unknownNoteForAdmin(pairEnv, event) : null;
                     if (unknownNote) out.push(unknownNote);
