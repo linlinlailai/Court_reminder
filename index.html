@@ -3747,6 +3747,7 @@
         const CLUB_PW_KEY = 'clubPassword';
         let CLUB_QUESTION = '團主是誰？';
         const CLUB_CHOICES = ['庭宇', '丹尼斯', '韋伶', '奧斯卡', '友志', '顯德'];  // 空陣列＝改成打字輸入
+        if (CLUB_CODE) { CLUB_CHOICES.length = 0; CLUB_QUESTION = ''; } // 別的球團不用密碼，也不能帶到丹尼斯的題目和名字
 
         function getClubPassword() {
             try { return localStorage.getItem(CLUB_PW_KEY); } catch { return null; }
@@ -3760,11 +3761,8 @@
         }
 
         async function apiWrite(path, options = {}) {
-            // 別的球團還沒設密碼：不問題目（球經那邊本來就讓拿到連結的人改），提醒一次去設定頁設密碼
-            if (CLUB_CODE && CLUB_NO_PASSWORD) {
-                noPasswordNotice();
-                return fetch(`${WORKER_URL}${path}`, options);
-            }
+            // 別的球團不用密碼（拿到那團連結就能改），不問題目，也絕不會出現丹尼斯的題目和名字
+            if (CLUB_CODE) return fetch(`${WORKER_URL}${path}`, options);
             let pw = getClubPassword();
             let wrongPw = false;
             while (true) {
@@ -5790,23 +5788,6 @@
         // Worker 的 /group-config 有存設定（在 setup.html 填）就照設定改時段、通知開頭、規則和驗證題目；
         // 這個檔案的 players 是空的時，名單改從 Worker 的 /roster 讀。讀不到就照這個檔案原本寫的。
         let rosterFromWorker = false;
-        let CLUB_NO_PASSWORD = false;
-        let noPasswordShown = false;
-        function noPasswordNotice() {
-            if (noPasswordShown) return;
-            noPasswordShown = true;
-            const bar = document.createElement('div');
-            bar.style.cssText = 'position:fixed;left:12px;right:12px;bottom:16px;z-index:9999;background:#fff4d6;color:#7a5200;border:1px solid #f0c75e;border-radius:12px;padding:10px 14px;font-size:14px;box-shadow:0 4px 16px rgba(0,0,0,.15)';
-            const a = document.createElement('a');
-            a.href = 'setup.html?g=' + encodeURIComponent(CLUB_CODE);
-            a.textContent = '設定頁';
-            const x = document.createElement('button');
-            x.textContent = '知道了';
-            x.style.cssText = 'margin-left:8px;border:none;background:#f0c75e;color:#5a3d00;border-radius:8px;padding:2px 10px';
-            x.onclick = () => bar.remove();
-            bar.append('這團還沒設密碼，拿到連結的人都能改資料。請負責的人到', a, '最下面設密碼。', x);
-            document.body.appendChild(bar);
-        }
         async function loadGroupSetup() {
             const get = path => {
                 const opts = (typeof AbortSignal !== 'undefined' && AbortSignal.timeout) ? { signal: AbortSignal.timeout(3000) } : {};
@@ -5819,7 +5800,6 @@
                 // 別的球團：驗證題目換成那團的（沒設就改成直接打密碼），不要出現丹尼斯的名字
                 CLUB_CHOICES.length = 0;
                 CLUB_QUESTION = (c && c.clubQuestion) || '這團的密碼是？';
-                CLUB_NO_PASSWORD = !!(cfgRes && cfgRes.success && cfgRes.hasPassword === false);
             }
             if (c) {
                 if (Array.isArray(c.times) && c.times.length) times.splice(0, times.length, ...c.times);
@@ -5828,8 +5808,8 @@
                 if (c.headCardSlot) GROUP.headSlot = AUTO_HEAD_SLOT = c.headCardSlot;
                 if (c.firstPlayerSlot) GROUP.firstSlot = AUTO_FIRST_SLOT = c.firstPlayerSlot;
                 GROUP.headPick2 = c.headAuto !== false && c.headCount === 2 && (c.headPerSlot || 2) === 2;
-                if (c.clubQuestion) CLUB_QUESTION = c.clubQuestion;
-                if (Array.isArray(c.clubChoices) && c.clubChoices.length) CLUB_CHOICES.splice(0, CLUB_CHOICES.length, ...c.clubChoices);
+                if (!CLUB_CODE && c.clubQuestion) CLUB_QUESTION = c.clubQuestion;
+                if (!CLUB_CODE && Array.isArray(c.clubChoices) && c.clubChoices.length) CLUB_CHOICES.splice(0, CLUB_CHOICES.length, ...c.clubChoices);
                 if (c.groupName && needRoster) {
                     document.title = '🏸 ' + c.groupName;
                     const h1 = document.querySelector('h1');

@@ -413,6 +413,7 @@
             $('pwHint').textContent = d.hasPassword
                 ? '要換這團的密碼就在這裡改。設定頁和網站改資料都用這個密碼。'
                 : '這團還沒有密碼：設好之前，拿到這個連結的人都能改這團的資料，所以請先設好。之後設定頁和網站改資料都用這個密碼，這一頁隨時都能打開來改。';
+            if (d.noPassword) $('cfgCard').insertAdjacentHTML('beforebegin', '<p class="hint" style="color:#fff;margin:0 4px 10px">不用密碼：有這個連結的人都能改這團的名單和設定，連結貼在群組裡就好。</p>');
             setMsg('connMsg', d.setup ? `第一次設定「${d.name || '球團'}」：填好名單和規則後，記得到最下面第 5 步設這團的密碼` : `已打開「${d.name || '球團'}」，目前 ${players.length} 位球員`, true);
         } catch (e) {
             setMsg('connMsg', '連不上球經：' + e.message);
@@ -515,7 +516,15 @@
             if (!d.success) { setMsg('connMsg', d.error || '找不到這個球團'); $('loginBtn').disabled = true; return; }
             $('clubName').textContent = `（${d.name || '新球團'}）`;
             // 新球團還沒設密碼：直接打開，不用密碼
-            if (!d.hasPassword) { needPw = false; $('connHint').textContent = '這團還沒設密碼，直接打開。'; connect(); }
+            if (d.noPassword) {
+                // 別的球團不用密碼：不顯示輸入密碼和設密碼那兩步，直接打開
+                needPw = false;
+                $('connCard').style.display = 'none';
+                $('pwCard').style.display = 'none';
+                ['cfgCard', 'rosterCard', 'nextCard'].forEach((id, i) => { const h = $(id) && $(id).querySelector('h2'); if (h && h.firstChild && h.firstChild.nodeType === 3) h.firstChild.nodeValue = h.firstChild.nodeValue.replace(/^\d+\./, (i + 1) + '.'); });
+                connect();
+            }
+            else if (!d.hasPassword) { needPw = false; $('connHint').textContent = '這團還沒設密碼，直接打開。'; connect(); }
             else {
                 // 選擇題：顯示題目和選項，點一下就填好（中文名字在 iPhone 也不用打）
                 const c = d.config || {};

@@ -43,12 +43,14 @@ async function sha256Hex(text) {
 }
 
 // 回傳 'master'（CLUB_PASSWORD）、'club'（這團自己的密碼）或 false
+const CLUBS_NEED_NO_PASSWORD = true;
 async function passwordOk(request, env) {
     const got = request.headers.get('X-Club-Password') || '';
     if (got && env.CLUB_PASSWORD && got === encodeURIComponent(env.CLUB_PASSWORD)) return 'master';
     if (env.CLUB) {
+        // 別的球團不用密碼（韋伶 12-23 決定）：拿到那團連結的人就能改那團的資料，連結只貼在那團的群組裡
+        if (CLUBS_NEED_NO_PASSWORD) return 'club';
         const info = await kvGetJson(env, CLUB_INFO_KV_KEY, null);
-        // 新球團還沒設密碼：拿到這團連結的人都能打開設定頁、設這團的密碼（連結只貼在那團的群組裡）
         if (!info || !info.pwHash) return 'setup';
         if (!got) return false;
         let pw = '';
@@ -194,7 +196,7 @@ async function getGroupConfig(env, request, origin) {
     return jsonResp({
         success: true, club: env.CLUB ? env.CLUB.code : null, name: s.cfg.groupName,
         configured: !!(await env.BALL_KV.get(GROUP_CONFIG_KV_KEY)), rosterCount: s.roster ? s.roster.length : 0,
-        hasPassword: !!(info && info.pwHash), authed: !!auth, master: auth === 'master', setup: auth === 'setup',
+        hasPassword: !CLUBS_NEED_NO_PASSWORD && !!(info && info.pwHash), noPassword: CLUBS_NEED_NO_PASSWORD, authed: !!auth, master: auth === 'master', setup: auth === 'setup',
         config: auth ? s.cfg : pub,
     }, origin);
 }
@@ -294,6 +296,7 @@ async function maybeClubCommand(rawEnv, env, event) {
             return `好，${target.label}${target.dm ? ' ' : '的 '}AI 小幫手${on ? '開了' : '關了'}${target.dm && on ? '（他私訊球經時，看不懂的話會請 AI 幫忙，也可以陪聊；會用到每天的 AI 額度）' : ''}`;
         }
         const rp = compact.match(/^(?:重設|清除|重置|忘記)密碼(.+)$/);
+        if (rp && CLUBS_NEED_NO_PASSWORD) return '別的球團現在都不用密碼，拿到那團連結的人就能改，不用重設';
         if (rp) {
             const club = await findClubByName(rawEnv, rp[1]);
             if (!club) return await clubNameMiss(rawEnv, rp[1]);
@@ -335,12 +338,8 @@ async function maybeClubCommand(rawEnv, env, event) {
 
 // 設定頁的連結固定不變，隨時都能用這團的密碼打開來改；還沒設密碼時打開就能直接設
 async function clubLinksText(ce, club) {
-    const info = (await kvGetJson(ce, CLUB_INFO_KV_KEY, null)) || {};
     const l = clubLinks(club.code);
-    if (!info.pwHash) {
-        return `設定頁（負責的人先打開，在最下面設這團的密碼，再填名單和規則）：${l.setup}\n團員看的網站：${l.site}`;
-    }
-    return `設定頁（用這團的密碼打開，隨時可以改）：${l.setup}\n團員看的網站：${l.site}`;
+    return `設定頁（填名單和規則，隨時可以打開來改）：${l.setup}\n團員看的網站：${l.site}`;
 }
 
 // 球經被拉進一個新的群組：自動開成一個新球團，直接給設定頁連結（他們不知道要打什麼指令）
@@ -487,8 +486,7 @@ async function aiListText(rawEnv) {
 const ADMIN_HELP_RE = /^(?:可愛)?(?:球經)?(?:管理|管理員|管理員功能|管理功能|管理指令|管理咒語|管理員咒語|管理說明)[?？]?$/;
 const ADMIN_HELP_TEXT = '🔑 管理員咒語（只有你私訊我有用）\n\n' +
     '【球團】\n' +
-    '• 球團清單：看全部球團、密碼設了沒、AI 開關、連結，還有已經離開的群組\n' +
-    '• 重設密碼 團名：清掉那團的密碼，讓他們從設定頁重設\n' +
+    '• 球團清單：看全部球團、AI 開關、連結，還有已經離開的群組\n' +
     '• 重複的卡：看今天哪張卡在兩團以上都排了、是哪幾團哪個時段\n\n' +
     '【AI】\n' +
     '• AI名單：看哪些群組和哪些人開了 AI\n' +
@@ -665,7 +663,7 @@ async function clubListText(rawEnv) {
     for (const c of active) {
         const info = (await kvGetJson(clubEnv(rawEnv, c), CLUB_INFO_KV_KEY, null)) || {};
         const l = clubLinks(c.code);
-        lines.push(`• ${c.name}：${info.pwHash ? '已設密碼' : '還沒設密碼'}，AI ${ai[c.gid] ? '開' : '關'}\n  網站 ${l.site}\n  設定頁 ${l.setup}`);
+        lines.push(`• ${c.name}：${CLUBS_NEED_NO_PASSWORD ? '' : (info.pwHash ? '已設密碼，' : '還沒設密碼，')}AI ${ai[c.gid] ? '開' : '關'}\n  網站 ${l.site}\n  設定頁 ${l.setup}`);
     }
     const dupN = await dupCountToday(rawEnv);
     const dupText = dupN ? `\n⚠️ 今天有 ${dupN} 張卡在兩團以上都排了，打「重複的卡」看` : '';
@@ -1923,8 +1921,8 @@ function clubTopicText(key) {
             '• 改資料要先答對驗證題；跟我在群組說話不用' : '🌐 網站說明\n' +
             (scope().club ? `• 網站：${clubLinks(scope().club.code).site}\n• 設定頁：${clubLinks(scope().club.code).setup}\n` : '• 打「這團的連結」看網站和設定頁\n') +
             '• 網站：看名單、產生搶場地通知、看禁用紀錄、記帳\n' +
-            '• 設定頁：改團名、時段、人頭卡規則、球員名單和密碼，隨時可以打開來改\n' +
-            '• 改資料要這團的密碼；跟我在群組說話不用' + (c.organizerName ? `\n• 忘記密碼找${c.organizerName}` : ''),
+            '• 設定頁：改團名、時段、人頭卡規則、球員名單，隨時可以打開來改\n' +
+            '• 不用密碼，有連結的人都能改，所以連結貼在群組裡就好',
         ai: !scope().club ? '🤖 AI說明\n' +
             '• 開了 AI 的群組，報名、取消、改時間的說法不標準時，我會請 AI 幫忙看，回覆前面會寫「我理解成…」\n' +
             '• 叫「球經」問問題，我會照今天的報名和名單回答，也看得懂你回覆的是哪一句\n' +
