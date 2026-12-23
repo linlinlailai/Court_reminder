@@ -5788,7 +5788,7 @@
         async function loadGroupSetup() {
             const get = path => {
                 const opts = (typeof AbortSignal !== 'undefined' && AbortSignal.timeout) ? { signal: AbortSignal.timeout(3000) } : {};
-                return fetch(WORKER_URL + path, opts).then(r => r.ok ? r.json() : null).catch(() => null);
+                return fetch(WORKER_URL + path, opts).then(r => r.json().catch(() => null)).catch(() => null);
             };
             const needRoster = !!CLUB_CODE;
             const [cfgRes, rosterRes] = await Promise.all([get('/group-config'), needRoster ? get('/roster') : Promise.resolve(null)]);
@@ -5825,7 +5825,7 @@
                 link.href = 'setup.html?g=' + CLUB_CODE;
                 if (!cfgRes || !cfgRes.success) {
                     link.removeAttribute('href');
-                    link.textContent = '找不到這個球團，連結可能打錯了，請跟團主拿一次連結';
+                    link.textContent = (cfgRes && cfgRes.error && /不在這團/.test(cfgRes.error)) ? cfgRes.error : '找不到這個球團，連結可能打錯了，請跟團主拿一次連結';
                     link.className = 'setup-link setup-banner';
                     document.querySelector('.container').insertBefore(link, document.querySelector('.container').firstChild);
                     return;

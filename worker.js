@@ -265,6 +265,7 @@ const CLUB_LINKS_WORD_RE = /設定|網站|網頁|網址|連結|link/i;
 const MAIN_LINKS_BARE_RE = /^(?:這團的?|我們的?|球團的?)?(?:設定頁|設定頁面|設定|網站|網頁|網址|連結)[?？!！~～。]*$/;
 async function maybeClubCommand(rawEnv, env, event) {
     if (event.type === 'join') return await clubOnJoin(rawEnv, event);
+    if (event.type === 'leave') return await clubOnLeave(rawEnv, event);
     if (event.type !== 'message' || !event.message || event.message.type !== 'text') return null;
     const src = event.source || {};
     const gid = src.groupId || src.roomId;
@@ -346,6 +347,13 @@ async function clubOnJoin(rawEnv, event) {
     const main = existing ? null : await mainGroupId(rawEnv, gid);
     if (!existing && gid === main) return null;
     let club = existing;
+    // 被踢掉之後又被拉回來：照原本那份資料（名單、設定、密碼、連結）繼續用
+    const wasLeft = !!(club && club.leftAt);
+    if (wasLeft) {
+        const rec = await kvGetJson(rawEnv, CLUB_KEY_PREFIX + club.code, null);
+        if (rec) { delete rec.leftAt; await kvPutJson(rawEnv, CLUB_KEY_PREFIX + club.code, rec); }
+        delete club.leftAt;
+    }
     if (!club) {
         let name = '';
         try {
@@ -362,10 +370,55 @@ async function clubOnJoin(rawEnv, event) {
         await kvPutJson(ce0, CLUB_INFO_KV_KEY, { name });
     }
     const ce = clubEnv(rawEnv, club);
+    if (wasLeft) {
+        return `歡迎回來 🏸 我還記得這團原本的名單和設定，連結也一樣：\n${await clubLinksText(ce, club)}\n想看我會什麼，打「功能」`;
+    }
     const greet = inScope(await buildScope(rawEnv, ce), () => joinGreeting());
     const info = (await kvGetJson(ce, CLUB_INFO_KV_KEY, null)) || {};
     return `${greet}\n\n${info.pwHash ? '這團的連結' : '第一次用'}：\n${await clubLinksText(ce, club)}\n之後在群組打「這團的連結」可以再看一次。`;
 }
+
+// === 球經被踢出群組 ===
+// LINE 會送 leave 事件：那團標成「已離開」，網站和設定頁的連結停用；資料先留 CLUB_KEEP_DAYS 天
+// （又被拉回來就照原本的繼續用），過了才刪（韋伶私訊「球團列表」時順便清）
+const CLUB_KEEP_DAYS = 30;
+async function markClubLeft(rawEnv, club) {
+    const rec = await kvGetJson(rawEnv, CLUB_KEY_PREFIX + club.code, null);
+    if (!rec || rec.leftAt) return;
+    rec.leftAt = new Date().toISOString();
+    await kvPutJson(rawEnv, CLUB_KEY_PREFIX + club.code, rec);
+    club.leftAt = rec.leftAt;
+    const ai = await kvGetJson(rawEnv, KV_AI_CHATS, {});
+    if (ai[club.gid]) { delete ai[club.gid]; await kvPutJson(rawEnv, KV_AI_CHATS, ai); }
+}
+async function clubOnLeave(rawEnv, event) {
+    const src = event.source || {};
+    const club = await findClubByGroup(rawEnv, src.groupId || src.roomId);
+    if (club) await markClubLeft(rawEnv, club);
+    return null;
+}
+// 這團的資料全部刪掉（g:<群組ID>: 開頭的、球團登記、AI 最近訊息）
+async function purgeClub(rawEnv, club) {
+    const prefixes = [`g:${club.gid}:`, `line_ai_recent:${club.gid}`, `line_ai_chime:${club.gid}`];
+    for (const prefix of prefixes) {
+        let cursor;
+        do {
+            const page = await rawEnv.BALL_KV.list({ prefix, cursor });
+            for (const k of page.keys) await rawEnv.BALL_KV.delete(k.name);
+            cursor = page.list_complete ? null : page.cursor;
+        } while (cursor);
+    }
+    await rawEnv.BALL_KV.delete(CLUB_KEY_PREFIX + club.code);
+    if ((await rawEnv.BALL_KV.get(CLUB_GID_PREFIX + club.gid)) === club.code) await rawEnv.BALL_KV.delete(CLUB_GID_PREFIX + club.gid);
+}
+// 球經還在不在那個群組：LINE 說找不到（404／403）就是不在了；連不上就當作還在
+async function botStillInGroup(rawEnv, gid) {
+    try {
+        const r = await fetch(`https://api.line.me/v2/bot/group/${gid}/summary`, { headers: { Authorization: `Bearer ${rawEnv.LINE_CHANNEL_ACCESS_TOKEN}` } });
+        return !(r.status === 404 || r.status === 403);
+    } catch (e) { return true; }
+}
+const mdOf = iso => { const d = new Date(new Date(iso).getTime() + 8 * 3600 * 1000); return `${d.getUTCMonth() + 1}/${d.getUTCDate()}`; };
 
 const CLUB_LIST_RE = /^(球團列表|有哪些球團|所有球團|球團清單|列出球團)[?？]?$/;
 async function allClubs(rawEnv) {
@@ -392,15 +445,25 @@ async function clubListText(rawEnv) {
     const mainLine = (await rawEnv.BALL_KV.get(KV_MAIN_GROUP))
         ? '丹尼斯羽球團：已經記住它的群組 ID ✅'
         : '丹尼斯羽球團：還沒記住，群組裡有人說話就會自動記住';
-    if (!clubs.length) return `${mainLine}\n還沒有別的球團。把球經拉進那團的群組就會自動開一團`;
+    // 被踢掉但 leave 事件沒收到的（例如這個功能上線前就踢了）：問 LINE 還在不在；離開超過 30 天的刪掉
+    const left = [];
+    const active = [];
+    for (const c of clubs) {
+        if (!c.leftAt && !(await botStillInGroup(rawEnv, c.gid))) await markClubLeft(rawEnv, c);
+        if (!c.leftAt) { active.push(c); continue; }
+        if (Date.now() - new Date(c.leftAt).getTime() > CLUB_KEEP_DAYS * 86400 * 1000) { await purgeClub(rawEnv, c); continue; }
+        left.push(`• ${c.name}：${mdOf(c.leftAt)} 球經被移出，連結停用，資料留到 ${mdOf(new Date(new Date(c.leftAt).getTime() + CLUB_KEEP_DAYS * 86400 * 1000).toISOString())} 再刪（再拉球經進去就恢復）`);
+    }
+    const leftText = left.length ? `\n已經離開的群組：\n${left.join('\n')}` : '';
+    if (!active.length) return `${mainLine}\n還沒有別的球團。把球經拉進那團的群組就會自動開一團${leftText}`;
     const ai = await kvGetJson(rawEnv, KV_AI_CHATS, {});
     const lines = [];
-    for (const c of clubs) {
+    for (const c of active) {
         const info = (await kvGetJson(clubEnv(rawEnv, c), CLUB_INFO_KV_KEY, null)) || {};
         const l = clubLinks(c.code);
         lines.push(`• ${c.name}：${info.pwHash ? '已設密碼' : '還沒設密碼'}，AI ${ai[c.gid] ? '開' : '關'}\n  網站 ${l.site}\n  設定頁 ${l.setup}`);
     }
-    return `${mainLine}\n別的球團 ${clubs.length} 個：\n${lines.join('\n')}\n（私訊我「開啟AI 團名」「關閉AI 團名」開關 AI；「重設密碼 團名」清掉那團的密碼讓他們重設）`;
+    return `${mainLine}\n別的球團 ${active.length} 個：\n${lines.join('\n')}${leftText}\n（私訊我「開啟AI 團名」「關閉AI 團名」開關 AI；「重設密碼 團名」清掉那團的密碼讓他們重設）`;
 }
 
 function getRawSetCookies(response) {
@@ -435,6 +498,7 @@ export default {
         if (code) {
             const club = /^[a-z0-9]{6,20}$/.test(code) ? await kvGetJson(env, CLUB_KEY_PREFIX + code, null) : null;
             if (!club) return jsonResp({ success: false, error: '找不到這個球團，連結可能打錯了' }, origin, 404);
+            if (club.leftAt) return jsonResp({ success: false, error: '球經已經不在這團的 LINE 群組了，這個連結暫停使用。再把可愛球經拉進群組就會恢復。' }, origin, 410);
             reqEnv = clubEnv(env, { code, ...club });
         }
         const sc = await buildScope(env, reqEnv);
