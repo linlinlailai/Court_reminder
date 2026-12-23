@@ -1069,7 +1069,9 @@ async function handleLineEvent(env, event) {
     if (!msg || msg.type !== 'text') return await handleLineEventCore(env, event);
     const aiToggle = await maybeToggleAi(env, event);
     if (aiToggle) return aiToggle;
-    const mentioned = (msg.mention && (msg.mention.mentionees || []).some(m => m.isSelf)) || String(msg.text || '').includes('@' + BOT_NAME);
+    // @可愛球經，或開頭叫「球經」「可愛球經」（例如「球經今天幾個人」）都算在叫它
+    const called = /^(可愛)?球經[\s,，:：~～!！、]*(?=\S)/.test(String(msg.text || '').trim()) && !THANKS_RE.test(String(msg.text || '').replace(/\s+/g, ''));
+    const mentioned = (msg.mention && (msg.mention.mentionees || []).some(m => m.isSelf)) || String(msg.text || '').includes('@' + BOT_NAME) || called;
     if (!mentioned) {
         const text = String(msg.text || '').trim();
         const r = (await handleLineEventCore(env, event)) || await aiFallback(env, event, text);
@@ -1077,7 +1079,8 @@ async function handleLineEvent(env, event) {
         // 沒有 @，但叫了「球經」（例如「球經你在嗎」）：開了 AI 的群組就可愛地回一句
         return /球經/.test(text) ? await aiChat(env, event, text) : null;
     }
-    const stripped = String(msg.text || '').replace(new RegExp('@' + BOT_NAME + '\\s*', 'g'), '').trim();
+    const stripped = String(msg.text || '').replace(new RegExp('@' + BOT_NAME + '\\s*', 'g'), '').trim()
+        .replace(/^(可愛)?球經[\s,，:：~～!！、]*/, '').trim();
     if (THANKS_WORDS_RE.test(stripped.replace(/\s+/g, ''))) return cuteThanks(stripped);
     const reply = stripped ? ((await handleLineEventCore(env, { ...event, message: { ...msg, text: stripped } })) || await aiFallback(env, event, stripped)) : null;
     // 只是 @ 我、或講的話我聽不懂：開了 AI 的群組讓 AI 用可愛的個性回一句；沒開就回固定的可愛句子
@@ -1111,15 +1114,63 @@ const AI_PROMPT = `你是羽球團 LINE 群組的小幫手。把一則群組訊�
 
 // 有人叫球經、但不是指令時的聊天回覆（只回一句話，不做任何事）
 const AI_CHAT_PROMPT = `你是「可愛球經」，丹尼斯羽球團 LINE 群組裡的小幫手，個性可愛、活潑、有點撒嬌，像團裡的小學妹。
-有人叫你或跟你聊天時，用繁體中文回一句話，30 個字以內，可以加一個 emoji。
+有人叫你或跟你聊天時，用繁體中文（台灣用字）回答，簡短自然，一般 1～2 句、60 個字以內，可以加一個 emoji。
 規則：
-- 你不知道今天誰報名、幾點、場地、禁用名單這些資料，不要編；被問到就說可以打「名單」「禁用名單」查。
+- 問今天誰報名、幾個人、幾點打、誰被禁用、天氣，就用【今天的資料】直接回答，要把人數、名字、時間、溫度講出來；資料裡沒有的不要編。
+- 跟羽球無關的問題（閒聊、常識、生活）也可以簡單回答；不確定的就說不太確定。
 - 對方像是要報名、取消、改時間，或問怎麼用，就照下面的指令簡單教他，想看全部打「功能」：
   報名打「+1」、幫別人報「名字+1」、明天的「明天+1」；取消打「-1」、幫別人「名字-1」；看誰報名打「名單」；
   排搶場地名單打「生通知」；改時間打「改 20:00」、幫別人「名字 改 20:00」；記點打「記點 名字」、看禁用打「禁用名單」；
   人不夠打「今天不成團」。不要說出這裡沒有的指令。
 - 不談政治、不罵人、不給個人資料；不知道就可愛地說不知道。
-只輸出要回的那一句話。`;
+只輸出要回的話。`;
+
+// 給 AI 的今天資料：報名、排好的時段、禁用中的卡；問天氣才去查天氣
+async function aiContext(env, text) {
+    const today = taipeiToday();
+    const wd = '日一二三四五六'[new Date(today + 'T00:00:00Z').getUTCDay()];
+    const lines = [`今天是 ${today}（週${wd}），現在台北時間 ${new Date(Date.now() + 8 * 3600e3).toISOString().slice(11, 16)}`];
+    try {
+        const players = await loadSitePlayers();
+        const nameOf = id => shortName((players.find(p => cardOf(p.id) === cardOf(id)) || {}).label || id);
+        const signups = await loadSignups(env, today);
+        lines.push(`今天報名 ${signups.length} 人：${signups.map(s => s.label ? shortName(s.label) : (s.rawName || s.displayName || '未知')).join('、') || '還沒有人'}`);
+        const tmr = await loadSignups(env, addDays(today, 1));
+        if (tmr.length) lines.push(`明天已報名 ${tmr.length} 人：${tmr.map(s => s.label ? shortName(s.label) : (s.rawName || '未知')).join('、')}`);
+        const notice = await kvGetJson(env, noticeKey(today), null);
+        if (notice) {
+            const parts = [];
+            if ((notice.head || []).length) parts.push(`18:30 人頭卡 ${notice.head.map(nameOf).join('、')}`);
+            for (const t of Object.keys(notice.slots || {}).sort()) if (notice.slots[t].length) parts.push(`${t} ${notice.slots[t].map(nameOf).join('、')}`);
+            lines.push(`今天排好的時段：${parts.join('；')}`);
+        } else lines.push('今天還沒生通知（還沒排時段）');
+        if (await kvGetJson(env, noGameKey(today), null)) lines.push('今天有人說不成團');
+        const bans = (await loadBanRecords(env)).filter(r => r.availDate > today && r.banDate <= today);
+        if (bans.length) lines.push(`禁用中：${bans.map(r => `${nameOf(r.playerId)}（${fmtMD(r.availDate)}可用）`).join('、')}`);
+    } catch (e) { /* 資料讀不到就少給一點 */ }
+    if (/(天氣|下雨|會不會雨|雨|氣溫|溫度|幾度|冷不冷|熱不熱|好冷|好熱|颱風|帶傘)/.test(text)) {
+        const w = await weatherSummary();
+        if (w) lines.push(w);
+    }
+    return lines.join('\n');
+}
+
+// 竹北（台元）天氣，Open-Meteo 免金鑰；查不到就不給
+const WEATHER_CODE = { 0: '晴', 1: '大致晴', 2: '多雲', 3: '陰', 45: '有霧', 48: '有霧', 51: '毛毛雨', 53: '毛毛雨', 55: '毛毛雨', 61: '小雨', 63: '下雨', 65: '大雨', 80: '陣雨', 81: '陣雨', 82: '大陣雨', 95: '雷雨', 96: '雷雨', 99: '雷雨' };
+async function weatherSummary() {
+    try {
+        const url = 'https://api.open-meteo.com/v1/forecast?latitude=24.84&longitude=121.01&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max&hourly=temperature_2m,precipitation_probability&timezone=Asia%2FTaipei&forecast_days=2';
+        const resp = await fetch(url, { cf: { cacheTtl: 900 } });
+        if (!resp.ok) return null;
+        const d = await resp.json();
+        const day = i => `${i ? '明天' : '今天'}${WEATHER_CODE[d.daily.weather_code[i]] || ''}，${Math.round(d.daily.temperature_2m_min[i])}～${Math.round(d.daily.temperature_2m_max[i])}°C，降雨機率 ${d.daily.precipitation_probability_max[i]}%`;
+        const eve = [18, 19, 20, 21].map(h => d.hourly.temperature_2m[h]);
+        const eveRain = Math.max(...[18, 19, 20, 21].map(h => d.hourly.precipitation_probability[h]));
+        return `竹北天氣（Open-Meteo）：${day(0)}；今晚打球時段 18～21 點約 ${Math.round(Math.min(...eve))}～${Math.round(Math.max(...eve))}°C、降雨機率 ${eveRain}%；${day(1)}`;
+    } catch (e) {
+        return null;
+    }
+}
 
 async function aiChat(env, event, text) {
     if (!env.AI || !text || text.length > 80) return null;
@@ -1127,13 +1178,13 @@ async function aiChat(env, event, text) {
     if (!id || !(await kvGetJson(env, KV_AI_CHATS, {}))[id]) return null;
     try {
         const out = await env.AI.run(AI_MODEL, {
-            messages: [{ role: 'system', content: AI_CHAT_PROMPT }, { role: 'user', content: text }],
-            max_tokens: 120, chat_template_kwargs: { enable_thinking: false },
+            messages: [{ role: 'system', content: AI_CHAT_PROMPT + '\n\n【今天的資料】\n' + await aiContext(env, text) + `\n跟你說話的人：${await nameOfUser(env, event.source && event.source.userId, event.source && (event.source.groupId || event.source.roomId))}` }, { role: 'user', content: text }],
+            max_tokens: 200, chat_template_kwargs: { enable_thinking: false },
         });
         let c = out && (out.response ?? (out.choices && out.choices[0] && out.choices[0].message && out.choices[0].message.content));
         if (typeof c !== 'string') return null;
         c = c.replace(/<think>[\s\S]*?<\/think>/g, '').trim().replace(/^["「『]|["」』]$/g, '').trim();
-        return c ? c.slice(0, 120) : null;
+        return c ? c.slice(0, 200) : null;
     } catch (e) {
         console.log('ai chat failed', e && e.message);
         return null;
