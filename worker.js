@@ -1,5 +1,6 @@
 /**
  * Cloudflare Worker - 台元健身中心會員查詢代理
+ * 部署：main 有新的 worker.js，Cloudflare Workers Builds 會自動部署（設定在 wrangler.toml）
  * 
  * 部署：Cloudflare Worker → Edit code → 貼上 → Deploy
  */
