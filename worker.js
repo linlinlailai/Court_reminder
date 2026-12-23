@@ -290,7 +290,7 @@ async function maybeClubCommand(rawEnv, env, event) {
                 chats[target.id] = true;
             } else delete chats[target.id];
             await kvPutJson(rawEnv, KV_AI_CHATS, chats);
-            return `好，${target.label}的 AI 小幫手${on ? '開了' : '關了'}${target.dm && on ? '（他私訊球經時，看不懂的話會請 AI 幫忙，也可以陪聊；會用到每天的 AI 額度）' : ''}`;
+            return `好，${target.label}${target.dm ? ' ' : '的 '}AI 小幫手${on ? '開了' : '關了'}${target.dm && on ? '（他私訊球經時，看不懂的話會請 AI 幫忙，也可以陪聊；會用到每天的 AI 額度）' : ''}`;
         }
         const rp = compact.match(/^(?:重設|清除|重置|忘記)密碼(.+)$/);
         if (rp) {
@@ -446,7 +446,7 @@ async function aiTargetByName(rawEnv, raw) {
     const clubHits = await findClubsByName(rawEnv, n);
     if (clubHits.length === 1) return { id: clubHits[0].gid, label: `「${clubHits[0].name}」` };
     if (clubHits.length > 1) return { err: await clubNameMiss(rawEnv, n) };
-    // 個人：丹尼斯名單上的名字（要已經綁定 LINE），或 LINE 名字（任何群組說過話的人）
+    // 個人：丹尼斯名單上的名字（已經綁定 LINE），或 LINE 名字（私訊過球經、或在任何群組說過話的人）
     const members = await kvGetJson(rawEnv, KV_MEMBERS, {});
     const r = resolveTargets(n, await loadSitePlayers(), await loadPinyin());
     if (r.cards.length > 1) return { err: r.lines[0] || `「${n}」有好幾位，請打全名` };
@@ -454,12 +454,19 @@ async function aiTargetByName(rawEnv, raw) {
         const uid = Object.keys(members).find(u => cardOf(members[u].playerId) === r.cards[0]);
         if (uid) return { id: uid, label: `${shortName(members[uid].label)}的私訊`, dm: true };
     }
+    // LINE 名字：先找完全一樣的（不管大小寫、空白、表情符號），沒有再找名字裡有這幾個字的
     const names = await kvGetJson(rawEnv, KV_NAMES, {});
-    const hits = Object.keys(names).filter(u => nameKey(names[u]) === nameKey(n));
+    const k = nameKey(n);
+    let hits = k ? Object.keys(names).filter(u => nameKey(names[u]) === k) : [];
+    if (!hits.length && k.length >= 2) hits = Object.keys(names).filter(u => nameKey(names[u]).includes(k));
     if (hits.length === 1) return { id: hits[0], label: `${names[hits[0]]}（LINE 名字）的私訊`, dm: true };
-    if (hits.length > 1) return { err: `LINE 名字叫「${n}」的有 ${hits.length} 位，請改打名單上的名字` };
-    if (r.cards.length === 1) return { err: `${n} 還沒綁定 LINE（要先在群組跟球經說過話），綁好才能開他的私訊 AI` };
-    return null;
+    if (hits.length > 1) {
+        const list = hits.slice(0, 10).map((u, i) => `${i + 1}. ${names[u]}${members[u] ? `（${shortName(members[u].label)}）` : ''}`).join('\n');
+        const same = new Set(hits.map(u => nameKey(names[u]))).size < hits.length;
+        return { err: `LINE 名字裡有「${n}」的有 ${hits.length} 位：\n${list}${hits.length > 10 ? '\n…' : ''}\n請打完整的 LINE 名字${same ? '；名字一模一樣的，請打他在名單上的名字' : ''}` };
+    }
+    if (r.cards.length === 1) return { err: `名單上的 ${n} 還沒配對到 LINE。請他先私訊球經說一句話（或在群組說話），再打「開啟AI 他的LINE名字」` };
+    return { err: `找不到「${n}」。如果是個人，請他先私訊球經說一句話，我才認得他的 LINE 名字；也可以打球團名字或「丹尼斯」` };
 }
 async function aiListText(rawEnv) {
     const chats = await kvGetJson(rawEnv, KV_AI_CHATS, {});
@@ -2773,9 +2780,21 @@ async function adminPairLines(env, text) {
     const pending = await kvGetJson(env, KV_PENDING, {});
     const unknown = await kvGetJson(env, KV_UNKNOWN, {});
     const out = [];
-    for (const line of text.split(/\n+/)) {
-        const m = line.match(/^\s*(.+?)\s*[=＝]\s*(.+?)\s*$/);
-        if (!m) continue;
+    const rows = text.split(/\n+/).map(l => l.trim()).filter(Boolean);
+    // 一行剛好一個「=」、兩邊都有字，才算配對；分隔線（====）、說明裡的「LINE名字=名字」、有 → 的說明行都不算
+    const pairOf = line => {
+        if (/→|->/.test(line)) return null;
+        const m = line.match(/^([^=＝]+?)\s*[=＝]\s*([^=＝]+)$/);
+        if (!m) return null;
+        const a = m[1].trim(), b = m[2].trim();
+        if (!/[\p{L}\p{N}]/u.test(a) || !/[\p{L}\p{N}]/u.test(b)) return null;
+        if (/^line\s*名字$/i.test(a) && /^(名字|網站上的名字|球員名字)$/.test(b)) return null;
+        return [line, a, b];
+    };
+    const pairs = rows.map(pairOf).filter(Boolean);
+    // 大部分不是配對的訊息（例如貼了一整份說明）就不當成配對，不回一堆找不到
+    if (!pairs.length || pairs.length * 2 < rows.length) return null;
+    for (const m of pairs) {
         const lineName = m[1];
         const lower0 = lineName.toLowerCase();
         if (/^(不是球員|不用配|略過)$/.test(m[2])) {
