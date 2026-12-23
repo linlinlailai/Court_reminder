@@ -1023,13 +1023,111 @@ const HELP_TEXT = '我是可愛球經 🏸 我會這些：\n' +
 async function handleLineEvent(env, event) {
     const msg = event && event.message;
     if (!msg || msg.type !== 'text') return await handleLineEventCore(env, event);
+    const aiToggle = await maybeToggleAi(env, event);
+    if (aiToggle) return aiToggle;
     const mentioned = (msg.mention && (msg.mention.mentionees || []).some(m => m.isSelf)) || String(msg.text || '').includes('@' + BOT_NAME);
-    if (!mentioned) return await handleLineEventCore(env, event);
+    if (!mentioned) return (await handleLineEventCore(env, event)) || await aiFallback(env, event, String(msg.text || '').trim());
     const stripped = String(msg.text || '').replace(new RegExp('@' + BOT_NAME + '\\s*', 'g'), '').trim();
     if (THANKS_WORDS_RE.test(stripped.replace(/\s+/g, ''))) return cuteThanks(stripped);
-    const reply = stripped ? await handleLineEventCore(env, { ...event, message: { ...msg, text: stripped } }) : null;
+    const reply = stripped ? ((await handleLineEventCore(env, { ...event, message: { ...msg, text: stripped } })) || await aiFallback(env, event, stripped)) : null;
     // 只是 @ 我、或講的話我聽不懂：回一句可愛的，告訴大家打「功能」看我會什麼
     return reply || (pickOne(CUTE_HELLO) + '\n（想看我會什麼，打「@可愛球經 功能」）');
+}
+
+// === AI 小幫手（Cloudflare Workers AI）===
+// 規則看不懂的訊息才交給 AI，AI 只能把它翻成 bot 本來就會的指令（+1、-1、名字+1、名字-1、名單、生通知、名字 改 時間），
+// 再照原本的規則去做，回覆會寫「🤖 我理解成「…」」讓大家看得出它怎麼理解的。
+// 要團主在那個群組（或私訊）打「開啟AI」才會用，「關閉AI」關掉；開了哪些聊天室存在 KV line_ai_chats。
+const KV_AI_CHATS = 'line_ai_chats';
+const AI_MODEL = '@cf/qwen/qwen3.8-27b';
+const AI_PROMPT = `你是羽球團 LINE 群組的小幫手。把一則群組訊息轉成 JSON：{"action":"none|plus|minus|proxy_plus|proxy_minus|list|notice|move","names":[],"time":"","day":"today|tomorrow"}
+- plus：說話的人自己要來打球
+- minus：說話的人自己不來了
+- proxy_plus / proxy_minus：幫別人報名／取消，names 放那些人的名字（照原文寫，不要翻譯）；說話的人自己也一起的話，names 加一個 "我"
+- list：問誰報名、幾個人
+- notice：要排名單、產生搶場地通知
+- move：把 names 的人改到 time（24 小時制 HH:MM；晚上的 7 點是 19:00、八點半是 20:30）；改自己的時間 names 放 []
+- day：講「明天」才是 tomorrow，其他都是 today
+- 聊天、問別的事、不確定，一律 none
+例子：
+「我也要」→{"action":"plus","names":[],"time":"","day":"today"}
+「冠勳說他也要來」→{"action":"proxy_plus","names":["冠勳"],"time":"","day":"today"}
+「我跟裕生都可以」→{"action":"proxy_plus","names":["我","裕生"],"time":"","day":"today"}
+「富翔跟顯德今天不行」→{"action":"proxy_minus","names":["富翔","顯德"],"time":"","day":"today"}
+「我7點到不了 改8點好了」→{"action":"move","names":[],"time":"20:00","day":"today"}
+「有人要吃宵夜嗎」→{"action":"none","names":[],"time":"","day":"today"}
+只輸出 JSON。`;
+
+function chatIdOf(event) {
+    const src = (event && event.source) || {};
+    return src.groupId || src.roomId || src.userId || null;
+}
+
+// 團主打「開啟AI」「關閉AI」（前面可以加「球經」）
+async function maybeToggleAi(env, event) {
+    const t = String((event.message && event.message.text) || '').replace(/@可愛球經|\s+/g, '');
+    const m = t.match(/^(?:可愛)?(?:球經)?(開啟|打開|關閉|關掉)ai(?:小幫手)?$/i);
+    if (!m) return null;
+    const userId = event.source && event.source.userId;
+    if (!(await isAdmin(env, userId))) return '只有團主可以開關 AI 小幫手';
+    const id = chatIdOf(event);
+    const chats = await kvGetJson(env, KV_AI_CHATS, {});
+    if (/開啟|打開/.test(m[1])) {
+        if (!env.AI) return 'AI 還沒接上（Cloudflare 的 AI 設定還沒部署），先不能開';
+        chats[id] = true;
+        await kvPutJson(env, KV_AI_CHATS, chats);
+        return '🤖 AI 小幫手開了：規則看不懂的訊息，我會試著理解，回覆前面會寫「我理解成…」，不對就照原本的指令再打一次';
+    }
+    delete chats[id];
+    await kvPutJson(env, KV_AI_CHATS, chats);
+    return 'AI 小幫手關掉了，回到只認固定說法';
+}
+
+async function aiFallback(env, event, text) {
+    if (!env.AI || !text || text.length < 2 || text.length > 60 || /https?:\/\//.test(text)) return null;
+    if (!/[A-Za-z\u4e00-\u9fff]/.test(text)) return null;
+    const id = chatIdOf(event);
+    if (!id || !(await kvGetJson(env, KV_AI_CHATS, {}))[id]) return null;
+    let intent;
+    try {
+        const out = await env.AI.run(AI_MODEL, {
+            messages: [{ role: 'system', content: AI_PROMPT }, { role: 'user', content: text }],
+            max_tokens: 200, chat_template_kwargs: { enable_thinking: false },
+        });
+        let c = out && (out.response ?? (out.choices && out.choices[0] && out.choices[0].message && out.choices[0].message.content));
+        if (typeof c !== 'string') c = JSON.stringify(c || {});
+        const j = c.match(/\{[\s\S]*\}/);
+        intent = j ? JSON.parse(j[0]) : null;
+    } catch (e) {
+        console.log('ai failed', e && e.message);
+        return null;
+    }
+    const canon = intentToCommand(intent);
+    if (!canon) return null;
+    const msg = event.message;
+    const reply = await handleLineEventCore(env, { ...event, message: { ...msg, id: msg.id ? `${msg.id}_ai` : msg.id, text: canon } });
+    const lead = `🤖 我理解成「${canon.replace(/\n/g, '，')}」`;
+    if (!reply) return `${lead}，但沒辦到（可能名字對不到），請用指令再打一次`;
+    return Array.isArray(reply) ? [`${lead}\n${reply[0]}`, ...reply.slice(1)] : `${lead}\n${reply}`;
+}
+
+// AI 的結果只能變成這幾種固定指令，名字和時間都要過一次檢查
+function intentToCommand(it) {
+    if (!it || typeof it !== 'object') return null;
+    const names = (Array.isArray(it.names) ? it.names : []).map(n => String(n).replace(/[+\-＋－,，、\n\r]/g, '').trim())
+        .filter(n => n && n.length <= 12).slice(0, 8);
+    const tmr = it.day === 'tomorrow' ? '明天' : '';
+    const time = /^\d{1,2}:\d{2}$/.test(String(it.time || '')) ? it.time : null;
+    switch (it.action) {
+        case 'plus': return `${tmr}+1`;
+        case 'minus': return `${tmr}-1`;
+        case 'proxy_plus': return names.length ? (names.length === 1 && names[0] === '我' ? `${tmr}+1` : `${names.join(' ')} ${tmr}+1`) : null;
+        case 'proxy_minus': return names.length ? names.map(n => n === '我' ? `${tmr}-1` : `${n}${tmr}-1`).join('，') : null;
+        case 'list': return '名單';
+        case 'notice': return '生通知';
+        case 'move': return time ? (names.length && !(names.length === 1 && names[0] === '我') ? `${names.join(' ')} 改 ${time}` : `改${time}`) : null;
+        default: return null;
+    }
 }
 
 async function handleLineEventCore(env, event) {
