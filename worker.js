@@ -1008,7 +1008,7 @@ const HELP_TEXT = '我是可愛球經 🏸 我會這些：\n' +
     '\n【排場地】\n' +
     '• 生通知（或排名單）：排好搶場地名單，18:30 自動排兩張可用的人頭卡，並自動設成禁用\n' +
     '• 排到的時間不行：說「這時間我不行」「要更晚」或「7:30可以」，我幫你換（14:00 後換的，記得在時段前一小時打給場館改）\n' +
-    '• 幫別人排時間：「Roger 改 20:00」「把富翔換到7:30」，還沒排進去的也可以直接排\n' +
+    '• 幫別人排時間：「Roger 改 20:00」「把富翔換到7:30」，還沒排進去的也可以直接排；那個時段滿了就跟沒指定時間的人對調，空出來只剩一位的時段會從後面找人往前補，補不了我會提醒\n' +
     '• 直接貼改好的名單（時段＋卡號），我會照那份排\n' +
     '\n【記點】\n' +
     '• 記點 名字（或禁用 名字）：今天起禁用，第 8 天可再用（可加日期，例如「記點 裕生 12/21」）\n' +
@@ -1907,7 +1907,7 @@ async function buildNotice(env, fresh = false) {
         if (t) { slots[t].push(p.id); placed.add(p.id); } else overflow.push(p);
     }
     const head = pair.map(p => p.id);
-    await kvPutJson(env, noticeKey(today), { slots, head });
+    await kvPutJson(env, noticeKey(today), { slots, head, pinned: (prev && prev.pinned) || [] });
     const notice = renderNotice(head, slots);
     const fillerNames = fillers.map(id => (players.find(p => p.id === id) || {}).label || id);
 
@@ -2186,13 +2186,11 @@ async function maybeProxyReschedule(env, text) {
     const curId = Object.values(state.slots).flat().find(id => cardOf(id) === cardOf(player.id));
     const current = curId ? Object.keys(state.slots).find(t => state.slots[t].includes(curId)) : null;
     if (current === target) return `${name} 本來就排在 ${target} 了 👌`;
-    if ((state.slots[target] || []).length >= PER_SLOT) return `${target} 已經有兩位了（${state.slots[target].map(id => shortName((site.players.find(p => p.id === id) || {}).label || id)).join('、')}），沒幫 ${name} 改`;
-    if (current) state.slots[current] = state.slots[current].filter(id => id !== curId);
-    (state.slots[target] = state.slots[target] || []).push(curId || player.id);
+    const res = moveInNotice(state, curId || player.id, current, target, times, site.players);
+    if (!res.ok) return res.msg;
     await kvPutJson(env, noticeKey(today), state);
-    const lonely = current && state.slots[current].length === 1 ? `（${current} 剩一位）` : '';
-    const head = current ? `已幫 ${name} 從 ${current} 改到 ${target}${lonely}` : `已把 ${name} 排進 ${target}`;
-    return [tidy(head) + (current ? callGymReminder(current, target) : '') + soundNote, renderNotice(state.head || [], state.slots, state.courts)];
+    const head = current ? `已幫 ${name} 從 ${current} 改到 ${target}` : `已把 ${name} 排進 ${target}`;
+    return [tidy([head, ...res.notes].join('\n')) + (current ? callGymReminder(current, target) : '') + soundNote, renderNotice(state.head || [], state.slots, state.courts)];
 }
 
 async function maybeReschedule(env, userId, text) {
@@ -2214,22 +2212,69 @@ async function maybeReschedule(env, userId, text) {
     else if (LATER_WORDS.test(text)) { target = times.find(t => t > (mentioned[0] || current)); mode = 'later'; }
     else return null;
 
-    const name = me.label;
+    const name = shortName(me.label);
     if (!target) return `${name}：${current} 之後已經沒有時段了，請團主調整`;
     if (target === current) return null;
     let dest;
     if (mode === 'exact') {
-        if ((state.slots[target] || []).length >= PER_SLOT) return `${name}：${target} 已經有兩位了，沒幫你改，請團主調整`;
         dest = target;
     } else {
-        dest = times.find(t => t >= target && (state.slots[t] || []).length < PER_SLOT);
-        if (!dest) return `${name}：${current} 之後的時段都滿了，沒幫你改，請團主調整`;
+        // 要更晚：先找後面有空位的時段，都滿了就跟下一個時段的人對調
+        dest = times.find(t => t >= target && (state.slots[t] || []).length < PER_SLOT) || target;
     }
-    state.slots[current] = state.slots[current].filter(id => id !== myId);
-    (state.slots[dest] = state.slots[dest] || []).push(myId);
+    const res = moveInNotice(state, myId, current, dest, times, site.players);
+    if (!res.ok) return `${name}：${res.msg}`;
     await kvPutJson(env, noticeKey(today), state);
-    const lonely = state.slots[current].length === 1 ? `（${current} 剩一位）` : '';
-    return [`已幫 ${name} 從 ${current} 改到 ${dest}${lonely}` + callGymReminder(current, dest), renderNotice(state.head || [], state.slots, state.courts)];
+    return [tidy([`已幫 ${name} 從 ${current} 改到 ${dest}`, ...res.notes].join('\n')) + callGymReminder(current, dest), renderNotice(state.head || [], state.slots, state.courts)];
+}
+
+// 把一個人移到 dest（current 是他原本的時段，還沒排就是 null），再補位，讓每個時段盡量都有兩位（兩位才能租場）
+// - dest 已經滿兩位：跟 dest 裡沒指定過時間的人對調（還沒排的人就不能對調，直接說滿了）
+// - 移走之後剩一位的時段：從後面時段找沒指定過時間的人往前補，後面又空出來的再繼續往前補
+// - 說過「這時間不行／改幾點」的人（pinned）不會被拉去補位
+// 回傳 { ok, msg } 或 { ok: true, notes: [...] }，notes 是誰被對調、誰去補位、哪個時段還差一位
+function moveInNotice(state, id, current, dest, times, players) {
+    const nm = x => shortName((players.find(p => p.id === x || cardOf(p.id) === cardOf(x)) || {}).label || x);
+    state.slots = state.slots || {};
+    const pinned = new Set(state.pinned || []);
+    const notes = [];
+    const destList = state.slots[dest] || [];
+    if (destList.length >= PER_SLOT) {
+        const swap = [...destList].reverse().find(x => !pinned.has(x));
+        if (!current || !swap) return { ok: false, msg: `${dest} 已經有兩位了（${destList.map(nm).join('、')}），沒有改` };
+        state.slots[dest] = destList.map(x => x === swap ? id : x);
+        state.slots[current] = state.slots[current].map(x => x === id ? swap : x);
+        notes.push(`${nm(swap)} 換到 ${current}`);
+    } else {
+        if (current) state.slots[current] = state.slots[current].filter(x => x !== id);
+        state.slots[dest] = [...destList, id];
+    }
+    pinned.add(id);
+    state.pinned = [...pinned];
+    notes.push(...refillSlots(state, times, nm));
+    return { ok: true, notes };
+}
+
+// 只有一位的時段，從後面時段拉一位沒指定時間的人來補；最後還是只有一位的時段提醒一下
+function refillSlots(state, times, nm) {
+    const pinned = new Set(state.pinned || []);
+    const notes = [];
+    const order = times.filter(t => t >= FIRST_PLAYER_SLOT);
+    for (let i = 0; i < order.length; i++) {
+        const t = order[i];
+        while ((state.slots[t] || []).length === 1) {
+            // 優先找後面「也只有一位」的時段（兩個單獨的併成一組），沒有再從最近的時段拉
+            const later = order.slice(i + 1).filter(u => (state.slots[u] || []).some(x => !pinned.has(x)));
+            const from = later.find(u => state.slots[u].length === 1) || later[0];
+            if (!from) break;
+            const who = state.slots[from].filter(x => !pinned.has(x)).pop();
+            state.slots[from] = state.slots[from].filter(x => x !== who);
+            state.slots[t].push(who);
+            notes.push(`${nm(who)} 從 ${from} 往前補到 ${t}`);
+        }
+    }
+    for (const t of order) if ((state.slots[t] || []).length === 1) notes.push(`⚠️ ${t} 只有 ${nm(state.slots[t][0])} 一位，還差一位才能租場（打「名字 改 ${t.replace(/^1(\d)/, (m, d) => String(Number('1' + d) - 12))}」補）`);
+    return notes;
 }
 
 // 14:00 起大家就打電話約場地了，之後改時間要提醒：在時段前一小時打去場館改
