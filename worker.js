@@ -1516,6 +1516,9 @@ const CUTE_SHY = [
 ];
 // 看對方講什麼回什麼：早安回早安、謝謝回不客氣、誇獎回害羞
 function cuteThanks(compact) {
+    const c = String(compact || '').replace(/^@?(可愛)?球經/, '').replace(/(可愛)?球經$/, '');
+    if (/^(你好|妳好|哈囉|嗨|hi|hello)/i.test(c)) return pickOne(['你好呀～ 👋 今天要打球嗎？', '嗨嗨 😊 有事叫我喔', '哈囉～ 球經在這裡 🏸']);
+    compact = c || compact;
     if (/早安/.test(compact)) return pickOne(['早安～ ☀️ 今天要打球嗎？', '早呀 😊', '早安 🏸 今天也要元氣滿滿']);
     if (/午安/.test(compact)) return pickOne(['午安～ 🍱', '午安 😊 吃飽了嗎']);
     if (/晚安/.test(compact)) return pickOne(['晚安 🌙 好好休息', '晚安～ 明天見 👋']);
@@ -1704,7 +1707,8 @@ function clubTopicText(key) {
             '• 改資料要這團的密碼；跟我在群組說話不用' + (c.organizerName ? `\n• 忘記密碼找${c.organizerName}` : ''),
         ai: !scope().club ? '🤖 AI說明\n' +
             '• 開了 AI 的群組，報名、取消、改時間的說法不標準時，我會請 AI 幫忙看，回覆前面會寫「我理解成…」\n' +
-            '• 叫「球經」問問題，我會照今天的報名和名單回答\n' +
+            '• 叫「球經」問問題，我會照今天的報名和名單回答，也看得懂你回覆的是哪一句\n' +
+            '• 沒叫我也可能回：有人在群組問大家問題、或回覆我說的話，我覺得幫得上忙才回（10 分鐘最多插一次話）\n' +
             '• AI 不會幫人記點\n' +
             `• 開關 AI 只有${DEFAULT_GROUP_CONFIG.organizerName}可以` : '🤖 AI說明\n' +
             '• 人頭卡的說法不標準時，我會請 AI 幫忙看，回覆前面會寫「我理解成…」，理解錯就換個說法再講一次\n' +
@@ -1760,7 +1764,7 @@ const HELP_TEXT = '我是可愛球經 🏸 我會這些：\n' +
     '\n【不成團】\n' +
     '• 今天不成團／流團／滅團：取消今天人頭卡的記點\n' +
     '• 恢復成團：記回去\n' +
-    '\n名字打中文名、英文名、綽號或卡號都可以，同音字也認得。打「功能」可以再看一次這張表。有問題找韋伶～';
+    '\n名字打中文名、英文名、綽號或卡號都可以，同音字也認得。打「全部功能」可以再看一次這張表（「功能」是簡短版）。有問題找韋伶～';
 
 async function handleLineEvent(env, event) {
     const msg = event && event.message;
