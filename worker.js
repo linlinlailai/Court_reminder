@@ -1134,7 +1134,9 @@ async function aiContext(env, text) {
         const players = await loadSitePlayers();
         const nameOf = id => shortName((players.find(p => cardOf(p.id) === cardOf(id)) || {}).label || id);
         const signups = await loadSignups(env, today);
-        lines.push(`今天報名 ${signups.length} 人：${signups.map(s => s.label ? shortName(s.label) : (s.rawName || s.displayName || '未知')).join('、') || '還沒有人'}`);
+        lines.push(`今天在群組 +1 的 ${signups.length} 人：${signups.map(s => s.label ? shortName(s.label) : (s.rawName || s.displayName || '未知')).join('、') || '還沒有人'}`);
+        const extra = await placedWithoutSignup(env, today, signups);
+        if (extra.length) lines.push(`另外排進時段、沒 +1 但也會來打的：${extra.map(e => shortName(e.label)).join('、')}（所以今天共 ${signups.length + extra.length} 人）`);
         const tmr = await loadSignups(env, addDays(today, 1));
         if (tmr.length) lines.push(`明天已報名 ${tmr.length} 人：${tmr.map(s => s.label ? shortName(s.label) : (s.rawName || '未知')).join('、')}`);
         const notice = await kvGetJson(env, noticeKey(today), null);
@@ -2015,10 +2017,34 @@ async function removePlayerSignups(env, player, date = null) {
     return keys.length;
 }
 
+// 排進今天時段、但沒在群組 +1 的人（例如有人貼了名單、或被改時間排進去的），人頭卡不算
+async function placedWithoutSignup(env, day, signups) {
+    const notice = await kvGetJson(env, noticeKey(day), null);
+    if (!notice) return [];
+    const players = await loadSitePlayers();
+    const signed = new Set(signups.map(s => s.playerId && cardOf(s.playerId)).filter(Boolean));
+    const out = [];
+    for (const t of Object.keys(notice.slots || {}).sort()) {
+        for (const id of notice.slots[t] || []) {
+            const card = cardOf(id);
+            const p = players.find(x => cardOf(x.id) === card);
+            if (signed.has(card) || (p && p.headCard) || out.some(o => o.card === card)) continue;
+            out.push({ card, label: p ? p.label : id, slot: t });
+        }
+    }
+    return out;
+}
+
 async function lineListSignups(env) {
-    const list = await loadSignups(env, taipeiToday());
-    if (list.length === 0) return '今天還沒有人報名';
-    return `今天報名 ${list.length} 人：\n` + list.map(s => s.label || (s.rawName ? `${s.rawName}（名字對不到）` : `${s.displayName || 'LINE 用戶'}（未綁定）`)).join('\n');
+    const day = taipeiToday();
+    const list = await loadSignups(env, day);
+    const extra = await placedWithoutSignup(env, day, list);
+    if (list.length === 0 && extra.length === 0) return '今天還沒有人報名';
+    const lines = [`今天報名 ${list.length} 人：`, ...list.map(s => s.label || (s.rawName ? `${s.rawName}（名字對不到）` : `${s.displayName || 'LINE 用戶'}（未綁定）`))];
+    if (extra.length) {
+        lines.push('', `名單上另外還有 ${extra.length} 人（排進時段、沒在群組 +1）：`, ...extra.map(e => `${e.label}（${e.slot}）`), '', `共 ${list.length + extra.length} 人`);
+    }
+    return lines.join('\n');
 }
 
 // === 網站用的 API ===
