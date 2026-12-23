@@ -332,7 +332,7 @@ async function clubOnJoin(rawEnv, event) {
     const gid = src.groupId || src.roomId;
     if (!gid) return null;
     const existing = await findClubByGroup(rawEnv, gid);
-    // 這個群組是不是主群組（丹尼斯）：主群組還沒記下來時，照群組名稱和人數判斷（跟平常認主群組一樣）；
+    // 這個群組是不是主群組（丹尼斯）：看記下來的群組 ID；還沒記下來時，群組名稱有「丹尼斯」才是（mainGroupId 會記下它的 ID）；
     // 查不到 LINE 的話 mainGroupId 會當成主群組，這時就照原本打招呼，不開新團
     const main = existing ? null : await mainGroupId(rawEnv, gid);
     if (!existing && gid === main) return null;
@@ -343,7 +343,6 @@ async function clubOnJoin(rawEnv, event) {
             const r = await fetch(`https://api.line.me/v2/bot/group/${gid}/summary`, { headers: { Authorization: `Bearer ${rawEnv.LINE_CHANNEL_ACCESS_TOKEN}` } });
             if (r.ok) name = String((await r.json()).groupName || '').trim();
         } catch (e) { /* 拿不到群組名稱就用預設 */ }
-        if (/丹尼斯/.test(name)) return null;
         name = name.slice(0, 30) || '新球團';
         const code = newClubCode();
         await kvPutJson(rawEnv, CLUB_KEY_PREFIX + code, { gid, name, at: new Date().toISOString() });
@@ -1075,7 +1074,8 @@ function scopedKV(kv, prefix, shouldScope = k => SCOPED_KEY_RE.test(k)) {
     };
 }
 
-// 主群組：記在 KV line_main_group。還沒記的話，群組名稱有「丹尼斯」或人數 10 人以上的群組就是主群組（測試群組只有兩三個人）
+// 主群組：記在 KV line_main_group（LINE 群組 ID），記下來之後只看 ID。還沒記的話，群組名稱有「丹尼斯」的就是主群組並記下它的 ID；
+// 也可以由韋伶在丹尼斯群組打「設為主群組」直接記。其他 ID 都是別的群組。
 async function mainGroupId(env, gid) {
     const main = await env.BALL_KV.get(KV_MAIN_GROUP);
     if (main || !gid) return main;
@@ -1084,10 +1084,8 @@ async function mainGroupId(env, gid) {
     try {
         const r = await fetch(`https://api.line.me/v2/bot/group/${gid}/summary`, auth);
         const name = r.ok ? ((await r.json()).groupName || '') : '';
-        let isMain = /丹尼斯/.test(name);
-        const c = isMain ? null : await fetch(`https://api.line.me/v2/bot/group/${gid}/members/count`, auth);
-        if (!isMain) isMain = c.ok && ((await c.json()).count || 0) >= 10;
-        asked = r.ok || (c && c.ok);
+        const isMain = /丹尼斯/.test(name);
+        asked = r.ok;
         if (isMain) { await env.BALL_KV.put(KV_MAIN_GROUP, gid); return gid; }
     } catch (e) { /* 下面處理 */ }
     // LINE 查不到這個群組（兩個都失敗）：先照舊當主群組用、不記下來，下次再查，免得真的群組的報名跑到別的地方
