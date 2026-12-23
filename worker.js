@@ -1122,11 +1122,12 @@ const AI_CHAT_PROMPT = `你是「可愛球經」，丹尼斯羽球團 LINE 群�
   報名打「+1」、幫別人報「名字+1」、明天的「明天+1」；取消打「-1」、幫別人「名字-1」；看誰報名打「名單」；
   排搶場地名單打「生通知」；改時間打「改 20:00」、幫別人「名字 改 20:00」；記點打「記點 名字」、看禁用打「禁用名單」；
   人不夠打「今天不成團」。不要說出這裡沒有的指令。
+- 不要說「團長」「團主」；管理球經的人用【今天的資料】裡的名字稱呼。
 - 不談政治、不罵人、不給個人資料；不知道就可愛地說不知道。
 只輸出要回的話。`;
 
 // 給 AI 的今天資料：報名、排好的時段、禁用中的卡；問天氣才去查天氣
-async function aiContext(env, text) {
+async function aiContext(env, text, userId = null) {
     const today = taipeiToday();
     const wd = '日一二三四五六'[new Date(today + 'T00:00:00Z').getUTCDay()];
     const lines = [`今天是 ${today}（週${wd}），現在台北時間 ${new Date(Date.now() + 8 * 3600e3).toISOString().slice(11, 16)}`];
@@ -1148,6 +1149,18 @@ async function aiContext(env, text) {
         const bans = (await loadBanRecords(env)).filter(r => r.availDate > today && r.banDate <= today);
         if (bans.length) lines.push(`禁用中：${bans.map(r => `${nameOf(r.playerId)}（${fmtMD(r.availDate)}可用）`).join('、')}`);
     } catch (e) { /* 資料讀不到就少給一點 */ }
+    const admin = await adminName();
+    lines.push(`管理球經的人是${admin}（她不是團長；提到她就叫「${admin}」，絕對不要說「團長」或「團主」）`);
+    if (/(用量|額度|neuron|token|撐多久|剩多少|還剩|夠不夠用|夠用嗎|用完|免費)/i.test(text)) {
+        if (await isAdmin(env, userId)) {
+            const cur = await kvGetJson(env, 'line_ai_usage:' + new Date().toISOString().slice(0, 10), { calls: 0, neurons: 0, tokens: 0 });
+            const per = cur.calls ? cur.neurons / cur.calls : 25;
+            const left = Math.max(0, AI_FREE_NEURONS - cur.neurons);
+            lines.push(`AI 用量（只有${admin}能看，現在問的就是她）：今天用了 ${cur.calls} 次、約 ${Math.round(cur.neurons)} / ${AI_FREE_NEURONS} neurons，還剩約 ${Math.round(left)}，大概還能回 ${Math.floor(left / per)} 次；每天台北早上 8 點重算`);
+        } else {
+            lines.push(`AI 用量只有${admin}能看，問的人不是她，就說要問${admin}`);
+        }
+    }
     if (/(天氣|下雨|會不會雨|雨|氣溫|溫度|幾度|冷不冷|熱不熱|好冷|好熱|颱風|帶傘)/.test(text)) {
         const w = await weatherSummary();
         if (w) lines.push(w);
@@ -1178,7 +1191,7 @@ async function aiChat(env, event, text) {
     if (!id || !(await kvGetJson(env, KV_AI_CHATS, {}))[id]) return null;
     try {
         const out = await aiRun(env, {
-            messages: [{ role: 'system', content: AI_CHAT_PROMPT + '\n\n【今天的資料】\n' + await aiContext(env, text) + `\n跟你說話的人：${await nameOfUser(env, event.source && event.source.userId, event.source && (event.source.groupId || event.source.roomId))}` }, { role: 'user', content: text }],
+            messages: [{ role: 'system', content: AI_CHAT_PROMPT + '\n\n【今天的資料】\n' + await aiContext(env, text, event.source && event.source.userId) + `\n跟你說話的人：${await nameOfUser(env, event.source && event.source.userId, event.source && (event.source.groupId || event.source.roomId))}` }, { role: 'user', content: text }],
             max_tokens: 200, chat_template_kwargs: { enable_thinking: false },
         });
         let c = out && (out.response ?? (out.choices && out.choices[0] && out.choices[0].message && out.choices[0].message.content));
