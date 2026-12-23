@@ -1177,7 +1177,7 @@ async function aiChat(env, event, text) {
     const id = chatIdOf(event);
     if (!id || !(await kvGetJson(env, KV_AI_CHATS, {}))[id]) return null;
     try {
-        const out = await env.AI.run(AI_MODEL, {
+        const out = await aiRun(env, {
             messages: [{ role: 'system', content: AI_CHAT_PROMPT + '\n\n【今天的資料】\n' + await aiContext(env, text) + `\n跟你說話的人：${await nameOfUser(env, event.source && event.source.userId, event.source && (event.source.groupId || event.source.roomId))}` }, { role: 'user', content: text }],
             max_tokens: 200, chat_template_kwargs: { enable_thinking: false },
         });
@@ -1197,8 +1197,35 @@ function chatIdOf(event) {
 }
 
 // 團主打「開啟AI」「關閉AI」（前面可以加「球經」）
+// 每次叫 AI 都記下用量（Cloudflare 免費額度每天 10,000 neurons，UTC 00:00 = 台北早上 8 點重算）
+const AI_FREE_NEURONS = 10000;
+async function aiRun(env, input) {
+    const out = await env.AI.run(AI_MODEL, input);
+    try {
+        const u = (out && out.usage) || {};
+        const key = 'line_ai_usage:' + new Date().toISOString().slice(0, 10);
+        const cur = await kvGetJson(env, key, { calls: 0, neurons: 0, tokens: 0 });
+        cur.calls += 1;
+        cur.neurons += Number(u.neurons) || 0;
+        cur.tokens += Number(u.total_tokens) || 0;
+        await env.BALL_KV.put(key, JSON.stringify(cur), { expirationTtl: 86400 * 3 });
+    } catch (e) { /* 記不到不影響回覆 */ }
+    return out;
+}
+
+async function aiUsageText(env) {
+    const cur = await kvGetJson(env, 'line_ai_usage:' + new Date().toISOString().slice(0, 10), { calls: 0, neurons: 0, tokens: 0 });
+    const per = cur.calls ? cur.neurons / cur.calls : 25;
+    const left = Math.max(0, AI_FREE_NEURONS - cur.neurons);
+    return `🤖 球經今天用 AI ${cur.calls} 次，約 ${Math.round(cur.neurons)} / ${AI_FREE_NEURONS.toLocaleString('en-US')} neurons（${cur.tokens} tokens）\n還剩約 ${Math.round(left)}，大概還能回 ${Math.floor(left / per)} 次\n每天早上 8 點重算；這裡只算球經自己的用量`;
+}
+
 async function maybeToggleAi(env, event) {
     const t = String((event.message && event.message.text) || '').replace(/@可愛球經|\s+/g, '');
+    if (/^(?:可愛)?(?:球經)?ai(?:用量|額度|token|tokens|剩多少|還剩多少)[?？]?$/i.test(t)) {
+        if (!(await isAdmin(env, event.source && event.source.userId))) return '只有團主可以看 AI 用量';
+        return aiUsageText(env);
+    }
     const m = t.match(/^(?:可愛)?(?:球經)?(開啟|打開|關閉|關掉)ai(?:小幫手)?$/i);
     if (!m) return null;
     const userId = event.source && event.source.userId;
@@ -1223,7 +1250,7 @@ async function aiFallback(env, event, text) {
     if (!id || !(await kvGetJson(env, KV_AI_CHATS, {}))[id]) return null;
     let intent;
     try {
-        const out = await env.AI.run(AI_MODEL, {
+        const out = await aiRun(env, {
             messages: [{ role: 'system', content: AI_PROMPT }, { role: 'user', content: text }],
             max_tokens: 200, chat_template_kwargs: { enable_thinking: false },
         });
