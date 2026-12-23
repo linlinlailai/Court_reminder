@@ -423,6 +423,13 @@ async function botStillInGroup(rawEnv, gid) {
         return !(r.status === 404 || r.status === 403);
     } catch (e) { return true; }
 }
+// 確定還在（LINE 回 200）才算；連不上就不算
+async function botSurelyInGroup(rawEnv, gid) {
+    try {
+        const r = await fetch(`https://api.line.me/v2/bot/group/${gid}/summary`, { headers: { Authorization: `Bearer ${rawEnv.LINE_CHANNEL_ACCESS_TOKEN}` } });
+        return r.ok;
+    } catch (e) { return false; }
+}
 const mdOf = iso => { const d = new Date(new Date(iso).getTime() + 8 * 3600 * 1000); return `${d.getUTCMonth() + 1}/${d.getUTCDate()}`; };
 
 // === 誰可以用 AI：只有韋伶私訊球經能開關（群組、球團、個人私訊都是）===
@@ -562,7 +569,16 @@ export default {
         if (code) {
             const club = /^[a-z0-9]{6,20}$/.test(code) ? await kvGetJson(env, CLUB_KEY_PREFIX + code, null) : null;
             if (!club) return jsonResp({ success: false, error: '找不到這個球團，連結可能打錯了' }, origin, 404);
-            if (club.leftAt) return jsonResp({ success: false, error: '球經已經不在這團的 LINE 群組了，這個連結暫停使用。再把可愛球經拉進群組就會恢復。' }, origin, 410);
+            // 標成「已離開」時，再問一次 LINE 球經還在不在：被拉回來了就解鎖（不怕 Cloudflare 各地資料同步慢）
+            if (club.leftAt) {
+                if (await botSurelyInGroup(env, club.gid)) {
+                    const rec = await kvGetJson(env, CLUB_KEY_PREFIX + code, null);
+                    if (rec && rec.leftAt) { delete rec.leftAt; await kvPutJson(env, CLUB_KEY_PREFIX + code, rec); }
+                    delete club.leftAt;
+                } else {
+                    return jsonResp({ success: false, error: '球經已經不在這團的 LINE 群組了，這個連結暫停使用。再把可愛球經拉進群組就會恢復。' }, origin, 410);
+                }
+            }
             reqEnv = clubEnv(env, { code, ...club });
         }
         const sc = await buildScope(env, reqEnv);
