@@ -16,8 +16,13 @@
         .grid .full { grid-column: 1 / -1; }
         label { display: block; font-size: 13px; font-weight: 600; color: #444; }
         label small { font-weight: 400; color: #888; }
-        label.check { display: flex; align-items: flex-start; gap: 8px; font-weight: 600; }
-        label.check input { width: auto; margin-top: 3px; }
+        label.check { display: flex; align-items: center; gap: 12px; font-weight: 600; padding: 10px 12px; background: #f5f3ff; border-radius: 12px; cursor: pointer; }
+        label.check input { width: 26px; height: 26px; flex: none; margin: 0; accent-color: #5b5bd6; }
+        input[type=checkbox], input[type=radio] { width: 22px; height: 22px; accent-color: #5b5bd6; }
+        .radio-row { display: flex; flex-wrap: wrap; gap: 10px; }
+        .radio-row label { display: flex; align-items: center; gap: 8px; padding: 10px 14px; border: 2px solid #ddd8f5; border-radius: 12px; cursor: pointer; font-weight: 600; }
+        .radio-row label:has(input:checked) { border-color: #5b5bd6; background: #f5f3ff; }
+        .bad-lines { white-space: pre-line; background: #fff4f4; color: #b42318; border-radius: 10px; padding: 8px 10px; font-size: 14px; margin-top: 8px; }
         .chips { display: flex; flex-wrap: wrap; gap: 6px; }
         .chips button { padding: 4px 10px; font-size: 13px; border-radius: 14px; background: #eef3ff; color: #2952cc; border: 1px solid #c9d6ff; }
         .chips button.on { background: #2952cc; color: #fff; }
@@ -69,7 +74,7 @@
         <div class="grid">
             <label>球團名稱<input type="text" id="groupName" placeholder="例如：週三羽球團"></label>
             <label>有問題找誰 <small>（球經說明最後一句，空白就不寫）</small><input type="text" id="organizerName" placeholder="例如：小明"></label>
-            <label>場館電話<input type="text" id="venuePhone" placeholder="03-123-4567"></label>
+            <label>場館電話<input type="text" id="venuePhone" placeholder="03-560-1068"></label>
             <label>幾點開始打電話約場地<input type="text" id="bookingTime" placeholder="14:00"></label>
             <label>場地預約順序<input type="text" id="courtOrder" placeholder="ABCD"></label>
             <label class="full">時段 <small>（用逗號隔開）</small><input type="text" id="times" placeholder="18:00, 18:30, 19:00, 19:30, 20:00, 20:30"></label>
@@ -78,7 +83,7 @@
             <label>人頭卡一個時段排幾張 <small>（1 到 4）</small><input type="number" id="headPerSlot" min="1" max="4"></label>
             <label>人頭卡從幾點開始排 <small>（沒說的時候用）</small><input type="text" id="headCardSlot" placeholder="18:30"></label>
             <label>報名的人從哪個時段開始排<input type="text" id="firstPlayerSlot" placeholder="19:00"></label>
-            <label class="full">通知開頭 <small>（空白＝自動用「麻煩〇〇幫忙一起搶場地 / 電話 / 場地預約順序」）</small><textarea id="noticeHeader" style="min-height:70px"></textarea></label>
+            <label class="full">通知開頭 <small>（先幫你照上面的時間、電話、場地順序寫好了，想改直接改；清空就照上面自動寫）</small><textarea id="noticeHeader" style="min-height:70px"></textarea></label>
         </div>
         <div class="row"><button id="saveCfgBtn">儲存球團資料</button></div>
         <div class="msg" id="cfgMsg"></div>
@@ -96,6 +101,7 @@
             <p class="hint">可以直接貼以前手動複製的搶場地通知（一行「CK12345王小明123」），時段和說明的行會自動跳過，中文名先用名字後兩個字，貼完再改。<br>也可以一行一位，用空白隔開：<code>卡號 全名 末三碼 中文名 英文名</code>，後面可以加 <code>人頭卡</code>、<code>板凳</code>、<code>綽號:小胖,胖胖</code>。英文名可以不寫。<br>例如：<code>CK12345 王小明 123 小明 Ming 綽號:明明</code></p>
             <textarea id="bulkText"></textarea>
             <div class="row"><button class="secondary" id="bulkAddBtn">加進名單</button></div>
+            <div class="bad-lines" id="bulkBad" style="display:none"></div>
         </div>
         <div class="row"><button id="saveRosterBtn">儲存球員名單</button></div>
         <div class="msg" id="rosterMsg"></div>
@@ -109,7 +115,6 @@
         <div class="msg" id="linkMsg"></div>
         <ol>
             <li>大家在群組打「我是 自己的名字」（或卡號），球經就認得誰是誰；也可以在網站「🔗 LINE 配對」分頁幫大家選。</li>
-            <li>團主自己也打一次「我是 名字」，用上面填的團主卡號，就能用團主才能用的指令。</li>
             <li>在群組打「功能」看球經會什麼；打「這團的連結」可以再看一次網站和設定頁連結。</li>
         </ol>
         <div class="row"><a id="siteAnchor" href="index.html">打開這團的網站 →</a></div>
@@ -118,14 +123,24 @@
     <div class="card locked" id="pwCard">
         <h2>5. 這團的密碼</h2>
         <p class="hint" id="pwHint">設定頁和網站改資料都用這個密碼，設好後告訴團裡負責改資料的人。</p>
-        <p class="hint">建議做成選擇題：大家改資料時，從幾個名字裡點對的那一個就好。不想用選擇題，就把選項清空，改成直接打密碼。</p>
-        <div class="grid">
-            <label class="full">題目<input type="text" id="clubQuestion" placeholder="團主是誰？"></label>
-            <label class="full">選項 <small>（逗號隔開，至少兩個；也可以點下面的名字加進去）</small><input type="text" id="clubChoices" placeholder="例如：小明, 阿華, 大雄, 小美"></label>
-            <div class="full chips" id="choiceChips"></div>
-            <label class="full" id="pwChoiceRow">正確答案 <small>（這個就是這團的密碼）</small><select id="pwAnswer"></select></label>
-            <label id="pwTextRow1">密碼 <small>（2 到 30 個字）</small><input type="password" id="newPw" autocomplete="new-password"></label>
-            <label id="pwTextRow2">再輸入一次<input type="password" id="newPw2" autocomplete="new-password"></label>
+        <p class="hint">大家在網站改資料時，會先被問這團的密碼。有兩種方式，選一種：</p>
+        <div class="radio-row">
+            <label><input type="radio" name="pwMode" id="pwModeChoice" value="choice" checked> 選擇題（建議）</label>
+            <label><input type="radio" name="pwMode" id="pwModeText" value="text"> 直接打密碼</label>
+        </div>
+        <div class="grid" id="pwChoiceBox">
+            <p class="hint full">像考試的選擇題：出一個題目、給幾個選項，大家點對的那個就能改資料。<b>選對的那個答案，就是這團的密碼。</b></p>
+            <label class="full">1. 題目<input type="text" id="clubQuestion" placeholder="團主是誰？"></label>
+            <label class="full">2. 選項 <small>（至少兩個，用逗號隔開）</small><input type="text" id="clubChoices" placeholder="例如：小明, 阿華, 大雄, 小美"></label>
+            <div class="full">
+                <p class="hint" id="chipHint" style="margin:0 0 6px"></p>
+                <div class="chips" id="choiceChips"></div>
+            </div>
+            <label class="full" id="pwChoiceRow">3. 哪一個是正確答案？<select id="pwAnswer"></select></label>
+        </div>
+        <div class="grid" id="pwTextBox" style="display:none">
+            <label>密碼 <small>（2 到 30 個字）</small><input type="password" id="newPw" autocomplete="new-password"></label>
+            <label>再輸入一次<input type="password" id="newPw2" autocomplete="new-password"></label>
         </div>
         <div class="row"><button id="savePwBtn">儲存這團的密碼</button></div>
         <div class="msg" id="pwMsg"></div>
@@ -138,7 +153,16 @@
     let workerUrl = '';
     const CLUB_CODE = (new URLSearchParams(location.search).get('g') || '').toLowerCase().replace(/[^a-z0-9]/g, '');
     const PW_STORE = 'club:' + CLUB_CODE + ':' + PW_KEY;
-    let needPw = true; // 這團還沒設密碼時，不用密碼就能打開   // 跟這團的網站共用同一個記住的密碼
+    let needPw = true;
+    let hasPw = false;
+    // 通知開頭：先照時間、電話、場地順序寫好；跟自動寫的一樣就存空白（之後改電話會跟著變）
+    let lastAutoHeader = '';
+    const autoHeader = () => [`麻煩${$('bookingTime').value.trim() || '14:00'}幫忙一起搶場地`, $('venuePhone').value.trim(), $('courtOrder').value.trim() ? `場地預約順序${$('courtOrder').value.trim()}` : ''].filter(Boolean).join('\n');
+    function refreshHeader(force) {
+        const box = $('noticeHeader');
+        if (force ? !box.value.trim() : box.value.trim() === lastAutoHeader.trim()) box.value = autoHeader();
+        lastAutoHeader = autoHeader();
+    } // 這團還沒設密碼時，不用密碼就能打開   // 跟這團的網站共用同一個記住的密碼
     let players = [];           // [{ card, fullName, last3, zh, en, nick, headCard, bench }]
 
     function setMsg(id, text, ok) {
@@ -168,7 +192,8 @@
         return String(s || '').split(/[,，、\s]+/).map(x => x.trim()).filter(Boolean);
     }
 
-    function fillConfig(c) {
+    function fillConfig(c, pwSet) {
+        if (pwSet !== undefined) hasPw = !!pwSet;
         const set = (id, v) => { $(id).value = v == null ? '' : v; };
         ['groupName', 'organizerName', 'venuePhone', 'bookingTime', 'courtOrder', 'headCardSlot', 'firstPlayerSlot', 'noticeHeader', 'clubQuestion'].forEach(k => set(k, c[k]));
         set('headPerSlot', c.headPerSlot || 2);
@@ -177,22 +202,26 @@
         set('headCount', c.headCount);
         set('times', (c.times || []).join(', '));
         set('clubChoices', (c.clubChoices || []).join(', '));
+        if (!c.venuePhone) set('venuePhone', '03-560-1068'); // 台元的電話，大家都在台元打
         if (!c.clubQuestion && !(c.clubChoices || []).length) set('clubQuestion', '團主是誰？');
+        // 已經設好、而且沒有選項＝直接打密碼
+        if (c.clubQuestion === '' && !(c.clubChoices || []).length && hasPw) $('pwModeText').checked = true;
+        refreshHeader(true);
         refreshChoices();
     }
 
     // 第 5 步：選擇題的選項、名單名字小按鈕、正確答案下拉
-    const choiceList = () => String($('clubChoices').value).split(/[,，、]+/).map(x => x.trim()).filter(Boolean);
+    const choiceMode = () => $('pwModeChoice').checked;
+    const choiceList = () => choiceMode() ? String($('clubChoices').value).split(/[,，、]+/).map(x => x.trim()).filter(Boolean) : [];
     function refreshChoices() {
+        $('pwChoiceBox').style.display = choiceMode() ? '' : 'none';
+        $('pwTextBox').style.display = choiceMode() ? 'none' : '';
         const list = choiceList();
         const sel = $('pwAnswer'), keep = sel.value;
         sel.textContent = '';
         const o0 = document.createElement('option'); o0.value = ''; o0.textContent = '選一個當正確答案'; sel.appendChild(o0);
         list.forEach(x => { const o = document.createElement('option'); o.value = o.textContent = x; sel.appendChild(o); });
         if (list.includes(keep)) sel.value = keep;
-        const choice = list.length > 0;
-        $('pwChoiceRow').style.display = choice ? '' : 'none';
-        $('pwTextRow1').style.display = $('pwTextRow2').style.display = choice ? 'none' : '';
         const chips = $('choiceChips');
         chips.textContent = '';
         const names = [...new Set(players.filter(p => !p.headCard).map(p => p.zh || p.fullName).filter(Boolean))].slice(0, 40);
@@ -207,8 +236,11 @@
             };
             chips.appendChild(b);
         });
+        $('chipHint').textContent = names.length ? '點名字可以直接加進選項（再點一次拿掉）：' : '第 3 步存好球員名單後，這裡會出現團員的名字，點一下就能加進選項。也可以直接在上面打。';
     }
+    ['pwModeChoice', 'pwModeText'].forEach(id => $(id).addEventListener('change', refreshChoices));
     $('clubChoices').addEventListener('input', refreshChoices);
+    ['bookingTime', 'venuePhone', 'courtOrder'].forEach(id => $(id).addEventListener('input', () => refreshHeader(false)));
     $('headAuto').addEventListener('change', () => { $('headCount').disabled = !$('headAuto').checked; });
 
     function readConfig() {
@@ -220,8 +252,8 @@
             headPerSlot: Number(v('headPerSlot')) || undefined,
             headAuto: $('headAuto').checked,
             times: splitList(v('times')), headCardSlot: v('headCardSlot'), firstPlayerSlot: v('firstPlayerSlot'),
-            noticeHeader: $('noticeHeader').value.trim(),
-            clubQuestion: v('clubQuestion'), clubChoices: String(v('clubChoices')).split(/[,，、]+/).map(x => x.trim()).filter(Boolean),
+            noticeHeader: $('noticeHeader').value.trim() === autoHeader().trim() ? '' : $('noticeHeader').value.trim(),
+            clubQuestion: choiceMode() ? v('clubQuestion') : '', clubChoices: choiceList(),
         };
     }
 
@@ -307,7 +339,7 @@
     }
 
     function parseBulk(text) {
-        const out = [], bad = [];
+        const out = [], bad = [], skipped = [];
         text.split(/\r?\n/).forEach((line, idx) => {
             const clean = line.normalize('NFKC').trim();
             if (!clean) return;
@@ -318,7 +350,12 @@
                 out.push({ card: stuck[1].toUpperCase(), fullName: full, last3: stuck[3], zh: full.length >= 3 ? full.slice(-2) : full, en: '', nick: '', headCard: false, bench: false });
                 return;
             }
-            if (/^\d{1,2}[:：]\d{2}/.test(clean) || !/[A-Za-z]{2}[0-9A-Za-z]{5}/.test(clean)) return;
+            if (/^\d{1,2}[:：]\d{2}/.test(clean)) return; // 時段
+            if (!/[A-Za-z]{2}[0-9A-Za-z]{5}/.test(clean)) {
+                // 通知開頭（麻煩…搶場地、電話、場地順序）和空白說明不用提；其他沒卡號的行告訴他們
+                if (!/搶場地|場地預約|預約順序|^[\d\-()\s]{8,}$|^[A-Za-z]{1,4}$/.test(clean)) skipped.push({ n: idx + 1, line: clean });
+                return;
+            }
             const words = clean.split(/\s+/).filter(Boolean);
             const p = { card: '', fullName: '', last3: '', zh: '', en: '', nick: '', headCard: false, bench: false };
             const rest = [];
@@ -331,10 +368,10 @@
             [p.card, p.fullName, p.last3, p.zh, ...p.en] = rest;
             p.en = (p.en || []).join(' ');
             p.card = (p.card || '').toUpperCase();
-            if (!/^[A-Z]{2}[0-9A-Z]{5}$/.test(p.card) || !p.fullName || !/^\d{3}$/.test(p.last3 || '') || !p.zh) { bad.push(idx + 1); return; }
+            if (!/^[A-Z]{2}[0-9A-Z]{5}$/.test(p.card) || !p.fullName || !/^\d{3}$/.test(p.last3 || '') || !p.zh) { bad.push({ n: idx + 1, line: clean }); return; }
             out.push(p);
         });
-        return { out, bad };
+        return { out, bad, skipped };
     }
 
     function checkPlayers() {
@@ -362,7 +399,7 @@
             if (!d.success) { setMsg('connMsg', d.error || '讀不到這團的設定'); return; }
             if (!d.authed) { setMsg('connMsg', '密碼不對'); return; }
             if (!d.setup) { try { localStorage.setItem(PW_STORE, $('clubPw').value.trim()); } catch (e) { } }
-            fillConfig(d.config);
+            fillConfig(d.config, d.hasPassword);
             const rr = await (await fetch(api('/roster'))).json();
             players = (rr.players || []).map(fromEntry);
             renderPlayers();
@@ -393,7 +430,7 @@
         if (errs.length) { setMsg('cfgMsg', errs.join('\n')); return; }
         try {
             const d = await post('/group-config', { config: c });
-            fillConfig(d.config);
+            fillConfig(d.config, d.hasPassword);
             setMsg('cfgMsg', '已儲存 ✓', true);
         } catch (e) { setMsg('cfgMsg', '沒存成功：' + e.message); }
     };
@@ -408,16 +445,22 @@
         b.style.display = b.style.display === 'none' ? 'block' : 'none';
     };
     $('bulkAddBtn').onclick = () => {
-        const { out, bad } = parseBulk($('bulkText').value);
+        const { out, bad, skipped } = parseBulk($('bulkText').value);
         const have = new Set(players.map(p => p.card));
         const fresh = out.filter(p => !have.has(p.card) && have.add(p.card));
         players.push(...fresh);
         renderPlayers();
         const notes = [`加了 ${fresh.length} 位`];
         if (out.length > fresh.length) notes.push(`${out.length - fresh.length} 位卡號重複，沒有重複加`);
-        if (bad.length) notes.push(`第 ${bad.join('、')} 行看不懂（要有 卡號 全名 末三碼 中文名）`);
-        setMsg('rosterMsg', notes.join('，') + '。記得按「儲存球員名單」。', !bad.length);
-        if (!bad.length) $('bulkText').value = '';
+        setMsg('rosterMsg', notes.join('，') + '。記得按「儲存球員名單」。', !bad.length && !skipped.length);
+        // 看不懂的行列出來，並留在框框裡讓人改；改好再按一次「加進名單」
+        const box = $('bulkBad');
+        const parts = [];
+        if (bad.length) parts.push('這幾行有卡號但格式不對，沒有加（要有 卡號 全名 末三碼 中文名）：\n' + bad.map(b => `第 ${b.n} 行：${b.line}`).join('\n'));
+        if (skipped.length) parts.push('這幾行沒有卡號，跳過了（如果是球員，請補上卡號）：\n' + skipped.map(b => `第 ${b.n} 行：${b.line}`).join('\n'));
+        box.textContent = parts.join('\n\n');
+        box.style.display = parts.length ? '' : 'none';
+        $('bulkText').value = bad.map(b => b.line).join('\n');
     };
     $('saveRosterBtn').onclick = async () => {
         const errs = checkPlayers();
@@ -429,9 +472,11 @@
     };
 
     $('savePwBtn').onclick = async () => {
-        const choice = choiceList().length > 0;
+        const choice = choiceMode();
+        if (choice && !$('clubQuestion').value.trim()) { setMsg('pwMsg', '請填題目，例如「團主是誰？」'); return; }
+        if (choice && choiceList().length < 2) { setMsg('pwMsg', '選項至少要兩個，用逗號隔開'); return; }
         const a = choice ? $('pwAnswer').value : $('newPw').value.trim(), b = choice ? a : $('newPw2').value.trim();
-        if (choice && !a) { setMsg('pwMsg', '請在「正確答案」選一個'); return; }
+        if (choice && !a) { setMsg('pwMsg', '請在「哪一個是正確答案」選一個'); return; }
         const c = readConfig();
         if (a.length < 2 || a.length > 30) { setMsg('pwMsg', '密碼要 2 到 30 個字'); return; }
         if (a !== b) { setMsg('pwMsg', '兩次輸入的不一樣'); return; }

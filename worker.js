@@ -96,7 +96,8 @@ const DEFAULT_GROUP_CONFIG = {
     clubChoices: [],                    // 題目選項（空白＝網站內建的；別的球團沒填就改成打字輸入密碼）
 };
 // 新球團一開始的設定：規則跟丹尼斯一樣（同一個場館），團名、團主、電話空白
-const CLUB_DEFAULT_CONFIG = { ...DEFAULT_GROUP_CONFIG, groupName: '', organizerName: '', adminCards: [], venuePhone: '' };
+// 別的球團也都在台元打，場館電話先帶一樣的（設定頁可以改）
+const CLUB_DEFAULT_CONFIG = { ...DEFAULT_GROUP_CONFIG, groupName: '', organizerName: '', adminCards: [] };
 
 const TIME_RE = /^\d{2}:\d{2}$/;
 const CARD_ONLY_RE = /^[A-Z]{2}[0-9A-Z]{5}$/;
