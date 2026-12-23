@@ -1685,7 +1685,7 @@ async function handleLineEvent(env, event) {
         const r = (await handleLineEventCore(env, event)) || await aiFallback(env, event, text);
         if (r) return r;
         // 沒有 @，但叫了「球經」（例如「球經你在嗎」）：開了 AI 的群組就可愛地回一句
-        return /球經/.test(text) ? await aiChat(env, event, text) : null;
+        return /球經/.test(text) ? await aiChat(env, event, text) : await aiChimeIn(env, event, text);
     }
     const stripped = String(msg.text || '').replace(new RegExp('@' + BOT_NAME + '\\s*', 'g'), '').trim()
         .replace(/^(可愛)?球經[\s,，:：~～!！、]*/, '').trim();
@@ -1828,19 +1828,55 @@ async function aiChatContext(env, event) {
     return out.join('\n');
 }
 
-async function aiChat(env, event, text) {
+// 沒叫球經的訊息，開了 AI 的群組也可以自己判斷要不要插話，但不能吵：
+// 1. 先用規則篩：要像是在問問題（？、嗎、怎麼、幾點、有人知道…），4～80 字，不是在回覆別人、不是 @ 別人
+// 2. 冷卻：同一個群組 10 分鐘內最多插話一次，一天最多 12 次
+// 3. 再問 AI：它覺得是大家在問、而且自己幫得上忙才回，不然輸出 SKIP（不說話）
+const CHIME_Q_RE = /[?？]|嗎|呢$|怎麼|怎樣|什麼|甚麼|哪裡|哪家|哪個|幾點|幾個|幾位|多少|有沒有|有人知道|誰知道|會不會|要不要|可不可以|能不能|是不是/;
+const CHIME_GAP_MS = 10 * 60 * 1000;
+const CHIME_MAX_PER_DAY = 12;
+const chimeKey = id => `line_ai_chime:${id}`;
+async function aiChimeIn(env, event, text) {
+    try {
+        const msg = event.message || {};
+        const t = String(text || '').trim();
+        if (!env.AI || t.length < 4 || t.length > 80 || /https?:\/\//.test(t) || !CHIME_Q_RE.test(t)) return null;
+        if ((msg.mention && (msg.mention.mentionees || []).some(m => !m.isSelf)) || /@\S/.test(t)) return null; // 在叫別人
+        const id = chatIdOf(event);
+        if (!id || !(await kvGetJson(env, KV_AI_CHATS, {}))[id]) return null;
+        if (msg.quotedMessageId && (await kvGetJson(env, `line_msg:${msg.quotedMessageId}`, null))) return null; // 在回覆別人說的話
+        const today = taipeiToday();
+        const st = await kvGetJson(env, chimeKey(id), { day: today, count: 0, last: 0 });
+        if (st.day !== today) { st.day = today; st.count = 0; }
+        if (Date.now() - (st.last || 0) < CHIME_GAP_MS || st.count >= CHIME_MAX_PER_DAY) return null;
+        const reply = await aiChat(env, event, t, { uninvited: true });
+        if (!reply) return null;
+        st.count += 1; st.last = Date.now();
+        await env.BALL_KV.put(chimeKey(id), JSON.stringify(st), { expirationTtl: 2 * 86400 });
+        return reply;
+    } catch (e) {
+        return null;
+    }
+}
+
+const CHIME_RULE = `\n\n【這則訊息沒有叫你】先判斷要不要插話。只有在他是在問大家、問題跟打球／今天報名／時段／場地／禁用／天氣有關，或是一般常識問題，而且你用【今天的資料】或常識真的答得出來時，才回答。
+朋友之間的聊天、開玩笑、在問特定某個人、私事、感嘆句、已經有人在回答的，都不要插話。不確定就不要插話。
+不插話的話只輸出 SKIP 四個字母，其他什麼都不要寫。`;
+
+async function aiChat(env, event, text, opts = {}) {
     if (!env.AI || !text || text.length > 80) return null;
     const id = chatIdOf(event);
     if (!id || !(await kvGetJson(env, KV_AI_CHATS, {}))[id]) return null;
     try {
         const convo = await aiChatContext(env, event).catch(() => '');
         const out = await aiRun(env, {
-            messages: [{ role: 'system', content: AI_CHAT_PROMPT.replace('丹尼斯羽球團', cfg().groupName || '羽球團') + '\n\n【今天的資料】\n' + await aiContext(env, text, event.source && event.source.userId) + `\n跟你說話的人：${await nameOfUser(env, event.source && event.source.userId, event.source && (event.source.groupId || event.source.roomId))}` + (convo ? '\n\n【群組對話】\n' + convo : '') }, { role: 'user', content: text }],
+            messages: [{ role: 'system', content: AI_CHAT_PROMPT.replace('丹尼斯羽球團', cfg().groupName || '羽球團') + '\n\n【今天的資料】\n' + await aiContext(env, text, event.source && event.source.userId) + `\n跟你說話的人：${await nameOfUser(env, event.source && event.source.userId, event.source && (event.source.groupId || event.source.roomId))}` + (convo ? '\n\n【群組對話】\n' + convo : '') + (opts.uninvited ? CHIME_RULE : '') }, { role: 'user', content: text }],
             max_tokens: 200, chat_template_kwargs: { enable_thinking: false },
         });
         let c = out && (out.response ?? (out.choices && out.choices[0] && out.choices[0].message && out.choices[0].message.content));
         if (typeof c !== 'string') return null;
         c = c.replace(/<think>[\s\S]*?<\/think>/g, '').trim().replace(/^["「『]|["」』]$/g, '').trim();
+        if (opts.uninvited && (!c || /^skip\b/i.test(c) || /\bSKIP\b/.test(c))) return null;
         return c ? c.slice(0, 200) : null;
     } catch (e) {
         console.log('ai chat failed', e && e.message);
