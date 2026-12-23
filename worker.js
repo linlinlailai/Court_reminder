@@ -258,7 +258,11 @@ function newClubCode() {
 
 // 群組裡：韋伶打「開新團 名字」把這個群組登記成一個新球團；「這團的連結」再看一次連結
 const NEW_CLUB_RE = /^(開新團|新球團|建立球團|新增球團|開新球團)\s*[:：]?\s*(.{1,20})$/;
-const CLUB_LINKS_RE = /^(這團的?連結|球團連結|設定頁連結|網站連結|這團的?網站)[?？]?$/;
+// 要連結：「這團的連結」「給我設定頁連結」「網站在哪」「設定頁」「連結」都直接回網站和設定頁
+const CLUB_LINKS_RE = /^(?:請|麻煩)?(?:給我|給|傳|貼|丟|私我|我要|我想要|想要|求)?(?:一下)?(?:這團的?|我們的?|球團的?)?(?:設定頁|設定頁面|設定|網站|網頁|網址|連結)?(?:的)?(?:連結|網址|link)?(?:在哪裡?|在哪邊|呢)?(?:一下)?(?:謝謝)?[?？!！~～。]*$/i;
+const CLUB_LINKS_WORD_RE = /設定|網站|網頁|網址|連結|link/i;
+// 丹尼斯群組裡單打一個詞（網站、連結…）多半是在聊天，不回；有叫球經或真的在要（給我、在哪）才回
+const MAIN_LINKS_BARE_RE = /^(?:這團的?|我們的?|球團的?)?(?:設定頁|設定頁面|設定|網站|網頁|網址|連結)[?？!！~～。]*$/;
 async function maybeClubCommand(rawEnv, env, event) {
     if (event.type === 'join') return await clubOnJoin(rawEnv, event);
     if (event.type !== 'message' || !event.message || event.message.type !== 'text') return null;
@@ -309,9 +313,13 @@ async function maybeClubCommand(rawEnv, env, event) {
         await kvPutJson(ce, CLUB_INFO_KV_KEY, { name });
         return `好，這個群組現在是「${name}」🏸 報名、記點、名單都是自己一份，看不到別團的。\n` + await clubLinksText(ce, club);
     }
-    if (CLUB_LINKS_RE.test(compact)) {
+    if (compact && CLUB_LINKS_RE.test(compact) && CLUB_LINKS_WORD_RE.test(compact)) {
         const club = env.CLUB;
-        if (!club) return null;
+        if (!club) {
+            const called = /@可愛球經/.test(String(event.message.text || ''));
+            if (!called && MAIN_LINKS_BARE_RE.test(compact)) return null;
+            return `網站：${cfg().siteUrl}\n改資料要先答對驗證題；跟我在群組說話不用`;
+        }
         return `「${cfg().groupName || club.name}」\n` + await clubLinksText(env, club);
     }
     return null;
@@ -1030,6 +1038,7 @@ async function handleLineWebhook(request, env, ctx) {
     const work = (async () => {
         for (const event of body.events || []) {
             try {
+                normalizeBotMention(event);
                 // 只有丹尼斯羽球團動真的資料；登記過的球團用自己那份（名單、配對、設定都分開）；
                 // 其他群組（例如測試群組）和不認得的人私訊，各自用一份分開的資料
                 const scoped = await envForEvent(env, event);
@@ -1478,6 +1487,24 @@ const askLine = () => {
     return who ? `\n有問題找${who}～` : '';
 };
 
+// LINE 上球經的名字是「可愛球經 💛」，@ 它時訊息裡是「@可愛球經 💛 給我連結」：
+// 先把整個 @（照 LINE 給的位置，再加上名字後面的表情符號）換成「@可愛球經 」，後面的規則才認得
+function normalizeBotMention(event) {
+    const msg = event && event.message;
+    if (!msg || msg.type !== 'text' || typeof msg.text !== 'string') return;
+    let text = msg.text;
+    const self = msg.mention && (msg.mention.mentionees || []).filter(m => m.isSelf && Number.isInteger(m.index) && Number.isInteger(m.length));
+    if (self && self.length) {
+        // 從後面換，前面的位置才不會跑掉
+        for (const m of [...self].sort((a, b) => b.index - a.index)) {
+            text = text.slice(0, m.index) + '@' + BOT_NAME + ' ' + text.slice(m.index + m.length);
+        }
+    }
+    // 沒有位置資料時：「@可愛球經」後面接的表情符號一起拿掉
+    text = text.replace(new RegExp('@' + BOT_NAME + '[\\s\\u00a0]*(?:[^\\s\\p{L}\\p{N}+＋\\-－]+[\\s\\u00a0]*)?', 'gu'), '@' + BOT_NAME + ' ');
+    msg.text = text.replace(/\s+$/, '');
+}
+
 // 有人 @可愛球經：先把 @ 拿掉照一般訊息處理（「@可愛球經 生通知」照樣能用）；沒有對到任何功能就回完整說明
 const BOT_NAME = DEFAULT_GROUP_CONFIG.botName; // 大家共用同一個球經
 const CUTE_HELLO = [
@@ -1607,7 +1634,7 @@ function clubTopicText(key) {
             `• 網站：${c.siteUrl}\n` +
             '• 可以看今天的 LINE 報名、產生搶場地通知、看禁用紀錄、記帳、LINE 配對\n' +
             '• 改資料要先答對驗證題；跟我在群組說話不用' : '🌐 網站說明\n' +
-            '• 打「這團的連結」看網站和設定頁\n' +
+            (scope().club ? `• 網站：${clubLinks(scope().club.code).site}\n• 設定頁：${clubLinks(scope().club.code).setup}\n` : '• 打「這團的連結」看網站和設定頁\n') +
             '• 網站：看名單、產生搶場地通知、看禁用紀錄、記帳\n' +
             '• 設定頁：改團名、時段、人頭卡規則、球員名單和密碼，隨時可以打開來改\n' +
             '• 改資料要這團的密碼；跟我在群組說話不用' + (c.organizerName ? `\n• 忘記密碼找${c.organizerName}` : ''),
