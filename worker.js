@@ -273,6 +273,8 @@ async function maybeClubCommand(rawEnv, env, event) {
     const compact = t.replace(/\s+/g, '');
     // 韋伶私訊球經：看有哪些球團、幫某一團開關 AI（她不用在那個群組裡）
     if (!gid && await isSuperAdmin(rawEnv, src.userId)) {
+        if (ADMIN_HELP_RE.test(compact)) return ADMIN_HELP_TEXT;
+        if (CLUB_MENU_RE.test(compact.replace(/[?？!！~～。]+$/, ''))) return clubMenuText() + '\n\n🔑 你是管理員：打「管理」看只有你能用的咒語';
         if (CLUB_LIST_RE.test(compact)) return await clubListText(rawEnv);
         if (AI_LIST_RE.test(compact)) return await aiListText(rawEnv);
         const ai = compact.match(/^(?:可愛)?(?:球經)?(開啟|打開|關閉|關掉)ai(?:小幫手)?(.+)$/i);
@@ -463,6 +465,24 @@ async function aiListText(rawEnv) {
         .map(id => `• ${members[id] ? shortName(members[id].label) : (names[id] || '（不知道名字）')}`);
     return `🤖 AI 開關\n群組：\n${groups.join('\n')}\n私訊開了 AI 的人：\n${people.length ? people.join('\n') : '（沒有，私訊預設都不開）'}\n（私訊我「開啟AI 名字」「關閉AI 名字」，名字可以是球團、丹尼斯、或某個人）`;
 }
+
+// 韋伶私訊「管理」：只有她看得到的管理員咒語（別人私訊打不會回）
+const ADMIN_HELP_RE = /^(?:可愛)?(?:球經)?(?:管理|管理員|管理員功能|管理功能|管理指令|管理咒語|管理員咒語|管理說明)[?？]?$/;
+const ADMIN_HELP_TEXT = '🔑 管理員咒語（只有你私訊我有用）\n\n' +
+    '【球團】\n' +
+    '• 球團清單：看全部球團、密碼設了沒、AI 開關、連結，還有已經離開的群組\n' +
+    '• 重設密碼 團名：清掉那團的密碼，讓他們從設定頁重設\n\n' +
+    '【AI】\n' +
+    '• AI名單：看哪些群組和哪些人開了 AI\n' +
+    '• 開啟AI 名字／關閉AI 名字：名字可以是團名、丹尼斯，或某個人（他的私訊）\n' +
+    '• AI用量：看今天用了多少 AI 額度\n\n' +
+    '【認人（丹尼斯）】\n' +
+    '• 誰還沒對應：看誰還沒配到球員\n' +
+    '• LINE名字=名字：幫人配對，一行一個，可以一次貼很多行\n\n' +
+    '【在群組裡打】\n' +
+    '• 開啟AI／關閉AI：開關那個群組的 AI\n' +
+    '• 重新生通知：丹尼斯只有你能全部重排\n\n' +
+    '一般功能打「功能」';
 
 const CLUB_LIST_RE = /^(球團列表|有哪些球團|所有球團|球團清單|列出球團)[?？]?$/;
 async function allClubs(rawEnv) {
