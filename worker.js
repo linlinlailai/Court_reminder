@@ -281,7 +281,7 @@ async function maybeClubCommand(rawEnv, env, event) {
         const peek = await clubPeek(rawEnv, t);
         if (peek) return peek;
         // 私訊直接打「生通知」：也只是預覽丹尼斯，不存不記點
-        if (/^(?:可愛)?(?:球經)?(?:(今天|明天)(?:的)?)?(重新生通知|生通知|產生通知|排通知|排名單)(今天|明天)?$/.test(compact)) return await clubPeek(rawEnv, '丹尼斯 ' + compact.replace(/^(?:可愛)?(?:球經)?/, ''));
+        if (/^(?:可愛)?(?:球經)?(?:(今天|明天)(?:的)?)?(重新生通知|生通知|產生通知|排通知|排名單)(今天|明天)?$|^(?:可愛)?(?:球經)?(?:重新生|產生|生|排)(?:今天|明天)(?:的)?(?:通知|名單)$/.test(compact)) return await clubPeek(rawEnv, '丹尼斯 ' + compact.replace(/^(?:可愛)?(?:球經)?/, ''));
         if (CLUB_MENU_RE.test(compact.replace(/[?？!！~～。]+$/, ''))) return clubMenuText() + '\n\n🔑 你是管理員：打「管理」看只有你能用的咒語';
         if (CLUB_LIST_RE.test(compact)) return await clubListText(rawEnv);
         if (AI_LIST_RE.test(compact)) return await aiListText(rawEnv);
@@ -613,10 +613,12 @@ async function dupListText(rawEnv) {
 // 韋伶私訊「UC 名單」「UC 通知」「丹尼斯 狀況」：不用在那個群組裡也能看那團今天、明天的報名和排好的通知（只看不改）
 const CLUB_PEEK_RE = /^(.+?)\s*(?:的)?\s*(今天|明天)?\s*(?:的)?\s*(名單|報名名單|報名|誰要打|通知|排的通知|狀況|情況|現況|重新生通知|生通知|產生通知|排通知|排名單)\s*(今天|明天)?[?？]?$/;
 async function clubPeek(rawEnv, text) {
-    const m = String(text || '').trim().match(CLUB_PEEK_RE);
+    // 「生明天通知」「排明天的名單」＝「生通知 明天」
+    const norm = String(text || '').trim().replace(/(重新生|產生|生|排)\s*(今天|明天)\s*(?:的)?\s*(通知|名單)/, '$1$3 $2');
+    const m = norm.match(CLUB_PEEK_RE);
     if (!m) return null;
     const name = m[1].trim();
-    if (!name || /^(?:可愛)?(?:球經)?(?:今天|明天|今日|報名|打球|看|我的?|全部|禁用|球團)$/.test(name)) return null;
+    if (!name || /^(?:可愛)?(?:球經)?(?:今天|明天|今日|報名|打球|看|我的?|全部|禁用|球團|生|產生|排|重新|重新生)$/.test(name)) return null;
     let env, label;
     if (/^(?:丹尼斯|丹尼斯羽球團|主群組?)$/.test(nameKey(name))) { env = rawEnv; label = '丹尼斯羽球團'; }
     else {
@@ -627,7 +629,8 @@ async function clubPeek(rawEnv, text) {
         env = clubEnv(rawEnv, c); label = c.name + (c.leftAt ? '（球經已經被移出這團）' : '');
     }
     const day = m[2] || m[4] || '';
-    if (/^(重新生通知|生通知|產生通知|排通知|排名單)$/.test(m[3])) {
+    // 「UC 明天通知」：明天還沒有存好的通知，直接給明天的預覽
+    if (/^(重新生通知|生通知|產生通知|排通知|排名單)$/.test(m[3]) || (day === '明天' && /通知/.test(m[3]))) {
         // 韋伶私訊生通知只是預覽（debug 用）：照現在的報名排一次，什麼都不存、不記點
         const tmr = day === '明天';
         const dry = { ...env, BALL_KV: dryKV(env.BALL_KV) };
