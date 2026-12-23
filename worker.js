@@ -1159,6 +1159,8 @@ async function handleLineCommand(env, rawText) {
     const text = String(rawText || '').trim()
         .replace(/^取消禁用(?=\s*\S)/, '取消記點')
         .replace(/^禁用(?!\s*(名單|中|的|了|嗎|[?？]|$))(?=\s*\S)/, '記點');
+    // 別的球團：「記點說明」「禁用要幾天」是在問用法，不是要記點
+    if (scope().club) { const ch = clubHelpReply(String(rawText || '').replace(/\s+/g, '')); if (ch) return ch; }
     if (/^(看)?(禁用|禁用名單|禁用中|記點名單|誰被禁用|誰禁用|誰在禁用)[?？]?$/.test(text.replace(/\s+/g, ''))) return await lineListBans(env);
 
     const cancel = /^取消記點/.test(text);
@@ -1459,7 +1461,7 @@ async function kvPutJson(env, key, value) {
 }
 
 // bot 被拉進群組時的自我介紹（團主定的版本，12/22）
-const joinGreeting = () => `大家好，我是${cfg().botName} 🏸\n` +
+const joinGreeting = () => scope().club ? clubJoinGreeting() : `大家好，我是${cfg().botName} 🏸\n` +
     '• 要打球就打 +1，不打了打 -1\n' +
     '• 打「生通知」我就排好搶場地名單\n' +
     '• 排到的時間不行，說「這時間我不行」或「7:30 可以」我幫你換\n' +
@@ -1524,6 +1526,93 @@ const helpText = () => localizeExamples(HELP_TEXT
     .replace('第 8 天可再用', `第 ${cfg().banDays} 天可再用`)
     .replace('有問題找韋伶～', askLine().replace(/^\n/, ''))
     + (scope().club ? '\n\n' + headsHelp() : ''));
+// === 別的球團：球經自己說明 ===
+// 「功能」回短選單；「報名說明」「排名單說明」「人頭卡說明」「記點說明」「網站說明」回細項；「全部功能」回完整指令表
+const CLUB_MENU_RE = /^(功能|說明|功能說明|使用說明|指令|指令表|怎麼用|怎麼使用|help|教學|選單|菜單|咒語|你會什麼|你會做什麼|你會幹嘛|你會幹麻|你能做什麼|你可以做什麼|你有什麼功能|有什麼功能|有哪些功能|球經功能|球經說明|可愛球經功能|可愛球經說明|球經會什麼|球經可以做什麼)[?？!！~～。]*$/i;
+const CLUB_ALL_RE = /^(全部功能|所有功能|全部指令|所有指令|完整說明|完整功能|詳細說明)[?？!！~～。]*$/;
+const CLUB_TOPICS = [
+    { re: /^(報名|\+1|加一|取消|請假|-1)(的)?(說明|教學|怎麼用|規則|方式)$|^(怎麼|如何)(報名|取消|請假)(呢)?$/, key: 'signup' },
+    { re: /^(排名單|生通知|通知|排時間|換時間|改時間|時段|名單)(的)?(說明|教學|怎麼用|規則|方式)$|^(生通知|排名單)怎麼用$/, key: 'notice' },
+    { re: /^(人頭|人頭卡)(的)?(說明|教學|怎麼用|規則|指令|怎麼排|用法)$|^人頭卡?要?怎麼(用|排|設定|說)$/, key: 'head' },
+    { re: /^(記點|禁用|禁卡)(的)?(說明|教學|怎麼用|規則|幾天|多久)$|^(記點|禁用)要?幾天$|^禁用規則$/, key: 'ban' },
+    { re: /^(網站|設定頁|設定|密碼|配對)(的)?(說明|教學|怎麼用|在哪|在哪裡|連結)?$|^(網站|設定頁)在哪(裡)?$/, key: 'site' },
+    { re: /^(ai|AI|Ai)(的)?(說明|教學|怎麼用|是什麼)$|^(聽不懂|看不懂)怎麼辦$/, key: 'ai' },
+];
+function clubHelpReply(compact) {
+    const t = String(compact || '').replace(/[?？!！~～。]+$/, '');
+    if (CLUB_MENU_RE.test(t)) return clubMenuText();
+    if (CLUB_ALL_RE.test(t)) return helpText();
+    const hit = CLUB_TOPICS.find(x => x.re.test(t));
+    return hit ? clubTopicText(hit.key) : null;
+}
+function headsSummary() {
+    const c = cfg();
+    return c.headAuto !== false && c.headCount > 0
+        ? `每天自動排 ${c.headCount} 張，從 ${c.headCardSlot} 開始`
+        : '平常不排，要排時跟我說';
+}
+function clubMenuText() {
+    return `我是${cfg().botName} 🏸 這些都可以交給我：\n\n` +
+        '🙋 報名：+1、-1、名單\n' +
+        '📝 排搶場地名單：生通知\n' +
+        '⏰ 時間不行：「改 20:00」\n' +
+        `👤 人頭卡：${headsSummary()}\n` +
+        `🚫 記點：「記點 名字」，禁用 ${cfg().banDays} 天\n` +
+        '🙅 人不夠：「今天不成團」\n\n' +
+        '想看詳細，打下面任一句：\n' +
+        '「報名說明」「排名單說明」「人頭卡說明」\n「記點說明」「網站說明」「AI說明」\n' +
+        '全部指令一次看：打「全部功能」' + askLine();
+}
+function clubTopicText(key) {
+    const c = cfg();
+    const T = {
+        signup: '🙋 報名說明\n' +
+            '• +1：報名今天（晚到+1、算我一個、我要打 也可以）\n' +
+            '• +2、+3：自己加帶朋友，我會問名字\n' +
+            '• 阿華+1、阿華 大雄 +1：幫別人報名\n' +
+            '• -1：取消自己的；幫別人取消打「阿華-1」\n' +
+            '• 明天+1、明天-1：先報明天的\n' +
+            '• 名單、今天有誰：看誰報名\n' +
+            '• 今天有成團嗎：4 個人以上就成團\n' +
+            '• 第一次用先打「我是 自己的名字」，我才認得你',
+        notice: '📝 排名單說明\n' +
+            '• 生通知：照報名排好搶場地名單，誰都可以打；後來有人 +1 再打一次會補進去\n' +
+            '• 重新生通知：全部重排\n' +
+            '• 時間不行：「這時間我不行」「7:30 可以」「改 20:00」，我幫你換\n' +
+            '• 幫別人換：「大雄 改 20:00」「把小明換到7:30」\n' +
+            '• 一個時段最多 4 位（兩面場），單數的時段我會找人補\n' +
+            `• 也可以直接貼改好的名單（時段＋卡號），我照那份排\n• ${c.bookingTime} 後換時間，記得打給場館改`,
+        head: '👤 人頭卡說明\n' + headsHelp().replace(/^【人頭卡】\n/, ''),
+        ban: '🚫 記點說明\n' +
+            `• 記點 名字：今天起禁用，第 ${c.banDays} 天可以再用（可加日期，例如「記點 大雄 12/21」）\n` +
+            '• 取消記點 名字：記錯時刪掉\n' +
+            '• 禁用名單：看誰還在禁用、幾號可用\n' +
+            '• 生通知排到的人頭卡我會自動記點，但這些時候不記：\n' +
+            '  　今天還沒人 +1（有人 +1 後再打一次生通知才記）\n' +
+            '  　今天說了「不成團」\n' +
+            '  　人頭卡本人自己 +1（當一般人排）',
+        site: '🌐 網站說明\n' +
+            '• 打「這團的連結」看網站和設定頁\n' +
+            '• 網站：看名單、產生搶場地通知、看禁用紀錄、記帳\n' +
+            '• 設定頁：改團名、時段、人頭卡規則、球員名單和密碼，隨時可以打開來改\n' +
+            '• 改資料要這團的密碼；跟我在群組說話不用' + (c.organizerName ? `\n• 忘記密碼找${c.organizerName}` : ''),
+        ai: '🤖 AI說明\n' +
+            '• 人頭卡的說法不標準時，我會請 AI 幫忙看，回覆前面會寫「我理解成…」，理解錯就換個說法再講一次\n' +
+            '• AI 只幫忙排人頭卡，不會幫人記點\n' +
+            '• 想讓我用 AI 陪聊、看懂更多報名說法，要請球經的管理員幫你們開',
+    };
+    return localizeExamples(T[key]);
+}
+function clubJoinGreeting() {
+    return `大家好，我是${cfg().botName} 🏸 以後報名、排搶場地名單、人頭卡記點都可以交給我！\n\n` +
+        '✨ 想知道我會什麼，打「功能」\n\n' +
+        '先試試這幾個：\n' +
+        '• 第一次用打「我是 自己的名字」\n' +
+        '• 要打球打 +1，不打了打 -1\n' +
+        '• 打「生通知」我就排好搶場地名單\n' +
+        '• 人頭卡跟我說，例如「排8個人頭 從19:00開始 一個時段排3個」' + askLine();
+}
+
 // 別的球團的【人頭卡】說明：照那團設定頁有沒有勾「每天自動排」
 function headsHelp() {
     const c = cfg();
@@ -1584,7 +1673,7 @@ async function handleLineEvent(env, event) {
     const reply = stripped ? ((await handleLineEventCore(env, { ...event, message: { ...msg, text: stripped } })) || await aiFallback(env, event, stripped)) : null;
     // 只是 @ 我、或講的話我聽不懂：開了 AI 的群組讓 AI 用可愛的個性回一句；沒開就回固定的可愛句子
     return reply || (await aiChat(env, event, stripped || '（只叫了你的名字）'))
-        || (pickOne(CUTE_HELLO) + '\n（想看我會什麼，打「@可愛球經 功能」）');
+        || (pickOne(CUTE_HELLO) + (scope().club ? '\n（想看我會什麼，打「功能」）' : '\n（想看我會什麼，打「@可愛球經 功能」）'));
 }
 
 // === AI 小幫手（Cloudflare Workers AI）===
@@ -1870,6 +1959,8 @@ async function handleLineEventCore(env, event) {
 
     if (GAME_ON_Q_RE.test(compact)) return await gameOnAnswer(env);
     if (LIST_SIGNUPS_RE.test(compact)) return await lineListSignups(env);
+    // 別的球團：「功能」是短選單，細項打「人頭卡說明」這類；全部指令打「全部功能」
+    if (scope().club) { const ch = clubHelpReply(compact); if (ch) return ch; }
     if (HELP_RE.test(compact)) return helpText();
     const howto = howToAnswer(compact);
     if (howto) return howto;
