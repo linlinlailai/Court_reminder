@@ -1747,6 +1747,8 @@ const CUTE_LATE = [
     '晚到也歡迎 😊',
     '路上小心，等你喔 🏸',
 ];
+// 「明天名單」「明天 名單」「名單 明天」「明天的報名名單」「明天幾個人」「明天誰要打」：看明天的報名（不用 AI）
+const TOMORROW_LIST_RE = /^(看)?明天(的)?(報名|打球)?名單(呢)?[?？]?$|^(報名|打球)?名單明天(的)?[?？]?$|^明天(的)?(人數|幾個人|幾人|幾位|多少人)(了|呢|啊)?[?？]*$|^明天(有)?誰(報名|要打|要打球|\+1|會來|來)?(了|呢|啊)?[?？]?$/;
 const LIST_SIGNUPS_RE = /^(看)?(今天|今晚)?(的)?(報名|打球)?名單(呢)?[?？]?$|^(今天|今晚|現在|目前)?(的)?(人數|幾個人|幾人|幾位|多少人)(了|呢|啊)?[?？]*$|^(今天|今晚)?誰(有)?(報名|要打|要打球|\+1|會來|來)(了|呢|啊)?[?？]?$|^(今天|今晚)?有誰(報名|要打|要打球|\+1|會來|來)?(了|呢|啊)?[?？]?$|^(今天|今晚)誰(了|呢|啊)?[?？]?$/;
 
 async function kvGetJson(env, key, fallback) {
@@ -1810,7 +1812,7 @@ const HOWTO_FAQ = [
     [/(報名|\+1|參加|加入|報到|要打球)/, '想打球就在群組打「+1」就報名囉 🏸\n幫別人報打「名字+1」，例如「冠勳+1」；明天的打「明天+1」'],
     [/(取消|不去|不打|請假|-1|退出)/, '不能來打「-1」就取消了 🥲\n幫別人取消打「名字-1」，例如「富翔-1」'],
     [/(改時間|換時間|改時段|換時段|改到|換到|晚一點|調時間)/, '生通知之後，自己打「改 20:00」或「這時間我不行」；幫別人打「名字 改 20:00」，例如「Roger 改 8點」⏰'],
-    [/(名單|誰報名|幾個人|看報名)/, '打「名單」就能看今天誰報名 📋'],
+    [/(名單|誰報名|幾個人|看報名)/, '打「名單」就能看今天誰報名，「明天名單」看明天的 📋'],
     [/(生通知|排名單|通知|排時間|排場)/, '打「生通知」我就幫大家排好搶場地的名單 📝'],
     [/(記點|禁用)/, '打「記點 名字」或「禁用 名字」，取消打「取消記點 名字」；看禁用中的打「禁用名單」🚫'],
     [/(貼圖)/, '長按那張貼圖按「回覆」，打「算+1」，之後那張貼圖就算 +1 ✨'],
@@ -1892,7 +1894,7 @@ function clubTopicText(key) {
             '• 宇溢+1、宇溢 裕生 +1：幫別人報名\n' +
             '• -1：取消自己的；幫別人取消打「宇溢-1」\n' +
             '• 明天+1、明天-1：先報明天的\n' +
-            '• 名單、今天有誰：看誰報名\n' +
+            '• 名單、今天有誰：看誰報名；明天名單：看明天的\n' +
             '• 今天有成團嗎：4 個人以上就成團\n' +
             '• 第一次用先打「我是 自己的名字」，我才認得你',
         notice: '📝 排名單說明\n' +
@@ -1968,7 +1970,7 @@ const HELP_TEXT = '我是可愛球經 🏸 我會這些：\n' +
     '• 明天+1、明天-1：先報名／取消明天的（要講「明天」才算明天）\n' +
     '• 宇溢也+1：幫別人報名\n' +
     '• 開團問「打球嗎」「今天有人要打嗎」的人也算 +1\n' +
-    '• 名單、今天有誰、誰要打、幾個人了：看今天誰報名\n' +
+    '• 名單、今天有誰、誰要打、幾個人了：看今天誰報名；「明天名單」看明天的\n' +
     '• 想讓某張貼圖也算 +1：長按那張貼圖按「回覆」，打「算+1」；+2 的貼圖打「算+2」（取消打「取消貼圖」）\n' +
     '\n【排場地】\n' +
     '• 生通知（或排名單）：排好搶場地名單，18:30 自動排兩張可用的人頭卡，並自動設成禁用\n' +
@@ -2404,6 +2406,7 @@ async function handleLineEventCore(env, event) {
     }
 
     if (GAME_ON_Q_RE.test(compact)) return await gameOnAnswer(env);
+    if (TOMORROW_LIST_RE.test(compact)) return await lineListSignups(env, addDays(taipeiToday(), 1));
     if (LIST_SIGNUPS_RE.test(compact)) return await lineListSignups(env);
     // 別的球團：「功能」是短選單，細項打「人頭卡說明」這類；全部指令打「全部功能」
     { const ch = clubHelpReply(compact); if (ch) return ch; }
@@ -2869,7 +2872,7 @@ async function unknownNoteForAdmin(env, event) {
     if (event.type !== 'message' || !event.source || !event.message || event.message.type !== 'text') return null;
     const isDm = !event.source.groupId && !event.source.roomId;
     const t = String(event.message.text || '').replace(/\s+/g, '');
-    if (!isDm && !/^(重新)?(生通知|產生通知|排名單|排通知|生名單)$/.test(t) && !LIST_SIGNUPS_RE.test(t)) return null;
+    if (!isDm && !/^(重新)?(生通知|產生通知|排名單|排通知|生名單)$/.test(t) && !LIST_SIGNUPS_RE.test(t) && !TOMORROW_LIST_RE.test(t)) return null;
     if (/^(誰還沒對應|還沒對應|沒對應)$/.test(t)) return null; // 已經回過了
     if (!(await isAdmin(env, event.source.userId))) return null;
     return await unknownList(env);
@@ -3203,10 +3206,12 @@ async function removePlayerSignups(env, player, date = null) {
     return keys.length;
 }
 
-async function lineListSignups(env) {
-    const list = await loadSignups(env, taipeiToday());
-    if (list.length === 0) return '今天還沒有人報名';
-    return `今天報名 ${list.length} 人：\n` + list.map(s => s.label || (s.rawName ? `${s.rawName}（名字對不到）` : `${s.displayName || 'LINE 用戶'}（未綁定）`)).join('\n');
+async function lineListSignups(env, date = null) {
+    const day = date || taipeiToday();
+    const word = day === taipeiToday() ? '今天' : '明天';
+    const list = await loadSignups(env, day);
+    if (list.length === 0) return `${word}還沒有人報名`;
+    return `${word}報名 ${list.length} 人：\n` + list.map(s => s.label || (s.rawName ? `${s.rawName}（名字對不到）` : `${s.displayName || 'LINE 用戶'}（未綁定）`)).join('\n');
 }
 
 // === 網站用的 API ===
