@@ -379,7 +379,11 @@ async function findClubByName(rawEnv, name) {
 }
 async function clubListText(rawEnv) {
     const clubs = await allClubs(rawEnv);
-    if (!clubs.length) return '還沒有別的球團。在那團的群組打「開新團 名字」就會開一個';
+    // 丹尼斯（主群組）認出來了沒：丹尼斯群組有人說話時，球經會照群組名稱自動記住它的 ID
+    const mainLine = (await rawEnv.BALL_KV.get(KV_MAIN_GROUP))
+        ? '丹尼斯羽球團：已經記住它的群組 ID ✅'
+        : '丹尼斯羽球團：還沒記住，群組裡有人說話就會自動記住';
+    if (!clubs.length) return `${mainLine}\n還沒有別的球團。把球經拉進那團的群組就會自動開一團`;
     const ai = await kvGetJson(rawEnv, KV_AI_CHATS, {});
     const lines = [];
     for (const c of clubs) {
@@ -387,7 +391,7 @@ async function clubListText(rawEnv) {
         const l = clubLinks(c.code);
         lines.push(`• ${c.name}：${info.pwHash ? '已設密碼' : '還沒設密碼'}，AI ${ai[c.gid] ? '開' : '關'}\n  網站 ${l.site}\n  設定頁 ${l.setup}`);
     }
-    return `球團 ${clubs.length} 個：\n${lines.join('\n')}\n（私訊我「開啟AI 團名」「關閉AI 團名」開關 AI；「重設密碼 團名」清掉那團的密碼讓他們重設）`;
+    return `${mainLine}\n別的球團 ${clubs.length} 個：\n${lines.join('\n')}\n（私訊我「開啟AI 團名」「關閉AI 團名」開關 AI；「重設密碼 團名」清掉那團的密碼讓他們重設）`;
 }
 
 function getRawSetCookies(response) {
