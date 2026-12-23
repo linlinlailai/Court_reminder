@@ -44,16 +44,16 @@ async function sha256Hex(text) {
 
 // 回傳 'master'（CLUB_PASSWORD）、'club'（這團自己的密碼）或 false
 async function passwordOk(request, env) {
-    const got = request.headers.get('X-Club-Password');
-    if (!got) return false;
-    if (env.CLUB_PASSWORD && got === encodeURIComponent(env.CLUB_PASSWORD)) return 'master';
+    const got = request.headers.get('X-Club-Password') || '';
+    if (got && env.CLUB_PASSWORD && got === encodeURIComponent(env.CLUB_PASSWORD)) return 'master';
     if (env.CLUB) {
         const info = await kvGetJson(env, CLUB_INFO_KV_KEY, null);
+        // 新球團還沒設密碼：拿到這團連結的人都能打開設定頁、設這團的密碼（連結只貼在那團的群組裡）
+        if (!info || !info.pwHash) return 'setup';
+        if (!got) return false;
         let pw = '';
         try { pw = decodeURIComponent(got); } catch (e) { return false; }
-        if (info && info.pwHash && (await sha256Hex(env.CLUB.code + ':' + pw)) === info.pwHash) return 'club';
-        // 還沒設密碼：開新團時給的一次性設定碼可以打開設定頁、設這團的密碼
-        if (info && !info.pwHash && info.setupToken && pw === info.setupToken) return 'setup';
+        if ((await sha256Hex(env.CLUB.code + ':' + pw)) === info.pwHash) return 'club';
     }
     return false;
 }
@@ -254,11 +254,12 @@ function newClubCode() {
 const NEW_CLUB_RE = /^(開新團|新球團|建立球團|新增球團|開新球團)\s*[:：]?\s*(.{1,20})$/;
 const CLUB_LINKS_RE = /^(這團的?連結|球團連結|設定頁連結|網站連結|這團的?網站)[?？]?$/;
 async function maybeClubCommand(rawEnv, env, event) {
+    if (event.type === 'join') return await clubOnJoin(rawEnv, event);
     if (event.type !== 'message' || !event.message || event.message.type !== 'text') return null;
-    const t = String(event.message.text || '').replace(/@可愛球經/g, '').trim();
-    const compact = t.replace(/\s+/g, '');
     const src = event.source || {};
     const gid = src.groupId || src.roomId;
+    const t = String(event.message.text || '').replace(/@可愛球經/g, '').trim();
+    const compact = t.replace(/\s+/g, '');
     // 韋伶私訊球經：看有哪些球團、幫某一團開關 AI（她不用在那個群組裡）
     if (!gid && await isSuperAdmin(rawEnv, src.userId)) {
         if (CLUB_LIST_RE.test(compact)) return await clubListText(rawEnv);
@@ -273,6 +274,16 @@ async function maybeClubCommand(rawEnv, env, event) {
             } else delete chats[club.gid];
             await kvPutJson(rawEnv, KV_AI_CHATS, chats);
             return `好，「${club.name}」的 AI 小幫手${/開啟|打開/.test(ai[1]) ? '開了' : '關了'}`;
+        }
+        const rp = compact.match(/^(?:重設|清除|重置|忘記)密碼(.+)$/);
+        if (rp) {
+            const club = await findClubByName(rawEnv, rp[1]);
+            if (!club) return `找不到「${rp[1]}」這個球團，打「球團列表」看看有哪些`;
+            const ce = clubEnv(rawEnv, club);
+            const info = (await kvGetJson(ce, CLUB_INFO_KV_KEY, null)) || { name: club.name };
+            delete info.pwHash; delete info.setupToken;
+            await kvPutJson(ce, CLUB_INFO_KV_KEY, info);
+            return `好，「${club.name}」的密碼清掉了。請那團的人打開設定頁，最下面重新設一個：\n${clubLinks(club.code).setup}\n（設好之前，有這個連結的人都能改這團的資料）`;
         }
     }
     const m = t.match(NEW_CLUB_RE);
@@ -289,7 +300,7 @@ async function maybeClubCommand(rawEnv, env, event) {
         const club = { code, gid, name };
         const ce = clubEnv(rawEnv, club);
         await kvPutJson(ce, GROUP_CONFIG_KV_KEY, normalizeGroupConfig({ groupName: name }, CLUB_DEFAULT_CONFIG));
-        await kvPutJson(ce, CLUB_INFO_KV_KEY, { name, setupToken: newClubCode() + newClubCode() });
+        await kvPutJson(ce, CLUB_INFO_KV_KEY, { name });
         return `好，這個群組現在是「${name}」🏸 報名、記點、名單都是自己一份，看不到別團的。\n` + await clubLinksText(ce, club);
     }
     if (CLUB_LINKS_RE.test(compact)) {
@@ -300,14 +311,46 @@ async function maybeClubCommand(rawEnv, env, event) {
     return null;
 }
 
-// 還沒設密碼：設定頁連結帶一次性的設定碼（打開就能設密碼）；設好密碼後就是一般的連結
+// 設定頁的連結固定不變，隨時都能用這團的密碼打開來改；還沒設密碼時打開就能直接設
 async function clubLinksText(ce, club) {
     const info = (await kvGetJson(ce, CLUB_INFO_KV_KEY, null)) || {};
     const l = clubLinks(club.code);
-    if (!info.pwHash && info.setupToken) {
-        return `設定頁（第一次打開請先設這團的密碼，再填名單和規則）：${l.setup}&t=${info.setupToken}\n團員看的網站：${l.site}`;
+    if (!info.pwHash) {
+        return `設定頁（負責的人先打開，在最下面設這團的密碼，再填名單和規則）：${l.setup}\n團員看的網站：${l.site}`;
     }
-    return `設定頁（用這團的密碼打開）：${l.setup}\n團員看的網站：${l.site}`;
+    return `設定頁（用這團的密碼打開，隨時可以改）：${l.setup}\n團員看的網站：${l.site}`;
+}
+
+// 球經被拉進一個新的群組：自動開成一個新球團，直接給設定頁連結（他們不知道要打什麼指令）
+async function clubOnJoin(rawEnv, event) {
+    const src = event.source || {};
+    const gid = src.groupId || src.roomId;
+    if (!gid) return null;
+    const existing = await findClubByGroup(rawEnv, gid);
+    const main = await rawEnv.BALL_KV.get(KV_MAIN_GROUP);
+    // 還沒認出主群組、或這就是主群組：照原本打招呼（不要把丹尼斯變成別的球團）
+    if (!existing && (!main || gid === main)) return null;
+    let club = existing;
+    if (!club) {
+        let name = '';
+        try {
+            const r = await fetch(`https://api.line.me/v2/bot/group/${gid}/summary`, { headers: { Authorization: `Bearer ${rawEnv.LINE_CHANNEL_ACCESS_TOKEN}` } });
+            if (r.ok) name = String((await r.json()).groupName || '').trim();
+        } catch (e) { /* 拿不到群組名稱就用預設 */ }
+        if (/丹尼斯/.test(name)) return null;
+        name = name.slice(0, 30) || '新球團';
+        const code = newClubCode();
+        await kvPutJson(rawEnv, CLUB_KEY_PREFIX + code, { gid, name, at: new Date().toISOString() });
+        await rawEnv.BALL_KV.put(CLUB_GID_PREFIX + gid, code);
+        club = { code, gid, name };
+        const ce0 = clubEnv(rawEnv, club);
+        await kvPutJson(ce0, GROUP_CONFIG_KV_KEY, normalizeGroupConfig({ groupName: name }, CLUB_DEFAULT_CONFIG));
+        await kvPutJson(ce0, CLUB_INFO_KV_KEY, { name });
+    }
+    const ce = clubEnv(rawEnv, club);
+    const greet = inScope(await buildScope(rawEnv, ce), () => joinGreeting());
+    const info = (await kvGetJson(ce, CLUB_INFO_KV_KEY, null)) || {};
+    return `${greet}\n\n${info.pwHash ? '這團的連結' : '第一次用'}：\n${await clubLinksText(ce, club)}\n之後在群組打「這團的連結」可以再看一次。`;
 }
 
 const CLUB_LIST_RE = /^(球團列表|有哪些球團|所有球團|球團清單|列出球團)[?？]?$/;
@@ -336,9 +379,10 @@ async function clubListText(rawEnv) {
     const lines = [];
     for (const c of clubs) {
         const info = (await kvGetJson(clubEnv(rawEnv, c), CLUB_INFO_KV_KEY, null)) || {};
-        lines.push(`• ${c.name}：${info.pwHash ? '已設密碼' : '還沒設密碼'}，AI ${ai[c.gid] ? '開' : '關'}\n  ${clubLinks(c.code).site}`);
+        const l = clubLinks(c.code);
+        lines.push(`• ${c.name}：${info.pwHash ? '已設密碼' : '還沒設密碼'}，AI ${ai[c.gid] ? '開' : '關'}\n  網站 ${l.site}\n  設定頁 ${l.setup}`);
     }
-    return `球團 ${clubs.length} 個：\n${lines.join('\n')}\n（幫某團開關 AI：私訊我「開啟AI 團名」「關閉AI 團名」）`;
+    return `球團 ${clubs.length} 個：\n${lines.join('\n')}\n（私訊我「開啟AI 團名」「關閉AI 團名」開關 AI；「重設密碼 團名」清掉那團的密碼讓他們重設）`;
 }
 
 function getRawSetCookies(response) {
@@ -1415,7 +1459,12 @@ const joinGreeting = () => `大家好，我是${cfg().botName} 🏸\n` +
     '• 打「生通知」我就排好搶場地名單\n' +
     '• 排到的時間不行，說「這時間我不行」或「7:30 可以」我幫你換\n' +
     '• 今天人不夠就說「今天不成團」' +
-    `\n有問題找${cfg().organizerName || DEFAULT_GROUP_CONFIG.organizerName}～`;
+    askLine();
+// 「有問題找〇〇」：別的球團沒填就不寫（韋伶不一定在那個群組）
+const askLine = () => {
+    const who = cfg().organizerName || (scope().club ? '' : DEFAULT_GROUP_CONFIG.organizerName);
+    return who ? `\n有問題找${who}～` : '';
+};
 
 // 有人 @可愛球經：先把 @ 拿掉照一般訊息處理（「@可愛球經 生通知」照樣能用）；沒有對到任何功能就回完整說明
 const BOT_NAME = DEFAULT_GROUP_CONFIG.botName; // 大家共用同一個球經
@@ -1466,7 +1515,7 @@ const helpText = () => localizeExamples(HELP_TEXT
     .replace('18:30 自動排兩張', `${cfg().headCardSlot} 自動排兩張`)
     .replace('（14:00 後換的', `（${cfg().bookingTime} 後換的`)
     .replace('第 8 天可再用', `第 ${cfg().banDays} 天可再用`)
-    .replace('有問題找韋伶～', `有問題找${cfg().organizerName || DEFAULT_GROUP_CONFIG.organizerName}～`)
+    .replace('有問題找韋伶～', askLine().replace(/^\n/, ''))
     + (scope().club ? '\n\n【人頭卡】\n• 配8個人頭 從19:00：今天用幾張人頭卡、從幾點開始排（每個時段兩張，會自動設成禁用），真人 +1 照常排\n• 取消人頭：回到設定頁的預設張數' : ''));
 const HELP_TEXT = '我是可愛球經 🏸 我會這些：\n' +
     '\n【報名】\n' +
