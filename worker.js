@@ -1410,7 +1410,7 @@ async function handleLineWebhook(request, env, ctx) {
 // 私訊：已經配對成球員的人照舊動主群組的資料（例如私訊幫自己 +1）；還不認得的人放在他自己的一份（dm:<userId>:），怎麼試都不會動到真的。
 // LINE 帳號↔球員的配對、名字、頭像、AI 開關和用量是全部共用的。
 const KV_MAIN_GROUP = 'line_main_group';
-const SCOPED_KEY_RE = /^(line_clear_|line_signup:|line_signup_journal:|line_notice:|line_nogame:|line_plus_pending:|ban_records$|line_stickers$|line_extra_players$|line_eng_pending$)/;
+const SCOPED_KEY_RE = /^(line_resched_pending:|line_clear_|line_signup:|line_signup_journal:|line_notice:|line_nogame:|line_plus_pending:|ban_records$|line_stickers$|line_extra_players$|line_eng_pending$)/;
 // 預覽用：寫入只留在記憶體裡，不會真的存到 KV（不存通知、不記點）
 function dryKV(kv) {
     const mem = new Map();
@@ -1976,6 +1976,7 @@ function clubTopicText(key) {
             (scope().club ? '• 重新生通知：全部重排\n' : `• 重新生通知：全部重排（只有${DEFAULT_GROUP_CONFIG.organizerName}可以）\n`) +
             '• 時間不行：「這時間我不行」「7:30 可以」「改 20:00」，我幫你換\n' +
             '• 幫別人換：「裕生 改 20:00」「把富翔換到7:30」\n' +
+            '• 生明天通知：先排明天的（人頭卡明天打「生通知」才記點）；今天明天都排到的人改時間，我會問改哪天，也可以打「明天 裕生 改 20:00」\n' +
             '• 一個時段最多 4 位（兩面場），單數的時段我會找人補\n' +
             `• 也可以直接貼改好的名單（時段＋卡號），我照那份排\n• ${c.bookingTime} 後換時間，記得打給場館改`,
         head: '👤 人頭卡說明\n' + (scope().club ? headsHelp().replace(/^【人頭卡】\n/, '') :
@@ -2052,6 +2053,7 @@ const HELP_TEXT = '我是可愛球經 🏸 我會這些：\n' +
     '• 排到的時間不行：說「這時間我不行」「要更晚」或「7:30可以」，我幫你換（14:00 後換的，記得在時段前一小時打給場館改）\n' +
     '• 幫別人排時間：「Roger 改 20:00」「把富翔換到7:30」「20:00 Roger」「7點半 冠勳 友志」，還沒排進去的也可以直接排；一個時段最多 4 位（租兩面），單數的時段會從後面找人往前補，補不了我會提醒；一次改好幾個人可以用逗號或換行分開，例如「Roger 改 7:00，顯德 改 7:30」\n' +
     '• 直接貼改好的名單（時段＋卡號），我會照那份排\n' +
+    '• 生明天通知：先排明天的通知，過了半夜就照這份排（人頭卡明天有人打「生通知」才記點）；「明天通知」看明天排好的；今天和明天都排到的人改時間，我會問改哪天，也可以直接打「明天 Roger 改 20:00」\n' +
     '\n【記點】\n' +
     '• 記點 名字（或禁用 名字）：今天起禁用，第 8 天可再用（可加日期，例如「記點 裕生 12/21」）\n' +
     '• 取消記點 名字（或取消禁用 名字）：記錯時刪掉\n' +
@@ -2471,9 +2473,25 @@ async function handleLineEventCore(env, event) {
     // 「今天全部取消」「明天全部取消」：先問確定、清掉後 30 分鐘內可以「復原名單」
     const clearReply = await maybeClearList(env, groupId, compact);
     if (clearReply) return clearReply;
-    // 「明天 生通知」：通知只排今天的（明天的 +1 過了半夜就變今天的報名），不要讓 AI 當成今天的生通知
-    if (/^(?:可愛)?(?:球經)?明天(?:的)?(?:生通知|產生通知|排名單|排通知|生名單|通知)$|^(?:生通知|排名單|排通知)明天(?:的)?$/.test(compact)) {
-        return `通知只能排今天的。明天報名的人過了半夜就變今天的名單，明天再打「生通知」就會照他們排\n先看明天誰報名：打「明天名單」`;
+    // 「生明天通知」：真的排明天的通知（過了半夜就是當天的通知）；人頭卡先排不記點，當天打「生通知」才記點
+    const tmrAsk = tomorrowNoticeAsk(compact);
+    if (tmrAsk) {
+        if (tmrAsk === 'show') {
+            const n = await kvGetJson(env, noticeKey(addDays(taipeiToday(), 1)), null);
+            return n ? `📅 明天（${fmtMD(addDays(taipeiToday(), 1))}）的通知：\n` + await inScope({ ...scope(), today: addDays(taipeiToday(), 1) }, () => renderNotice(n.head || [], n.slots || {}, n.courts || {})) : '明天的通知還沒排，打「生明天通知」就會照報名明天的人排';
+        }
+        if (tmrAsk === 'fresh' && !scope().club && !(await isAdmin(env, userId))) return `只有${await adminName()}可以重新生通知`;
+        return await buildTomorrowNotice(env, tmrAsk === 'fresh');
+    }
+    // 回答「改今天還是明天？」
+    const whichDay = userId && compact.match(/^(?:改)?(今天|明天)(?:的)?(?:啦|喔|哦|!|！)?$/);
+    if (whichDay) {
+        const pend = await kvGetJson(env, `line_resched_pending:${userId}`, null);
+        if (pend && Date.now() - Date.parse(pend.at) < 3 * 60 * 1000) {
+            await env.BALL_KV.delete(`line_resched_pending:${userId}`);
+            const r = await reschedOnDay(env, userId, pend.text, whichDay[1] === '明天' ? 'tmr' : 'today', false);
+            return r || `${whichDay[1]}的通知裡沒辦法這樣改，請再打一次`;
+        }
     }
 
     // 團主回新球員的英文名
@@ -2516,8 +2534,8 @@ async function handleLineEventCore(env, event) {
         if (hr) return hr;
     }
 
-    // 已經排進今天通知的人說時間不行／要晚一點／改幾點 → 幫他重排
-    const resched = (await maybeProxyReschedule(env, text)) || (userId ? await maybeReschedule(env, userId, text) : null);
+    // 已經排進通知的人說時間不行／要晚一點／改幾點 → 幫他重排（今天和明天都有通知時，看要改哪一天）
+    const resched = await maybeRescheduleAnyDay(env, userId, text);
     if (resched) return resched;
 
     // 團主配對：私訊 bot 打「Anders€n=冠勳」，可以一次很多行（左邊 LINE 名字，右邊網站上的名字）
@@ -3368,6 +3386,76 @@ const openSlot = (playerSlots, slots) => playerSlots.find(x => (slots[x] || []).
 // 今天排好的時段存在 line_notice:<日期> = { slots: { '19:00': [playerId, ...] }, head: [playerId, ...] }
 // 再打「生通知」會保留已經排好（含重排過）的位置，只把新 +1 的人補進有空位的時段；「重新生通知」才全部重排。
 const noticeKey = date => `line_notice:${date}`;
+
+// 「生明天通知」「明天生通知」「排明天名單」→ 'make'；「重新生明天通知」→ 'fresh'；「明天通知」「明天的通知」→ 'show'
+function tomorrowNoticeAsk(compact) {
+    const c = String(compact || '').replace(/^(?:可愛)?(?:球經)?/, '');
+    if (/^明天(?:的)?通知[?？]?$/.test(c)) return 'show';
+    let m = c.match(/^(重新)?(?:生|產生|排)明天(?:的)?(?:通知|名單)$/) || c.match(/^明天(?:的)?(重新)?(?:生通知|產生通知|排名單|排通知|生名單)$/) || c.match(/^(重新)?(?:生通知|排名單|排通知|產生通知)明天(?:的)?$/);
+    if (!m) return null;
+    return m[1] ? 'fresh' : 'make';
+}
+// 在「今天＝明天」的範圍裡跑：taipeiToday() 回明天，不提醒打電話改場地
+function inTomorrow(fn) {
+    const d = addDays(taipeiToday(), 1);
+    return inScope({ ...scope(), today: d, tmr: true }, fn);
+}
+// 明天的人頭卡先排不記點（韋伶 12-23）：ban_records 的寫入只留在記憶體，當天打「生通知」才真的記點
+function noBanKV(kv) {
+    const mem = new Map();
+    return {
+        get: async (k, o) => (k === 'ban_records' && mem.has(k)) ? (o === 'json' || (o && o.type === 'json') ? JSON.parse(mem.get(k)) : mem.get(k)) : kv.get(k, o),
+        getWithMetadata: (k, o) => kv.getWithMetadata(k, o),
+        put: async (k, v, o) => { if (k === 'ban_records') mem.set(k, v); else await kv.put(k, v, o); },
+        delete: async k => { if (k === 'ban_records') mem.set(k, '[]'); else await kv.delete(k); },
+        list: opt => kv.list(opt),
+    };
+}
+async function buildTomorrowNotice(env, fresh) {
+    const d = addDays(taipeiToday(), 1);
+    const e = { ...env, BALL_KV: noBanKV(env.BALL_KV) };
+    const r = await inTomorrow(() => buildNotice(e, fresh));
+    const [notice, rawNotes] = Array.isArray(r) ? r : [r, ''];
+    const notes = String(rawNotes || '')
+        .replace(/，?今天照常用，系統已自動把卡設成禁用（.*?起可再用）/g, '，明天有人打「生通知」時才記點')
+        .replace(/，?系統已自動把卡設成禁用（.*?起可再用）/g, '，明天有人打「生通知」時才記點')
+        .replace(/，?今天還沒有人 \+1，先不設成禁用；有人 \+1 之後再打一次「生通知」才會設/g, '，明天還沒有人 +1，明天有人打「生通知」時才記點')
+        .replace(/今天/g, '明天');
+    const head = `📅 明天（${fmtMD(d)}）的通知，過了半夜就照這份排；之後再 +1 的人，明天打「生通知」會補進去`;
+    return [`${head}\n\n${notice}`, ...(notes ? [notes] : [])];
+}
+// 改時間：今天和明天都有通知時，看這句話對哪一天有用；兩天都有用就問「改今天還是明天？」
+async function reschedOnDay(env, userId, text, day, dry) {
+    const e = dry ? { ...env, BALL_KV: dryKV(env.BALL_KV) } : env;
+    const run = async () => (await maybeProxyReschedule(e, text)) || (userId ? await maybeReschedule(e, userId, text) : null);
+    if (day !== 'tmr') return await run();
+    const r = await inTomorrow(run);
+    if (!r) return r;
+    const tag = '📅 明天的通知：';
+    return Array.isArray(r) ? [`${tag}\n${r[0]}`, ...r.slice(1)] : `${tag}\n${r}`;
+}
+async function maybeRescheduleAnyDay(env, userId, text) {
+    const today = taipeiToday();
+    const hasTmr = !!(await kvGetJson(env, noticeKey(addDays(today, 1)), null));
+    if (!hasTmr) return await reschedOnDay(env, userId, text, 'today', false); // 跟以前一樣
+    // 有寫「明天」「今天」就照寫的那天
+    if (/明天/.test(text) && !/今天/.test(text)) return await reschedOnDay(env, userId, text.replace(/明天(?:的)?/g, ' ').trim(), 'tmr', false);
+    if (/今天/.test(text) && !/明天/.test(text)) return await reschedOnDay(env, userId, text.replace(/今天(?:的)?/g, ' ').trim(), 'today', false);
+    const hasToday = !!(await kvGetJson(env, noticeKey(today), null));
+    if (!hasToday) return await reschedOnDay(env, userId, text, 'tmr', false);
+    const [a, b] = [await reschedOnDay(env, userId, text, 'today', true), await reschedOnDay(env, userId, text, 'tmr', true)];
+    const okA = Array.isArray(a), okB = Array.isArray(b); // 有排到才會回通知（陣列）；只有錯誤訊息是字串
+    if (okA && !okB) return await reschedOnDay(env, userId, text, 'today', false);
+    if (okB && !okA) return await reschedOnDay(env, userId, text, 'tmr', false);
+    if (!okA && !okB) return a || b || null;
+    // 那個人只在其中一天的通知裡：就改那一天（另一天只是「排進去」）
+    const movedA = /已幫/.test(a[0]), movedB = /已幫/.test(b[0]);
+    if (movedA && !movedB) return await reschedOnDay(env, userId, text, 'today', false);
+    if (movedB && !movedA) return await reschedOnDay(env, userId, text, 'tmr', false);
+    if (!userId) return await reschedOnDay(env, userId, text, 'today', false);
+    await env.BALL_KV.put(`line_resched_pending:${userId}`, JSON.stringify({ text, at: new Date().toISOString() }), { expirationTtl: 300 });
+    return '今天和明天的通知都有排到，要改今天還是明天？回「今天」或「明天」就好';
+}
 
 // === 一次清掉一天的報名 ===
 // 「今天全部取消」「明天全部取消」「清空名單」：誰都能用（韋伶 12-23 決定），但要 2 分鐘內有人回「確定」才清；
@@ -4334,6 +4422,7 @@ function refillSlots(state, times, nm) {
 
 // 14:00 起大家就打電話約場地了，之後改時間要提醒：在時段前一小時打去場館改
 function callGymReminder(from, to) {
+    if (scope().tmr) return ''; // 明天的通知：場地還沒約，不用打電話改
     const now = new Date(Date.now() + 8 * 3600 * 1000);
     const nowMin = now.getUTCHours() * 60 + now.getUTCMinutes();
     const [bh, bm] = cfg().bookingTime.split(':').map(Number);
