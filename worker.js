@@ -88,7 +88,8 @@ const DEFAULT_GROUP_CONFIG = {
     headCardSlot: '18:30',              // 人頭卡排的時段
     firstPlayerSlot: '19:00',           // 報名的人從這個時段開始排
     banDays: 8,                         // 禁用日 + 幾天 = 可使用日
-    headCount: 2,                       // 每天排幾張人頭卡（2 張＝原本丹尼斯的排法；別的球團可以多張，從 headCardSlot 起每個時段 2 張）
+    headCount: 2,                       // 每天排幾張人頭卡（2 張＝原本丹尼斯的排法；別的球團可以多張，從 headCardSlot 起每個時段 headPerSlot 張）
+    headPerSlot: 2,                     // 別的球團：人頭卡一個時段排幾張（1 到 4）
     siteUrl: 'https://linlinlailai.github.io/Court_reminder/', // 網站網址（讀名單、pinyin.txt、產生連結）
     clubQuestion: '',                   // 網站寫入前的驗證題目（空白＝網站內建的）
     clubChoices: [],                    // 題目選項（空白＝網站內建的；別的球團沒填就改成打字輸入密碼）
@@ -114,10 +115,12 @@ function normalizeGroupConfig(raw, base) {
     }
     if (Array.isArray(src.adminCards)) c.adminCards = src.adminCards.map(x => String(x).trim().toUpperCase()).filter(x => CARD_ONLY_RE.test(x)).slice(0, 10);
     if (Array.isArray(src.clubChoices)) c.clubChoices = src.clubChoices.map(x => String(x).trim().slice(0, 20)).filter(Boolean).slice(0, 12);
-    const bd = Number(src.banDays);
-    if (Number.isInteger(bd) && bd >= 1 && bd <= 60) c.banDays = bd;
     const hc = Number(src.headCount);
     if (Number.isInteger(hc) && hc >= 0 && hc <= 20) c.headCount = hc;
+    const hp = Number(src.headPerSlot);
+    if (Number.isInteger(hp) && hp >= 1 && hp <= 4) c.headPerSlot = hp;
+    // 禁用天數每團都一樣（場館規定 8 天），不給改
+    c.banDays = DEFAULT_GROUP_CONFIG.banDays;
     // 球經名字和網站網址是大家共用的，不能各團自己改
     c.botName = DEFAULT_GROUP_CONFIG.botName;
     c.siteUrl = DEFAULT_GROUP_CONFIG.siteUrl;
@@ -1516,7 +1519,7 @@ const helpText = () => localizeExamples(HELP_TEXT
     .replace('（14:00 後換的', `（${cfg().bookingTime} 後換的`)
     .replace('第 8 天可再用', `第 ${cfg().banDays} 天可再用`)
     .replace('有問題找韋伶～', askLine().replace(/^\n/, ''))
-    + (scope().club ? '\n\n【人頭卡】\n• 配8個人頭 從19:00：今天用幾張人頭卡、從幾點開始排（每個時段兩張，會自動設成禁用），真人 +1 照常排\n• 取消人頭：回到設定頁的預設張數' : ''));
+    + (scope().club ? '\n\n【人頭卡】\n• 排8個人頭 從19:00開始 一個時段排3個：今天用幾張人頭卡、從幾點、一個時段幾張（沒講的照設定頁），會自動設成禁用，真人 +1 照常排\n• 取消人頭：回到設定頁的預設' : ''));
 const HELP_TEXT = '我是可愛球經 🏸 我會這些：\n' +
     '\n【報名】\n' +
     '• +1、+、++、+一、我也+1：報名今天\n' +
@@ -2727,7 +2730,6 @@ async function buildNotice(env, fresh = false) {
 // 「配8個人頭 從19:00」：今天用 8 張人頭卡，從 19:00 起每個時段兩張（19:00、19:30、20:00、20:30），記點規則跟丹尼斯一樣；
 // 真人 +1 照常排進還有空位的時段（從「報名的人從幾點開始」起）。「取消人頭」回到設定頁的張數。
 const headsKey = date => `line_heads:${date}`;
-const HEADS_CMD_RE = /^(?:幫我|請|幫忙)?(?:配|排|用|安排|要)(\d{1,2})(?:個|張|位)人頭(?:卡)?(?:(?:從|在)?(\d{1,2}[:：]?\d{2})(?:開始|起|以後)?)?$/;
 const HEADS_RESET_RE = /^(取消人頭|人頭取消|人頭恢復|人頭照預設|取消人頭卡)$/;
 function eveningSlot(raw) {
     const m = String(raw || '').replace('：', ':').match(/^(\d{1,2}):?(\d{2})$/);
@@ -2736,12 +2738,44 @@ function eveningSlot(raw) {
     if (h < 12) h += 12; // 打球都在晚上：「7:00」＝19:00
     return `${String(h).padStart(2, '0')}:${m[2]}`;
 }
+const CN_NUM = { 一: 1, 二: 2, 兩: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10 };
+function cnToNum(x) {
+    if (/^\d+$/.test(x)) return Number(x);
+    if (/^十[一二三四五六七八九]?$/.test(x)) return 10 + (CN_NUM[x[1]] || 0);
+    if (/^[二兩两]十$/.test(x)) return 20;
+    return CN_NUM[x] || NaN;
+}
+const NUM = '(\\d{1,2}|[一二兩两三四五六七八九]?十[一二三四五六七八九]?|[一二兩两三四五六七八九])';
+// 「排8個人頭 從19:00開始 一個時段排3個」「人頭8張 7點開始 每個時段3張」「配十個人頭從7點半」「人頭一個時段排三個」
+// 只有別的球團會看這句；要有「人頭」，不能是問句、記點或報名
+function parseHeadsCommand(text) {
+    let t = normalizeClock(String(text || '').replace(/\s+/g, '')).replace(/[，,。!！~～、]/g, '');
+    if (!/人頭/.test(t) || t.length > 45 || /[?？嗎呢]$|多少|幾(個|張|點)|[+＋\-－]|^(記點|取消記點|禁用|取消禁用)/.test(t)) return null;
+    // 一個時段幾張
+    let per = null;
+    const perRe = new RegExp(`(?:一個|每個|每一個|一|每)時段(?:排|放|配|用)?${NUM}(?:個|張|位)?|${NUM}(?:個|張|位)(?:一個|一)時段`);
+    const pm = t.match(perRe);
+    if (pm) { per = cnToNum(pm[1] || pm[2]); t = t.replace(pm[0], ''); }
+    // 從幾點開始
+    let start = null;
+    const tm = t.match(/(?:從|在)?(\d{1,2}[:：]\d{2})(?:開始|起|以後|之後)?/);
+    if (tm) { start = eveningSlot(tm[1]); t = t.replace(tm[0], ''); }
+    // 幾張人頭：數字在「人頭」前面，或「人頭（卡）」後面接數字和單位（「人頭1」這種名字不算）
+    let count = null;
+    const cm = t.match(new RegExp(`${NUM}(?:個|張|位)人頭`)) || t.match(new RegExp(`人頭(?:卡)?${NUM}(?:個|張|位)`));
+    if (cm) { count = cnToNum(cm[1]); t = t.replace(cm[0], ''); }
+    if (count == null && per == null && (start == null || !/排|配|安排|開始|起/.test(text))) return null;
+    // 剩下的字只能是「幫我 排 配 卡 今天 開始」這類
+    const rest = t.replace(/今天|今晚|明天|幫我|幫忙|請|麻煩|球經|可愛|要|改成|改|排|配|用|安排|放|人頭|卡|開始|就好|好了|謝謝|一下|的/g, '');
+    if (rest) return null;
+    return { count, start, per };
+}
 
 async function headPlan(env, today) {
     if (!scope().club) return null;
     const o = await kvGetJson(env, headsKey(today), null);
-    if (o && o.count >= 0) return { count: o.count, start: o.start || cfg().headCardSlot, manual: true };
-    if (cfg().headCount !== 2) return { count: cfg().headCount, start: cfg().headCardSlot, manual: false };
+    if (o && o.count >= 0) return { count: o.count, start: o.start || cfg().headCardSlot, per: o.per || cfg().headPerSlot || PER_SLOT, manual: true };
+    if (cfg().headCount !== 2 || (cfg().headPerSlot || PER_SLOT) !== PER_SLOT) return { count: cfg().headCount, start: cfg().headCardSlot, per: cfg().headPerSlot || PER_SLOT, manual: false };
     return null;
 }
 
@@ -2757,18 +2791,24 @@ async function maybeHeadsCommand(env, compact) {
             await kvPutJson(env, noticeKey(today), { ...saved, multiHead: [], slots: Object.fromEntries(Object.entries(saved.slots || {}).map(([k, v]) => [k, v.filter(id => !saved.multiHead.includes(id))])) });
         }
         const r = await buildNotice(env, true);
-        return [`好，人頭卡回到預設（每天 ${cfg().headCount} 張，從 ${cfg().headCardSlot} 開始）`, ...(Array.isArray(r) ? r : [r])].slice(0, 5);
+        return [`好，人頭卡回到預設（每天 ${cfg().headCount} 張，從 ${cfg().headCardSlot} 開始，每個時段 ${cfg().headPerSlot || PER_SLOT} 張）`, ...(Array.isArray(r) ? r : [r])].slice(0, 5);
     }
-    const m = t.match(HEADS_CMD_RE);
+    const m = parseHeadsCommand(compact);
     if (!m) return null;
-    const count = Number(m[1]);
-    if (count < 1 || count > 20) return '人頭卡一次可以配 1 到 20 張';
+    const today = taipeiToday();
+    const prev = await kvGetJson(env, headsKey(today), null);
+    // 沒講的部分：沿用今天剛說過的，沒有就用設定頁的
+    const count = m.count != null ? m.count : (prev ? prev.count : cfg().headCount);
+    const per = m.per != null ? m.per : ((prev && prev.per) || cfg().headPerSlot || PER_SLOT);
     const times = cfg().times;
-    const start = m[2] ? eveningSlot(m[2]) : cfg().headCardSlot;
-    if (!start || !times.includes(start)) return `時段裡沒有 ${start || m[2]}，可以排的時段是：${times.join('、')}`;
-    await kvPutJson(env, headsKey(taipeiToday()), { count, start, at: new Date().toISOString() });
+    const start = m.start || (prev && prev.start) || cfg().headCardSlot;
+    if (!(count >= 1 && count <= 20)) return '人頭卡一次可以配 1 到 20 張';
+    if (!(per >= 1 && per <= MAX_PER_SLOT)) return `一個時段可以排 1 到 ${MAX_PER_SLOT} 張人頭卡`;
+    if (!times.includes(start)) return `時段裡沒有 ${start}，可以排的時段是：${times.join('、')}`;
+    const used = times.filter(x => x >= start).slice(0, Math.ceil(count / per));
+    await kvPutJson(env, headsKey(today), { count, start, per, at: new Date().toISOString() });
     const r = await buildNotice(env, true);
-    return [`好，今天配 ${count} 張人頭卡，從 ${start} 開始排（每個時段兩張）`, ...(Array.isArray(r) ? r : [r])].slice(0, 5);
+    return [`好，今天配 ${count} 張人頭卡，從 ${start} 開始，每個時段 ${per} 張（${used.join('、')}）`, ...(Array.isArray(r) ? r : [r])].slice(0, 5);
 }
 
 async function buildMultiHeadNotice(env, c) {
@@ -2785,7 +2825,7 @@ async function buildMultiHeadNotice(env, c) {
     const slots = {};
     const placedHeads = [];
     chosen.forEach((p, i) => {
-        const t = headTimes[Math.floor(i / PER_SLOT)];
+        const t = headTimes[Math.floor(i / (plan.per || PER_SLOT))];
         if (!t) return;
         (slots[t] = slots[t] || []).push(p.id);
         placedHeads.push(p);
@@ -2837,7 +2877,7 @@ async function buildMultiHeadNotice(env, c) {
     const notes = [];
     const names = placedHeads.map(p => shortName(p.label)).join('、');
     if (placedHeads.length) {
-        const what = `人頭卡 ${placedHeads.length} 張（從 ${plan.start} 開始）：${names}`;
+        const what = `人頭卡 ${placedHeads.length} 張（從 ${plan.start} 開始，每個時段 ${plan.per || PER_SLOT} 張）：${names}`;
         if (noGame) notes.push(`${what}，今天不成團所以沒有記點（又成團的話打「恢復成團」）`);
         else if (newly.length && noSignups) notes.push(`${what}，今天還沒有人 +1，先不設成禁用；有人 +1 之後再打一次「生通知」才會設`);
         else notes.push(what + (newly.length ? `，系統已自動把卡設成禁用（${fmtMD(availDate)} 起可再用）` : '，今天已經自動設成禁用了'));

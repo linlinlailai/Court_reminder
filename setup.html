@@ -70,9 +70,9 @@
             <label>場館電話<input type="text" id="venuePhone" placeholder="03-123-4567"></label>
             <label>幾點開始打電話約場地<input type="text" id="bookingTime" placeholder="14:00"></label>
             <label>場地預約順序<input type="text" id="courtOrder" placeholder="ABCD"></label>
-            <label>禁用天數 <small>（禁用日 + 幾天 = 可再用）</small><input type="number" id="banDays" min="1" max="60"></label>
             <label class="full">時段 <small>（用逗號隔開）</small><input type="text" id="times" placeholder="18:00, 18:30, 19:00, 19:30, 20:00, 20:30"></label>
-            <label>每天人頭卡幾張 <small>（一般是 2 張；多張會從下面的時段起每個時段排兩張）</small><input type="number" id="headCount" min="0" max="20"></label>
+            <label>每天人頭卡幾張 <small>（平常的張數；哪天要不一樣，在群組說「排8個人頭 從19:00開始 一個時段排3個」就好）</small><input type="number" id="headCount" min="0" max="20"></label>
+            <label>人頭卡一個時段排幾張 <small>（1 到 4）</small><input type="number" id="headPerSlot" min="1" max="4"></label>
             <label>人頭卡從幾點開始排<input type="text" id="headCardSlot" placeholder="18:30"></label>
             <label>報名的人從哪個時段開始排<input type="text" id="firstPlayerSlot" placeholder="19:00"></label>
             <label class="full">通知開頭 <small>（空白＝自動用「麻煩〇〇幫忙一起搶場地 / 電話 / 場地預約順序」）</small><textarea id="noticeHeader" style="min-height:70px"></textarea></label>
@@ -168,7 +168,7 @@
     function fillConfig(c) {
         const set = (id, v) => { $(id).value = v == null ? '' : v; };
         ['groupName', 'organizerName', 'venuePhone', 'bookingTime', 'courtOrder', 'headCardSlot', 'firstPlayerSlot', 'noticeHeader', 'clubQuestion'].forEach(k => set(k, c[k]));
-        set('banDays', c.banDays);
+        set('headPerSlot', c.headPerSlot || 2);
         set('headCount', c.headCount);
         set('times', (c.times || []).join(', '));
         set('clubChoices', (c.clubChoices || []).join(', '));
@@ -211,7 +211,7 @@
             groupName: v('groupName'), organizerName: v('organizerName'),
             headCount: v('headCount') === '' ? undefined : Number(v('headCount')),
             venuePhone: v('venuePhone'), bookingTime: v('bookingTime'), courtOrder: v('courtOrder'),
-            banDays: Number(v('banDays')) || undefined,
+            headPerSlot: Number(v('headPerSlot')) || undefined,
             times: splitList(v('times')), headCardSlot: v('headCardSlot'), firstPlayerSlot: v('firstPlayerSlot'),
             noticeHeader: $('noticeHeader').value.trim(),
             clubQuestion: v('clubQuestion'), clubChoices: String(v('clubChoices')).split(/[,，、]+/).map(x => x.trim()).filter(Boolean),
@@ -223,6 +223,7 @@
         const errs = [];
         if (!c.groupName) errs.push('球團名稱要填');
         if (c.headCount !== undefined && !(Number.isInteger(c.headCount) && c.headCount >= 0 && c.headCount <= 20)) errs.push('人頭卡張數要是 0 到 20');
+        if (c.headPerSlot !== undefined && !(Number.isInteger(c.headPerSlot) && c.headPerSlot >= 1 && c.headPerSlot <= 4)) errs.push('人頭卡一個時段要排 1 到 4 張');
         ['bookingTime', 'headCardSlot', 'firstPlayerSlot'].forEach(k => { if (c[k] && !t.test(c[k])) errs.push(`「${c[k]}」要寫成 18:30 這種格式`); });
         c.times.forEach(x => { if (!t.test(x)) errs.push(`時段「${x}」要寫成 18:30 這種格式`); });
         if (c.headCardSlot && c.times.length && !c.times.includes(c.headCardSlot)) errs.push('人頭卡時段要在時段清單裡');
