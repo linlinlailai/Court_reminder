@@ -2384,7 +2384,9 @@ async function autoBindOrRemember(env, event) {
 async function adminPairLines(env, text) {
     const players = await loadSitePlayers();
     const py = await loadPinyin();
-    const names = await kvGetJson(env, KV_NAMES, {});
+    const allNames = await kvGetJson(env, KV_NAMES, {});
+    const mine = await groupUserIds(env, allNames);
+    const names = Object.fromEntries(Object.entries(allNames).filter(([u]) => mine.has(u)));
     const pending = await kvGetJson(env, KV_PENDING, {});
     const unknown = await kvGetJson(env, KV_UNKNOWN, {});
     const out = [];
@@ -3744,6 +3746,23 @@ function callGymReminder(from, to) {
 // === 網站「LINE 配對」分頁 API ===
 // GET /line-members（要社團密碼）→ { members: [{ key, lineName, pictureUrl, playerId, label, status }] }
 //   status：bound 已配對 / unknown 說過話但還不認得 / ignored 不是球員 / pending 先用名字配好、等他第一次說話
+// LINE 名字和大頭照是所有群組共用的快取。配對頁、「LINE名字=名字」只看「這個」群組的人：
+// 球團 = 在這團說過話、配過或標過的人；丹尼斯 = 全部，但拿掉只在別團出現過的人
+async function groupUserIds(env, names) {
+    const [unknown, members, ignored] = await Promise.all([KV_UNKNOWN, KV_MEMBERS, KV_IGNORED].map(k => kvGetJson(env, k, {})));
+    const own = new Set([...Object.keys(unknown), ...Object.keys(members), ...Object.keys(ignored)]);
+    if (scope().club) return own;
+    const uids = new Set([...Object.keys(names), ...Object.keys(members)]);
+    const raw = scope().raw || env;
+    for (const c of await allClubs(raw)) {
+        const ce = clubEnv(raw, c);
+        for (const k of [KV_UNKNOWN, KV_MEMBERS, KV_IGNORED]) {
+            for (const u of Object.keys(await kvGetJson(ce, k, {}))) if (!own.has(u)) uids.delete(u);
+        }
+    }
+    return uids;
+}
+
 async function getLineMembers(env, origin) {
     const names = await kvGetJson(env, KV_NAMES, {});
     const pics = await kvGetJson(env, KV_PICS, {});
@@ -3751,12 +3770,13 @@ async function getLineMembers(env, origin) {
     const ignored = await kvGetJson(env, KV_IGNORED, {});
     const pending = await kvGetJson(env, KV_PENDING, {});
     const players = await loadSitePlayers();
+    const unknown = await kvGetJson(env, KV_UNKNOWN, {});
     const list = [];
-    const uids = new Set([...Object.keys(names), ...Object.keys(members)]);
+    const uids = await groupUserIds(env, names);
     for (const uid of uids) {
         const m = members[uid];
         list.push({
-            key: uid, lineName: names[uid] || '（還沒抓到 LINE 名字）', pictureUrl: pics[uid] || null,
+            key: uid, lineName: names[uid] || unknown[uid] || '（還沒抓到 LINE 名字）', pictureUrl: pics[uid] || null,
             playerId: m ? m.playerId : null, label: m ? m.label : null,
             status: m ? 'bound' : ignored[uid] ? 'ignored' : 'unknown',
         });
