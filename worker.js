@@ -1659,6 +1659,7 @@ const HELP_TEXT = '我是可愛球經 🏸 我會這些：\n' +
 async function handleLineEvent(env, event) {
     const msg = event && event.message;
     if (!msg || msg.type !== 'text') return await handleLineEventCore(env, event);
+    await rememberRecentChat(env, event);
     const aiToggle = await maybeToggleAi(env, event);
     if (aiToggle) return aiToggle;
     // @可愛球經，或開頭叫「球經」「可愛球經」（例如「球經今天幾個人」）都算在叫它
@@ -1714,6 +1715,7 @@ const AI_CHAT_PROMPT = `你是「可愛球經」，丹尼斯羽球團 LINE 群�
   報名打「+1」、幫別人報「名字+1」、明天的「明天+1」；取消打「-1」、幫別人「名字-1」；看誰報名打「名單」；
   排搶場地名單打「生通知」；改時間打「改 20:00」、幫別人「名字 改 20:00」；記點打「記點 名字」、看禁用打「禁用名單」；
   人不夠打「今天不成團」。不要說出這裡沒有的指令。
+- 問「這句話什麼意思」「他在說什麼」這類，就看【群組對話】裡他回覆的那一句或最近的對話來解釋，不要拿【今天的資料】亂套；看不出是哪一句就直接說。
 - 不要說「團長」「團主」；管理球經的人用【今天的資料】裡的名字稱呼。
 - 不談政治、不罵人、不給個人資料；真的不知道的事實（例如今天的新聞）才說不知道。
 只輸出要回的話。`;
@@ -1778,13 +1780,47 @@ async function weatherSummary() {
     }
 }
 
+// 開了 AI 的聊天室：記最近 8 句（誰說了什麼），AI 回答時才知道大家在聊什麼。
+// 只有開 AI 的聊天室會記（每則訊息多一次寫入），沒開的不記。
+const RECENT_MAX = 8;
+const recentKey = id => `line_ai_recent:${id}`;
+async function rememberRecentChat(env, event) {
+    try {
+        const msg = event.message;
+        const id = chatIdOf(event);
+        if (!id || !msg || !msg.id || /_/.test(String(msg.id)) || !(await kvGetJson(env, KV_AI_CHATS, {}))[id]) return;
+        const src = event.source || {};
+        const list = await kvGetJson(env, recentKey(id), []);
+        list.push({ id: msg.id, n: await nameOfUser(env, src.userId, src.groupId || src.roomId), t: String(msg.text || '').slice(0, 80), at: Date.now() });
+        await env.BALL_KV.put(recentKey(id), JSON.stringify(list.slice(-RECENT_MAX)), { expirationTtl: 86400 });
+    } catch (e) { /* 記不到不影響回覆 */ }
+}
+
+// 給 AI 的對話脈絡：被「回覆」的那一句，加上最近幾句（12 小時內）
+async function aiChatContext(env, event) {
+    const src = event.source || {};
+    const gid = src.groupId || src.roomId;
+    const out = [];
+    const recent = (await kvGetJson(env, recentKey(chatIdOf(event)), [])).filter(r => r.id !== event.message.id && Date.now() - (r.at || 0) < 12 * 3600e3);
+    if (recent.length) out.push('最近的對話（舊到新）：\n' + recent.map(r => `${r.n}：${r.t}`).join('\n'));
+    const q = event.message && event.message.quotedMessageId;
+    if (q) {
+        const rec = await kvGetJson(env, `line_msg:${q}`, null);
+        if (rec && rec.text) out.push(`他這則是「回覆」${await nameOfUser(env, rec.userId, gid)} 說的：「${rec.text}」（問「這句」「他說的」就是指這一句）`);
+        else if (rec && rec.type === 'sticker') out.push(`他這則是「回覆」${await nameOfUser(env, rec.userId, gid)} 傳的一張貼圖`);
+        else out.push('他這則是在回覆一則你看不到內容的舊訊息；問「這句話」的話就說看不到那一句，請他把那句打出來');
+    }
+    return out.join('\n');
+}
+
 async function aiChat(env, event, text) {
     if (!env.AI || !text || text.length > 80) return null;
     const id = chatIdOf(event);
     if (!id || !(await kvGetJson(env, KV_AI_CHATS, {}))[id]) return null;
     try {
+        const convo = await aiChatContext(env, event).catch(() => '');
         const out = await aiRun(env, {
-            messages: [{ role: 'system', content: AI_CHAT_PROMPT.replace('丹尼斯羽球團', cfg().groupName || '羽球團') + '\n\n【今天的資料】\n' + await aiContext(env, text, event.source && event.source.userId) + `\n跟你說話的人：${await nameOfUser(env, event.source && event.source.userId, event.source && (event.source.groupId || event.source.roomId))}` }, { role: 'user', content: text }],
+            messages: [{ role: 'system', content: AI_CHAT_PROMPT.replace('丹尼斯羽球團', cfg().groupName || '羽球團') + '\n\n【今天的資料】\n' + await aiContext(env, text, event.source && event.source.userId) + `\n跟你說話的人：${await nameOfUser(env, event.source && event.source.userId, event.source && (event.source.groupId || event.source.roomId))}` + (convo ? '\n\n【群組對話】\n' + convo : '') }, { role: 'user', content: text }],
             max_tokens: 200, chat_template_kwargs: { enable_thinking: false },
         });
         let c = out && (out.response ?? (out.choices && out.choices[0] && out.choices[0].message && out.choices[0].message.content));
@@ -1908,7 +1944,9 @@ async function handleLineEventCore(env, event) {
 
     // 先把這則訊息記下來，之後有人回覆它時才查得到
     if (msg.id && userId) {
-        await env.BALL_KV.put(`line_msg:${msg.id}`, JSON.stringify({ id: msg.id, userId, type: msg.type, packageId: msg.packageId, stickerId: msg.stickerId }), { expirationTtl: MSG_TTL });
+        // 文字也記一點（200 字內），AI 才看得懂別人「回覆」的是哪一句；同一筆寫入，不多花額度
+        const text = msg.type === 'text' ? String(msg.text || '').slice(0, 200) : undefined;
+        await env.BALL_KV.put(`line_msg:${msg.id}`, JSON.stringify({ id: msg.id, userId, type: msg.type, packageId: msg.packageId, stickerId: msg.stickerId, text }), { expirationTtl: MSG_TTL });
     }
 
     if (msg.type === 'sticker') {
