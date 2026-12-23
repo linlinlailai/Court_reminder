@@ -1368,6 +1368,7 @@ async function handleLineEventCore(env, event) {
         if (parsed) return await adoptSchedule(env, parsed, site.players, userId);
     }
 
+    if (GAME_ON_Q_RE.test(compact)) return await gameOnAnswer(env);
     if (LIST_SIGNUPS_RE.test(compact)) return await lineListSignups(env);
     if (HELP_RE.test(compact)) return HELP_TEXT;
     const howto = howToAnswer(compact);
@@ -2473,6 +2474,18 @@ async function buildFromManual(env, prev, players, times, signups, selfHead, isB
 const noGameKey = date => `line_nogame:${date}`;
 const NO_GAME_RE = /(不成團|滅團|沒成團|成不了團|無法成團|流團|不開團|沒開團|團取消|今天取消|今晚取消|今天停打|人數不夠|人不夠)/;
 const RESTORE_GAME_RE = /^(恢復成團|取消不成團|又成團了?|有成團了?|成團了)[!！~～]*$/;
+
+// 「今天有成團嗎」「會成團嗎」「有沒有成團」：直接回答有沒有成團，不是丟名單
+const GAME_ON_Q_RE = /^(今天|今晚)?(有|會|能)?成團(了)?(嗎|沒|了嗎|沒有|呢|吧)[?？!！~～]*$|^(今天|今晚)?(有沒有|會不會|能不能|可不可以)成團[?？!！~～]*$|^(今天|今晚)?(有打嗎|有要打嗎|打得成嗎|打得起來嗎)[?？!！~～]*$/;
+async function gameOnAnswer(env) {
+    const day = taipeiToday();
+    if (await kvGetJson(env, noGameKey(day), null)) return '今天有人說不成團了 🥲 人頭卡也不會記點。要打的話打「恢復成團」就好～';
+    const list = await loadSignups(env, day);
+    const names = list.map(s => s.label ? shortName(s.label) : (s.rawName || s.displayName || '未知')).join('、');
+    if (list.length === 0) return '今天還沒有人 +1 耶 👀 想打的快喊 +1～';
+    if (list.length >= 4) return tidy(`有喔！今天已經 ${list.length} 位 +1 了（${names}），成團啦 🏸🎉`);
+    return tidy(`目前 ${list.length} 位 +1（${names}），還差 ${4 - list.length} 位才夠開一場雙打～ 快來 +1 💪`);
+}
 
 function isNoGameMessage(compact) {
     if (compact.length > 15 || !NO_GAME_RE.test(compact)) return false; // 長句多半是在討論，不是宣布
