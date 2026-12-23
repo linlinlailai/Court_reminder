@@ -1008,7 +1008,7 @@ const HELP_TEXT = '我是可愛球經 🏸 我會這些：\n' +
     '\n【排場地】\n' +
     '• 生通知（或排名單）：排好搶場地名單，18:30 自動排兩張可用的人頭卡，並自動設成禁用\n' +
     '• 排到的時間不行：說「這時間我不行」「要更晚」或「7:30可以」，我幫你換（14:00 後換的，記得在時段前一小時打給場館改）\n' +
-    '• 幫別人排時間：「Roger 改 20:00」「把富翔換到7:30」，還沒排進去的也可以直接排；那個時段滿了就跟沒指定時間的人對調，空出來只剩一位的時段會從後面找人往前補，補不了我會提醒；一次改好幾個人可以用逗號或換行分開，例如「Roger 改 7:00，顯德 改 7:30」\n' +
+    '• 幫別人排時間：「Roger 改 20:00」「把富翔換到7:30」，還沒排進去的也可以直接排；一個時段最多 4 位（租兩面），單數的時段會從後面找人往前補，補不了我會提醒；一次改好幾個人可以用逗號或換行分開，例如「Roger 改 7:00，顯德 改 7:30」\n' +
     '• 直接貼改好的名單（時段＋卡號），我會照那份排\n' +
     '\n【記點】\n' +
     '• 記點 名字（或禁用 名字）：今天起禁用，第 8 天可再用（可加日期，例如「記點 裕生 12/21」）\n' +
@@ -1810,6 +1810,11 @@ const NOTICE_HEADER = '麻煩14:00幫忙一起搶場地\n03-560-1068\n場地預�
 const HEAD_CARD_SLOT = '18:30';
 const FIRST_PLAYER_SLOT = '19:00';
 const PER_SLOT = 2;
+// 人多的時候同一個時段租兩面場：一個時段最多 4 位（只有指定改時間才會超過 2 位），單數（1、3 位）就還差一位
+const MAX_PER_SLOT = 4;
+// 新 +1 的人先補到單數的時段（3 位的湊成兩面），再找還沒滿 2 位的時段
+const openSlot = (playerSlots, slots) => playerSlots.find(x => (slots[x] || []).length % 2 === 1 && (slots[x] || []).length < MAX_PER_SLOT)
+    || playerSlots.find(x => (slots[x] || []).length < PER_SLOT);
 const DEFAULT_TIMES = ['18:00', '18:30', '19:00', '19:30', '20:00', '20:30'];
 
 // 今天排好的時段存在 line_notice:<日期> = { slots: { '19:00': [playerId, ...] }, head: [playerId, ...] }
@@ -1903,7 +1908,7 @@ async function buildNotice(env, fresh = false) {
     const overflow = [];
     for (const p of toPlace) {
         if (placed.has(p.id)) continue;
-        const t = playerSlots.find(x => slots[x].length < PER_SLOT);
+        const t = openSlot(playerSlots, slots);
         if (t) { slots[t].push(p.id); placed.add(p.id); } else overflow.push(p);
     }
     const head = pair.map(p => p.id);
@@ -2068,7 +2073,7 @@ async function buildFromManual(env, prev, players, times, signups, selfHead, isB
         if (listed.has(cardOf(p.id)) || s.at <= prev.at) continue; // 貼名單之前就 +1 的，照名單（沒列上就是被換掉了）
         if (p.headCard && !selfHead(p)) continue;
         if (isBanned(p)) { skipped.push(p.label); continue; }
-        const t = playerSlots.find(x => (slots[x] || []).length < PER_SLOT);
+        const t = openSlot(playerSlots, slots);
         if (!t) { overflow.push(p.label); continue; }
         (slots[t] = slots[t] || []).push(p.id);
         listed.add(cardOf(p.id));
@@ -2218,7 +2223,7 @@ async function maybeProxyReschedule(env, text) {
     }
     if (!touched.length) return tidy([...lines, ...errors].join('\n')) || null;
     const nm = x => shortName((site.players.find(p => p.id === x || cardOf(p.id) === cardOf(x)) || {}).label || x);
-    const warns = refillSlots(state, times, nm).filter(x => x.startsWith('⚠️'));
+    const warns = refillSlots(state, times, nm).filter(x => !x.includes('往前補到'));
     // 最後的結果一次說清楚：指定的人改到哪、誰被對調或往前補到哪
     const after = where();
     for (const card of movedCards) lines.push(before[card] ? `已幫 ${nm(card)} 從 ${before[card]} 改到 ${after[card]}` : `已把 ${nm(card)} 排進 ${after[card]}`);
@@ -2268,9 +2273,10 @@ async function maybeReschedule(env, userId, text) {
     return [tidy([`已幫 ${name} 從 ${current} 改到 ${dest}`, ...res.notes].join('\n')) + callGymReminder(current, dest), renderNotice(state.head || [], state.slots, state.courts)];
 }
 
-// 把一個人移到 dest（current 是他原本的時段，還沒排就是 null），再補位，讓每個時段盡量都有兩位（兩位才能租場）
-// - dest 已經滿兩位：跟 dest 裡沒指定過時間的人對調（還沒排的人就不能對調，直接說滿了）
-// - 移走之後剩一位的時段：從後面時段找沒指定過時間的人往前補，後面又空出來的再繼續往前補
+// 把一個人移到 dest（current 是他原本的時段，還沒排就是 null），再補位，讓每個時段都是雙數（兩位租一面、四位租兩面）
+// - dest 已經 4 位（兩面都滿）：跟 dest 裡沒指定過時間的人對調（還沒排的人就不能對調，直接說滿了）
+// - dest 原本 2 位：直接加進去變 3 位（要開第二面），再從後面找人湊成 4 位
+// - 變成單數（1 或 3 位）的時段：從後面時段找沒指定過時間的人往前補，後面又變單數的再繼續往前補
 // - 說過「這時間不行／改幾點」的人（pinned）不會被拉去補位
 // 回傳 { ok, msg } 或 { ok: true, notes: [...] }，notes 是誰被對調、誰去補位、哪個時段還差一位
 function moveInNotice(state, id, current, dest, times, players, refill = true) {
@@ -2279,9 +2285,9 @@ function moveInNotice(state, id, current, dest, times, players, refill = true) {
     const pinned = new Set(state.pinned || []);
     const notes = [];
     const destList = state.slots[dest] || [];
-    if (destList.length >= PER_SLOT) {
+    if (destList.length >= MAX_PER_SLOT) {
         const swap = [...destList].reverse().find(x => !pinned.has(x));
-        if (!current || !swap) return { ok: false, msg: `${dest} 已經有兩位了（${destList.map(nm).join('、')}），沒有改` };
+        if (!current || !swap) return { ok: false, msg: `${dest} 兩面都滿了（${destList.map(nm).join('、')}），沒有改，可以先把裡面一位改到別的時段` };
         state.slots[dest] = destList.map(x => x === swap ? id : x);
         state.slots[current] = state.slots[current].map(x => x === id ? swap : x);
         notes.push(`${nm(swap)} 換到 ${current}`);
@@ -2295,17 +2301,17 @@ function moveInNotice(state, id, current, dest, times, players, refill = true) {
     return { ok: true, notes };
 }
 
-// 只有一位的時段，從後面時段拉一位沒指定時間的人來補；最後還是只有一位的時段提醒一下
+// 單數（1、3 位）的時段，從後面時段拉一位沒指定時間的人來補；最後還是單數的時段提醒一下
 function refillSlots(state, times, nm) {
     const pinned = new Set(state.pinned || []);
     const notes = [];
     const order = times.filter(t => t >= FIRST_PLAYER_SLOT);
     for (let i = 0; i < order.length; i++) {
         const t = order[i];
-        while ((state.slots[t] || []).length === 1) {
-            // 優先找後面「也只有一位」的時段（兩個單獨的併成一組），沒有再從最近的時段拉
+        while ((state.slots[t] || []).length % 2 === 1 && state.slots[t].length < MAX_PER_SLOT) {
+            // 優先找後面「也是單數」的時段（兩個落單的併成一組），沒有再從最近的時段拉
             const later = order.slice(i + 1).filter(u => (state.slots[u] || []).some(x => !pinned.has(x)));
-            const from = later.find(u => state.slots[u].length === 1) || later[0];
+            const from = later.find(u => state.slots[u].length % 2 === 1) || later[0];
             if (!from) break;
             const who = state.slots[from].filter(x => !pinned.has(x)).pop();
             state.slots[from] = state.slots[from].filter(x => x !== who);
@@ -2313,7 +2319,13 @@ function refillSlots(state, times, nm) {
             notes.push(`${nm(who)} 從 ${from} 往前補到 ${t}`);
         }
     }
-    for (const t of order) if ((state.slots[t] || []).length === 1) notes.push(`⚠️ ${t} 只有 ${nm(state.slots[t][0])} 一位，還差一位才能租場（打「名字 改 ${t.replace(/^1(\d)/, (m, d) => String(Number('1' + d) - 12))}」補）`);
+    const short = t => t.replace(/^1(\d)/, (m, d) => String(Number('1' + d) - 12));
+    for (const t of order) {
+        const n = (state.slots[t] || []).length;
+        if (n === 1) notes.push(`⚠️ ${t} 只有 ${nm(state.slots[t][0])} 一位，還差一位才能租場（打「名字 改 ${short(t)}」補）`);
+        if (n === 4) notes.push(`📣 ${t} 有 4 位，要租兩面`);
+        if (n === 3) notes.push(`⚠️ ${t} 有 3 位，要租第二面還差一位（打「名字 改 ${short(t)}」補，或把一位改到別的時段）`);
+    }
     return notes;
 }
 
