@@ -86,6 +86,7 @@ const DEFAULT_GROUP_CONFIG = {
     headCardSlot: '18:30',              // 人頭卡排的時段
     firstPlayerSlot: '19:00',           // 報名的人從這個時段開始排
     banDays: 8,                         // 禁用日 + 幾天 = 可使用日
+    headCount: 2,                       // 每天排幾張人頭卡（2 張＝原本丹尼斯的排法；別的球團可以多張，從 headCardSlot 起每個時段 2 張）
     siteUrl: 'https://linlinlailai.github.io/Court_reminder/', // 網站網址（讀名單、pinyin.txt、產生連結）
     clubQuestion: '',                   // 網站寫入前的驗證題目（空白＝網站內建的）
     clubChoices: [],                    // 題目選項（空白＝網站內建的；別的球團沒填就改成打字輸入密碼）
@@ -113,6 +114,8 @@ function normalizeGroupConfig(raw, base) {
     if (Array.isArray(src.clubChoices)) c.clubChoices = src.clubChoices.map(x => String(x).trim().slice(0, 20)).filter(Boolean).slice(0, 12);
     const bd = Number(src.banDays);
     if (Number.isInteger(bd) && bd >= 1 && bd <= 60) c.banDays = bd;
+    const hc = Number(src.headCount);
+    if (Number.isInteger(hc) && hc >= 0 && hc <= 20) c.headCount = hc;
     // 球經名字和網站網址是大家共用的，不能各團自己改
     c.botName = DEFAULT_GROUP_CONFIG.botName;
     c.siteUrl = DEFAULT_GROUP_CONFIG.siteUrl;
@@ -225,7 +228,7 @@ async function saveRoster(env, body, origin) {
 async function saveClubPassword(env, body, origin) {
     if (!env.CLUB) return jsonResp({ success: false, error: '只有別的球團可以設自己的密碼' }, origin, 400);
     const pw = String((body && body.password) || '').trim();
-    if (pw.length < 4 || pw.length > 30) return jsonResp({ success: false, error: '密碼要 4 到 30 個字' }, origin, 400);
+    if (pw.length < 2 || pw.length > 30) return jsonResp({ success: false, error: '密碼要 2 到 30 個字' }, origin, 400);
     const info = (await kvGetJson(env, CLUB_INFO_KV_KEY, null)) || {};
     info.pwHash = await sha256Hex(env.CLUB.code + ':' + pw);
     info.name = info.name || env.CLUB.name;
@@ -277,7 +280,6 @@ async function maybeClubCommand(rawEnv, env, event) {
     if (CLUB_LINKS_RE.test(t.replace(/\s+/g, ''))) {
         const club = env.CLUB;
         if (!club) return null;
-        if (!(await isAdmin(env, src.userId))) return null;
         const l = clubLinks(club.code);
         return `「${cfg().groupName || club.name}」\n設定頁：${l.setup}\n團員看的網站：${l.site}`;
     }
@@ -1358,7 +1360,7 @@ const joinGreeting = () => `大家好，我是${cfg().botName} 🏸\n` +
     '• 打「生通知」我就排好搶場地名單\n' +
     '• 排到的時間不行，說「這時間我不行」或「7:30 可以」我幫你換\n' +
     '• 今天人不夠就說「今天不成團」' +
-    (cfg().organizerName ? `\n有問題找${cfg().organizerName}～` : '');
+    `\n有問題找${cfg().organizerName || DEFAULT_GROUP_CONFIG.organizerName}～`;
 
 // 有人 @可愛球經：先把 @ 拿掉照一般訊息處理（「@可愛球經 生通知」照樣能用）；沒有對到任何功能就回完整說明
 const BOT_NAME = DEFAULT_GROUP_CONFIG.botName; // 大家共用同一個球經
@@ -1409,7 +1411,8 @@ const helpText = () => localizeExamples(HELP_TEXT
     .replace('18:30 自動排兩張', `${cfg().headCardSlot} 自動排兩張`)
     .replace('（14:00 後換的', `（${cfg().bookingTime} 後換的`)
     .replace('第 8 天可再用', `第 ${cfg().banDays} 天可再用`)
-    .replace('有問題找韋伶～', cfg().organizerName ? `有問題找${cfg().organizerName}～` : ''));
+    .replace('有問題找韋伶～', `有問題找${cfg().organizerName || DEFAULT_GROUP_CONFIG.organizerName}～`)
+    + (scope().club ? '\n\n【人頭卡】\n• 配8個人頭 從19:00：今天用幾張人頭卡、從幾點開始排（每個時段兩張，會自動設成禁用），真人 +1 照常排\n• 取消人頭：回到設定頁的預設張數' : ''));
 const HELP_TEXT = '我是可愛球經 🏸 我會這些：\n' +
     '\n【報名】\n' +
     '• +1、+、++、+一、我也+1：報名今天\n' +
@@ -1752,8 +1755,14 @@ async function handleLineEventCore(env, event) {
     // 生通知：大家都可以；重新生通知（全部重排）只有團主可以
     if (/^(生通知|產生通知|排名單|排通知|生名單)$/.test(compact)) return await buildNotice(env, false);
     if (/^重新生通知$/.test(compact)) {
-        if (!(await isAdmin(env, userId))) return `只有${await adminName()}可以重新生通知`;
+        // 別的球團沒有團主，大家都可以重新生通知
+        if (!scope().club && !(await isAdmin(env, userId))) return `只有${await adminName()}可以重新生通知`;
         return await buildNotice(env, true);
+    }
+    // 別的球團：「配8個人頭 從19:00」今天用幾張人頭卡、從幾點開始；「取消人頭」回到預設
+    if (scope().club) {
+        const hr = await maybeHeadsCommand(env, compact);
+        if (hr) return hr;
     }
 
     // 已經排進今天通知的人說時間不行／要晚一點／改幾點 → 幫他重排
@@ -1957,10 +1966,10 @@ async function isAdmin(env, userId) {
     if (!userId) return false;
     const members = await kvGetJson(env, KV_MEMBERS, {});
     const m = members[userId];
-    if (m && cfg().adminCards.includes(cardOf(m.playerId))) return true;
-    // 在別的球團裡，韋伶（管理全部的團）也算團主
+    // 別的球團沒有團主：團主才能做的事（開關 AI、看 AI 用量、回新球員的英文名…）只有韋伶能做
     const s = scope();
-    return !!(s.club && s.raw && await isSuperAdmin(s.raw, userId));
+    if (s.club) return !!(s.raw && await isSuperAdmin(s.raw, userId));
+    return !!(m && cfg().adminCards.includes(cardOf(m.playerId)));
 }
 
 // 韋伶：用共用的配對和丹尼斯的團主卡號判斷（不管現在在哪個球團）
@@ -2512,6 +2521,10 @@ async function buildNotice(env, fresh = false) {
     const prevNotice = fresh ? null : savedNotice;
     if (prevNotice && prevNotice.manual) return await buildFromManual(env, prevNotice, players, times, signups, selfHead, isBanned);
 
+    // 別的球團：今天要很多張人頭卡（「配8個人頭 從19:00」或設定頁的張數不是 2）
+    const plan = await headPlan(env, today);
+    if (plan) return await buildMultiHeadNotice(env, { today, players, times, signups, selfHead, isBanned, usedToday, lastBan, noGame, savedNotice, fresh, plan });
+
     // 1. 18:30 人頭卡
     const heads = players.filter(p => p.headCard);
     // 只沿用「bot 自己今天排在 18:30」的人頭卡（再打一次生通知不重複記點）。
@@ -2604,6 +2617,144 @@ async function buildNotice(env, fresh = false) {
     if (overflow.length) notes.push(`時段不夠、沒排到：${overflow.map(p => p.label).join('、')}`);
     if (reused && newly.length) notes.push('（今天已設成禁用的人頭卡不夠兩張，另外補了新的）');
     return [notice, notes.join('\n')];
+}
+
+// === 別的球團：很多張人頭卡 ===
+// 「配8個人頭 從19:00」：今天用 8 張人頭卡，從 19:00 起每個時段兩張（19:00、19:30、20:00、20:30），記點規則跟丹尼斯一樣；
+// 真人 +1 照常排進還有空位的時段（從「報名的人從幾點開始」起）。「取消人頭」回到設定頁的張數。
+const headsKey = date => `line_heads:${date}`;
+const HEADS_CMD_RE = /^(?:幫我|請|幫忙)?(?:配|排|用|安排|要)(\d{1,2})(?:個|張|位)人頭(?:卡)?(?:(?:從|在)?(\d{1,2}[:：]?\d{2})(?:開始|起|以後)?)?$/;
+const HEADS_RESET_RE = /^(取消人頭|人頭取消|人頭恢復|人頭照預設|取消人頭卡)$/;
+function eveningSlot(raw) {
+    const m = String(raw || '').replace('：', ':').match(/^(\d{1,2}):?(\d{2})$/);
+    if (!m) return null;
+    let h = Number(m[1]);
+    if (h < 12) h += 12; // 打球都在晚上：「7:00」＝19:00
+    return `${String(h).padStart(2, '0')}:${m[2]}`;
+}
+
+async function headPlan(env, today) {
+    if (!scope().club) return null;
+    const o = await kvGetJson(env, headsKey(today), null);
+    if (o && o.count >= 0) return { count: o.count, start: o.start || cfg().headCardSlot, manual: true };
+    if (cfg().headCount !== 2) return { count: cfg().headCount, start: cfg().headCardSlot, manual: false };
+    return null;
+}
+
+async function maybeHeadsCommand(env, compact) {
+    const t = normalizeClock(compact);
+    if (HEADS_RESET_RE.test(t)) {
+        const today = taipeiToday();
+        await env.BALL_KV.delete(headsKey(today));
+        // 剛剛配的人頭卡今天不用了：拿掉今天的記點，再照預設重排
+        const saved = await kvGetJson(env, noticeKey(today), null);
+        if (saved && saved.multiHead && saved.multiHead.length) {
+            await unbanTodayNotice(env, today, saved.multiHead);
+            await kvPutJson(env, noticeKey(today), { ...saved, multiHead: [], slots: Object.fromEntries(Object.entries(saved.slots || {}).map(([k, v]) => [k, v.filter(id => !saved.multiHead.includes(id))])) });
+        }
+        const r = await buildNotice(env, true);
+        return [`好，人頭卡回到預設（每天 ${cfg().headCount} 張，從 ${cfg().headCardSlot} 開始）`, ...(Array.isArray(r) ? r : [r])].slice(0, 5);
+    }
+    const m = t.match(HEADS_CMD_RE);
+    if (!m) return null;
+    const count = Number(m[1]);
+    if (count < 1 || count > 20) return '人頭卡一次可以配 1 到 20 張';
+    const times = cfg().times;
+    const start = m[2] ? eveningSlot(m[2]) : cfg().headCardSlot;
+    if (!start || !times.includes(start)) return `時段裡沒有 ${start || m[2]}，可以排的時段是：${times.join('、')}`;
+    await kvPutJson(env, headsKey(taipeiToday()), { count, start, at: new Date().toISOString() });
+    const r = await buildNotice(env, true);
+    return [`好，今天配 ${count} 張人頭卡，從 ${start} 開始排（每個時段兩張）`, ...(Array.isArray(r) ? r : [r])].slice(0, 5);
+}
+
+async function buildMultiHeadNotice(env, c) {
+    const { today, players, times, signups, selfHead, isBanned, usedToday, lastBan, noGame, savedNotice, fresh, plan } = c;
+    const heads = players.filter(p => p.headCard && !selfHead(p));
+    // 再打一次生通知：沿用今天已經排好的人頭卡（不重複記點）
+    // 今天已經排過的人頭卡（不管是很多張的排法，還是原本 2 張的排法）先沿用，不重複記點
+    const prevIds = savedNotice && !savedNotice.manual ? [...(savedNotice.multiHead || []), ...(savedNotice.head || [])] : [];
+    const chosen = heads.filter(p => prevIds.some(id => cardOf(id) === cardOf(p.id)) && (usedToday(p) || !isBanned(p))).slice(0, plan.count);
+    const candidates = heads.filter(p => !chosen.includes(p) && !isBanned(p)).sort((a, b) => lastBan(a).localeCompare(lastBan(b)));
+    chosen.push(...candidates.slice(0, plan.count - chosen.length));
+    // 從開始時段起每個時段兩張
+    const headTimes = times.filter(t => t >= plan.start);
+    const slots = {};
+    const placedHeads = [];
+    chosen.forEach((p, i) => {
+        const t = headTimes[Math.floor(i / PER_SLOT)];
+        if (!t) return;
+        (slots[t] = slots[t] || []).push(p.id);
+        placedHeads.push(p);
+    });
+    const noRoom = chosen.filter(p => !placedHeads.includes(p));
+    const newly = placedHeads.filter(p => !usedToday(p));
+    // 張數改少或換了時段：今天被球經記點、但這次沒排到的人頭卡，把今天的記點拿掉
+    const dropped = prevIds.filter(id => !placedHeads.some(p => cardOf(p.id) === cardOf(id)));
+    if (dropped.length) await unbanTodayNotice(env, today, dropped);
+
+    // 今天 +1 的人（跟丹尼斯一樣：人頭卡本人 +1 才算真人）
+    const order = [], unmatched = [];
+    for (const s of signups) {
+        const p = s.playerId && players.find(x => cardOf(x.id) === cardOf(s.playerId));
+        if (!p) { unmatched.push(s.rawName ? `「${s.rawName}」` : (s.displayName || 'LINE 用戶')); continue; }
+        if (!order.includes(p)) order.push(p);
+    }
+    const plays = p => !p.headCard || selfHead(p);
+    const skippedBanned = order.filter(p => plays(p) && isBanned(p));
+    const toPlace = order.filter(p => plays(p) && !isBanned(p));
+    const headSigned = order.filter(p => !plays(p));
+    const playerSlots = times.filter(t => t >= cfg().firstPlayerSlot);
+    const prev = fresh ? null : savedNotice;
+    const want = new Set(toPlace.map(p => p.id));
+    const placed = new Set();
+    for (const t of playerSlots) {
+        const keep = ((prev && prev.slots && prev.slots[t]) || []).filter(id => want.has(id) && !placed.has(id));
+        if (keep.length) slots[t] = [...(slots[t] || []), ...keep];
+        keep.forEach(id => placed.add(id));
+    }
+    const overflow = [];
+    for (const p of toPlace) {
+        if (placed.has(p.id)) continue;
+        const t = openSlot(playerSlots, slots);
+        if (t) { (slots[t] = slots[t] || []).push(p.id); placed.add(p.id); } else overflow.push(p);
+    }
+    const multiHead = placedHeads.map(p => p.id);
+    const pinned = [...new Set([...multiHead, ...((prev && prev.pinned) || []).filter(id => placed.has(id))])];
+    await kvPutJson(env, noticeKey(today), { slots, head: [], multiHead, pinned });
+    const notice = renderNotice([], slots);
+
+    const availDate = addDays(today, cfg().banDays);
+    const noSignups = signups.length === 0;
+    if (newly.length && !noGame && !noSignups) {
+        const all = await loadBanRecords(env);
+        newly.forEach((p, k) => all.push({ id: `${Date.now()}${k}`, playerId: p.id, playerLabel: p.label, banDate: today, availDate, source: 'notice' }));
+        await saveBanRecords(env, all);
+    }
+    const notes = [];
+    const names = placedHeads.map(p => shortName(p.label)).join('、');
+    if (placedHeads.length) {
+        const what = `人頭卡 ${placedHeads.length} 張（從 ${plan.start} 開始）：${names}`;
+        if (noGame) notes.push(`${what}，今天不成團所以沒有記點（又成團的話打「恢復成團」）`);
+        else if (newly.length && noSignups) notes.push(`${what}，今天還沒有人 +1，先不設成禁用；有人 +1 之後再打一次「生通知」才會設`);
+        else notes.push(what + (newly.length ? `，系統已自動把卡設成禁用（${fmtMD(availDate)} 起可再用）` : '，今天已經自動設成禁用了'));
+    }
+    if (chosen.length < plan.count) notes.push(`可用的人頭卡只有 ${chosen.length} 張，不夠 ${plan.count} 張`);
+    if (noRoom.length) notes.push(`時段不夠排人頭卡：${noRoom.map(p => shortName(p.label)).join('、')} 沒排進去`);
+    if (unmatched.length) notes.push(`還沒對應、沒排進去：${unmatched.join('、')}（到網站「LINE 配對」選一次是誰，再打一次「生通知」）`);
+    if (skippedBanned.length) notes.push(`禁用中、沒排：${skippedBanned.map(p => p.label).join('、')}`);
+    const selfPlaying = toPlace.filter(p => p.headCard);
+    if (selfPlaying.length) notes.push(`人頭卡本人 +1 了：${selfPlaying.map(p => p.label).join('、')}，照一般人排、今天不記點`);
+    if (headSigned.length) notes.push(`有人幫人頭卡 +1：${headSigned.map(p => p.label).join('、')}，要他本人 +1 才會排進去`);
+    if (overflow.length) notes.push(`時段不夠、沒排到：${overflow.map(p => p.label).join('、')}`);
+    if (placedHeads.some(usedToday) && newly.length) notes.push('（今天已設成禁用的人頭卡不夠，另外補了新的）');
+    return notes.length ? [notice, notes.join('\n')] : notice;
+}
+
+// 今天球經自己記的點（source notice）裡，拿掉這些卡
+async function unbanTodayNotice(env, today, ids) {
+    const bans = await loadBanRecords(env);
+    const hit = r => r.banDate === today && r.source === 'notice' && ids.some(id => cardOf(id) === cardOf(r.playerId));
+    if (bans.some(hit)) await saveBanRecords(env, bans.filter(r => !hit(r)));
 }
 
 // 網站的球員名單（含 headCard）和時段
@@ -2716,7 +2867,7 @@ function adminShortName(players) {
 
 // 回給群組的話寫管理員的名字（例如「韋伶」），大家不一定知道「團主」指誰
 async function adminName() {
-    if (scope().club && cfg().organizerName) return cfg().organizerName;
+    if (scope().club) return DEFAULT_GROUP_CONFIG.organizerName; // 別的球團：團主的事都是韋伶在管
     try { return adminShortName(await loadSitePlayers()); } catch (e) { return cfg().organizerName || '團主'; }
 }
 
@@ -2901,7 +3052,7 @@ async function setNoGame(env, on, by = 'LINE') {
     // 群組貼的名單（manual）沒有分 head，名單上的人頭卡都記回去
     const restoreIds = !notice ? [] : notice.manual
         ? Object.values(notice.slots || {}).flat().filter(id => headCards.has(cardOf(id)))
-        : (notice.head || []);
+        : [...(notice.head || []), ...(notice.multiHead || [])];
     for (const id of restoreIds) {
         if (bans.some(r => cardOf(r.playerId) === cardOf(id) && (r.banDate === today || r.availDate > today))) continue; // 今天記過或還在禁用中
         bans.push({ id: `${Date.now()}${rebanned.length}`, playerId: id, playerLabel: labelOf(id), banDate: today, availDate, source: 'notice' });

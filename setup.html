@@ -63,18 +63,16 @@
         <p class="hint">這些會出現在 LINE 球經的回覆和網站產生的通知裡。時間都用 24 小時制，像 18:30。</p>
         <div class="grid">
             <label>球團名稱<input type="text" id="groupName" placeholder="例如：週三羽球團"></label>
-            <label>團主稱呼 <small>（說明最後「有問題找〇〇」）</small><input type="text" id="organizerName"></label>
-            <label>團主卡號 <small>（可以多張，用逗號隔開）</small><input type="text" id="adminCards" placeholder="CK12345"></label>
+            <label>有問題找誰 <small>（球經說明最後一句，空白＝韋伶）</small><input type="text" id="organizerName" placeholder="韋伶"></label>
             <label>場館電話<input type="text" id="venuePhone" placeholder="03-123-4567"></label>
             <label>幾點開始打電話約場地<input type="text" id="bookingTime" placeholder="14:00"></label>
             <label>場地預約順序<input type="text" id="courtOrder" placeholder="ABCD"></label>
             <label>禁用天數 <small>（禁用日 + 幾天 = 可再用）</small><input type="number" id="banDays" min="1" max="60"></label>
             <label class="full">時段 <small>（用逗號隔開）</small><input type="text" id="times" placeholder="18:00, 18:30, 19:00, 19:30, 20:00, 20:30"></label>
-            <label>人頭卡排的時段<input type="text" id="headCardSlot" placeholder="18:30"></label>
+            <label>每天人頭卡幾張 <small>（2＝跟丹尼斯一樣；多張會從下面的時段起每個時段排兩張）</small><input type="number" id="headCount" min="0" max="20"></label>
+            <label>人頭卡從幾點開始排<input type="text" id="headCardSlot" placeholder="18:30"></label>
             <label>報名的人從哪個時段開始排<input type="text" id="firstPlayerSlot" placeholder="19:00"></label>
             <label class="full">通知開頭 <small>（空白＝自動用「麻煩〇〇幫忙一起搶場地 / 電話 / 場地預約順序」）</small><textarea id="noticeHeader" style="min-height:70px"></textarea></label>
-            <label>網站改資料前問的題目 <small>（空白＝「這團的密碼是？」）</small><input type="text" id="clubQuestion" placeholder="這團的密碼是？"></label>
-            <label>題目選項 <small>（逗號隔開，其中一個要等於這團的密碼；空白＝大家直接打密碼）</small><input type="text" id="clubChoices" placeholder="小明, 阿華, 大雄"></label>
         </div>
         <div class="row"><button id="saveCfgBtn">儲存球團資料</button></div>
         <div class="msg" id="cfgMsg"></div>
@@ -114,8 +112,11 @@
     <div class="card locked" id="pwCard">
         <h2>5. 這團的密碼</h2>
         <p class="hint" id="pwHint">設定頁和網站改資料都用這個密碼。設好後告訴這團的團主就好，不用給韋伶的密碼。</p>
+        <p class="hint">可以做成跟丹尼斯一樣的選擇題：例如題目「團主是誰？」，選項放幾個團員的名字，其中一個是答案，答案就是這團的密碼。不填題目和選項，大家就直接打密碼。</p>
         <div class="grid">
-            <label>新密碼 <small>（4 到 30 個字）</small><input type="password" id="newPw" autocomplete="new-password"></label>
+            <label class="full">題目 <small>（可以空白）</small><input type="text" id="clubQuestion" placeholder="例如：團主是誰？"></label>
+            <label class="full">選項 <small>（逗號隔開，可以空白）</small><input type="text" id="clubChoices" placeholder="例如：小明, 阿華, 大雄, 小美"></label>
+            <label>密碼（選擇題的正確答案） <small>（2 到 30 個字）</small><input type="password" id="newPw" autocomplete="new-password"></label>
             <label>再輸入一次<input type="password" id="newPw2" autocomplete="new-password"></label>
         </div>
         <div class="row"><button id="savePwBtn">儲存這團的密碼</button></div>
@@ -162,7 +163,7 @@
         const set = (id, v) => { $(id).value = v == null ? '' : v; };
         ['groupName', 'organizerName', 'venuePhone', 'bookingTime', 'courtOrder', 'headCardSlot', 'firstPlayerSlot', 'noticeHeader', 'clubQuestion'].forEach(k => set(k, c[k]));
         set('banDays', c.banDays);
-        set('adminCards', (c.adminCards || []).join(', '));
+        set('headCount', c.headCount);
         set('times', (c.times || []).join(', '));
         set('clubChoices', (c.clubChoices || []).join(', '));
     }
@@ -171,7 +172,7 @@
         const v = id => $(id).value.trim();
         return {
             groupName: v('groupName'), organizerName: v('organizerName'),
-            adminCards: splitList(v('adminCards')).map(x => x.toUpperCase()),
+            headCount: v('headCount') === '' ? undefined : Number(v('headCount')),
             venuePhone: v('venuePhone'), bookingTime: v('bookingTime'), courtOrder: v('courtOrder'),
             banDays: Number(v('banDays')) || undefined,
             times: splitList(v('times')), headCardSlot: v('headCardSlot'), firstPlayerSlot: v('firstPlayerSlot'),
@@ -184,14 +185,11 @@
         const t = /^\d{2}:\d{2}$/;
         const errs = [];
         if (!c.groupName) errs.push('球團名稱要填');
-        if (!c.adminCards.length) errs.push('團主卡號至少填一張');
-        c.adminCards.forEach(x => { if (!/^[A-Z]{2}[0-9A-Z]{5}$/.test(x)) errs.push(`團主卡號「${x}」格式不對（像 CK12345）`); });
+        if (c.headCount !== undefined && !(Number.isInteger(c.headCount) && c.headCount >= 0 && c.headCount <= 20)) errs.push('人頭卡張數要是 0 到 20');
         ['bookingTime', 'headCardSlot', 'firstPlayerSlot'].forEach(k => { if (c[k] && !t.test(c[k])) errs.push(`「${c[k]}」要寫成 18:30 這種格式`); });
         c.times.forEach(x => { if (!t.test(x)) errs.push(`時段「${x}」要寫成 18:30 這種格式`); });
         if (c.headCardSlot && c.times.length && !c.times.includes(c.headCardSlot)) errs.push('人頭卡時段要在時段清單裡');
         if (c.firstPlayerSlot && c.times.length && !c.times.includes(c.firstPlayerSlot)) errs.push('報名開始的時段要在時段清單裡');
-        if (c.clubChoices.length && !clubPwKnown) errs.push('有題目選項時，要先設好這團的密碼（第 5 步），再用這團的密碼打開設定頁，確定選項裡有它');
-        if (c.clubChoices.length && clubPwKnown && !c.clubChoices.includes($('clubPw').value.trim())) errs.push('題目選項裡要有一個跟這團的密碼一樣，不然大家選不到正確答案');
         return errs;
     }
 
@@ -308,7 +306,6 @@
         return errs;
     }
 
-    let clubPwKnown = false;   // 現在是用這團自己的密碼登入（不是韋伶的）
     async function connect() {
         if (!workerUrl) { setMsg('connMsg', '讀不到網站設定，請重新整理再試'); return; }
         if (!$('clubPw').value.trim()) { setMsg('connMsg', '請輸入密碼'); return; }
@@ -318,7 +315,6 @@
             const d = await r.json();
             if (!d.success) { setMsg('connMsg', d.error || '讀不到這團的設定'); return; }
             if (!d.authed) { setMsg('connMsg', d.hasPassword ? '密碼不對' : '這團還沒設密碼，請用韋伶的社團密碼打開'); return; }
-            clubPwKnown = !d.master;
             try { localStorage.setItem(PW_STORE, $('clubPw').value.trim()); } catch (e) { }
             fillConfig(d.config);
             const rr = await (await fetch(api('/roster'))).json();
@@ -388,12 +384,17 @@
 
     $('savePwBtn').onclick = async () => {
         const a = $('newPw').value.trim(), b = $('newPw2').value.trim();
-        if (a.length < 4 || a.length > 30) { setMsg('pwMsg', '密碼要 4 到 30 個字'); return; }
+        const c = readConfig();
+        if (a.length < 2 || a.length > 30) { setMsg('pwMsg', '密碼要 2 到 30 個字'); return; }
         if (a !== b) { setMsg('pwMsg', '兩次輸入的不一樣'); return; }
+        if (c.clubChoices.length && !c.clubChoices.includes(a)) { setMsg('pwMsg', '選項裡要有一個跟密碼一模一樣，不然大家選不到正確答案'); return; }
+        if (c.clubChoices.length === 1) { setMsg('pwMsg', '選項至少要兩個，不然就不用選了'); return; }
+        const errs = checkConfig(c);
+        if (errs.length) { setMsg('pwMsg', '第 2 步的球團資料還有問題：\n' + errs.join('\n')); return; }
         try {
             await post('/club-password', { password: a });
+            await post('/group-config', { config: c });
             $('clubPw').value = a;
-            clubPwKnown = true;
             try { localStorage.setItem(PW_STORE, a); } catch (e) { }
             $('newPw').value = $('newPw2').value = '';
             setMsg('pwMsg', '已儲存 ✓ 以後用這個密碼打開這一頁和網站', true);
