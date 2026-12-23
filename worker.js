@@ -69,6 +69,10 @@ export default {
         }
         const authError = checkClubPassword(request, env, url, origin);
         if (authError) return authError;
+        // bot 自動加進來、還沒寫進網站 index.html 的球員（每個請求讀一次，loadSitePlayers 會合併進去）
+        if (url.pathname.startsWith('/line') || url.pathname === '/extra-players') {
+            EXTRA_PLAYERS = await kvGetJson(env, KV_EXTRA_PLAYERS, []).catch(() => []);
+        }
         try {
             if (url.pathname === '/captcha') return await handleCaptcha(origin);
             if (url.pathname === '/login' && request.method === 'POST') return await handleLogin(await request.json(), origin);
@@ -133,6 +137,9 @@ export default {
                 const body = await request.json();
                 return jsonResp({ success: true, result: (await adminPairLines(env, String(body.text || ''))) || '沒有看到「LINE名字=名字」的行' }, origin);
             }
+            if (url.pathname === '/extra-players' && request.method === 'GET') {
+                return jsonResp({ success: true, players: EXTRA_PLAYERS.map(p => ({ id: p.id, label: p.label })) }, origin);
+            }
             if (url.pathname === '/line-notice' && request.method === 'GET') {
                 const date = url.searchParams.get('date') || taipeiToday();
                 return jsonResp({ success: true, date, notice: await kvGetJson(env, noticeKey(date), null), noGame: !!(await kvGetJson(env, noGameKey(date), null)) }, origin);
@@ -148,7 +155,7 @@ export default {
                 return await deleteLineSignup(env, date, decodeURIComponent(id || ''), origin);
             }
 
-            return jsonResp({ message: 'API ready', endpoints: ['GET /captcha', 'POST /login', 'GET /test', 'GET /ball-purchases', 'POST /ball-purchases', 'DELETE /ball-purchases/:id', 'GET /frequency-tiers', 'POST /frequency-tiers', 'GET /payment-status', 'POST /payment-status', 'GET /ball-inventory', 'POST /ball-inventory/purchase', 'PUT /ball-inventory/purchase/:id', 'DELETE /ball-inventory/purchase/:id', 'POST /ball-inventory/update-stock', 'GET /public-account', 'POST /public-account', 'DELETE /public-account/:id', 'GET /ban-records', 'POST /ban-records', 'DELETE /ban-records/:id', 'POST /line-webhook', 'GET /line-signups', 'GET /line-notice', 'POST /line-nogame', 'GET /line-members', 'POST /line-members/pair', 'POST /line-members/import', 'POST /line-signups/bind', 'DELETE /line-signups/:date/:id'] }, origin);
+            return jsonResp({ message: 'API ready', endpoints: ['GET /captcha', 'POST /login', 'GET /test', 'GET /ball-purchases', 'POST /ball-purchases', 'DELETE /ball-purchases/:id', 'GET /frequency-tiers', 'POST /frequency-tiers', 'GET /payment-status', 'POST /payment-status', 'GET /ball-inventory', 'POST /ball-inventory/purchase', 'PUT /ball-inventory/purchase/:id', 'DELETE /ball-inventory/purchase/:id', 'POST /ball-inventory/update-stock', 'GET /public-account', 'POST /public-account', 'DELETE /public-account/:id', 'GET /ban-records', 'POST /ban-records', 'DELETE /ban-records/:id', 'POST /line-webhook', 'GET /line-signups', 'GET /line-notice', 'GET /extra-players', 'POST /line-nogame', 'GET /line-members', 'POST /line-members/pair', 'POST /line-members/import', 'POST /line-signups/bind', 'DELETE /line-signups/:date/:id'] }, origin);
         } catch (error) {
             return jsonResp({ success: false, error: error.message, stack: error.stack }, origin, 500);
         }
@@ -812,11 +819,25 @@ async function saveBanRecords(env, records) {
 }
 
 // 從網站 index.html 抓 players 名單；抓不到就回空陣列（仍可用卡號記點）。
+// === bot 自動加的新球員 ===
+// 有人貼的名單裡有網站上沒有的卡號（例如「CK17812林杰凱808」），bot 先把他存在 KV line_extra_players，
+// 網站和 bot 都會把他當成球員（網站放在板凳）；英文名會問團主。要正式寫進 index.html 再請人改網站。
+const KV_EXTRA_PLAYERS = 'line_extra_players';
+const KV_ENG_PENDING = 'line_eng_pending';
+let EXTRA_PLAYERS = [];
+function withExtraPlayers(players) {
+    if (!players.length) return players; // 讀不到網站時不要只剩新球員
+    const have = new Set(players.map(p => cardOf(p.id)));
+    const extra = (EXTRA_PLAYERS || []).filter(p => p && p.id && !have.has(cardOf(p.id)))
+        .map(p => ({ id: p.id, label: p.label, headCard: false, nicks: [], extra: true }));
+    return [...players, ...extra];
+}
+
 async function loadSitePlayers() {
     try {
         const resp = await fetch(SITE_INDEX_URL, { cf: { cacheTtl: 300 } });
         if (!resp.ok) return [];
-        return parsePlayersFromHtml(await resp.text());
+        return withExtraPlayers(parsePlayersFromHtml(await resp.text()));
     } catch (e) {
         return [];
     }
@@ -1179,6 +1200,10 @@ async function handleLineEventCore(env, event) {
     let remark = '';
     const tailM = compact.match(/^(.*?(?:\+1|\+\+|-1))((?:\+1)+|[^0-9+\-][^+\-]{0,14})$/);
     if (tailM && !/[嗎?？誰幾]/.test(tailM[2])) { remark = tailM[2]; compact = tailM[1]; }
+
+    // 團主回新球員的英文名
+    const engReply = userId ? await maybeSetEnglishName(env, userId, text) : null;
+    if (engReply) return engReply;
 
     // 記點類指令（原本的功能）
     const banReply = await handleLineCommand(env, text);
@@ -2056,7 +2081,7 @@ async function loadSiteData() {
         const html = await resp.text();
         const tm = html.match(/const times = \[([^\]]*)\]/);
         const times = tm ? [...tm[1].matchAll(/"(\d{2}:\d{2})"/g)].map(m => m[1]) : [];
-        return { players: parsePlayersFromHtml(html), times };
+        return { players: withExtraPlayers(parsePlayersFromHtml(html)), times };
     } catch (e) {
         return { players: [], times: [] };
     }
@@ -2119,8 +2144,77 @@ function parseScheduleText(text, times, players) {
     return { slots, courts, unknown };
 }
 
+// 名單上網站沒有的卡號：有名字就自動加成新球員，英文名問團主
+async function addPlayersFromLines(env, parsed, players) {
+    const added = [];
+    const extras = await kvGetJson(env, KV_EXTRA_PLAYERS, []);
+    const pending = await kvGetJson(env, KV_ENG_PENDING, []);
+    const stillUnknown = [];
+    for (const line of parsed.unknown) {
+        const norm = line.normalize('NFKC').trim();
+        const card = (norm.toUpperCase().match(/([A-Z]{2}[0-9A-Z]{5})/) || [])[1];
+        const rest = norm.slice(7).replace(/[0-9]/g, ' ').trim();
+        const zh = (rest.match(/[\u4e00-\u9fff]{2,4}/) || [])[0];
+        const en = !zh && (rest.match(/[A-Za-z][A-Za-z ]{1,20}/) || [])[0];
+        if (!card || norm.toUpperCase().indexOf(card) !== 0 || (!zh && !en)) { stillUnknown.push(line); continue; }
+        const id = zh ? norm.replace(/\s+/g, '') : norm;
+        const label = zh ? (zh.length >= 3 ? zh.slice(1) : zh) : en.trim();
+        if (!extras.some(p => cardOf(p.id) === card)) extras.push({ id, label, at: new Date().toISOString() });
+        if (zh && !pending.some(x => x.card === card)) pending.push({ card, short: label, full: zh, at: Date.now() });
+        const np = { id, label, headCard: false, nicks: [], extra: true };
+        players.push(np);
+        for (const t of Object.keys(parsed.slots)) parsed.slots[t] = parsed.slots[t].map(x => x === card ? id : x);
+        added.push({ card, zh, label });
+    }
+    if (added.length) {
+        await kvPutJson(env, KV_EXTRA_PLAYERS, extras);
+        await kvPutJson(env, KV_ENG_PENDING, pending);
+        EXTRA_PLAYERS = extras;
+    }
+    parsed.unknown = stillUnknown;
+    return added;
+}
+
+function adminShortName(players) {
+    const p = players.find(x => ADMIN_CARDS.includes(cardOf(x.id)));
+    return p ? shortName(p.label) : '團主';
+}
+
+// 團主回英文名：直接打「Adam」（有在等英文名的時候），或隨時打「杰凱英文名Adam」「杰凱 英文 Adam」；「沒有」＝沒有英文名
+const ENG_STOP = /^(ok|okay|k|yes|no|yep|nope|thx|thanks|thank you|lol|haha|hi|hello|good|nice|sorry|bye|on|off|ai)$/i;
+async function maybeSetEnglishName(env, userId, text) {
+    const t = String(text || '').trim();
+    const explicit = t.match(/^([\u4e00-\u9fff]{1,4})\s*(?:的)?英文(?:名字?)?\s*(?:是|叫|=|：|:)?\s*([A-Za-z][A-Za-z .'\-]{0,24})$/);
+    const bare = !explicit && /^[A-Za-z][A-Za-z .'\-]{1,24}$/.test(t) && !ENG_STOP.test(t);
+    const none = !explicit && /^(沒有|沒有英文名|不用|沒有喔|沒)$/.test(t);
+    if (!explicit && !bare && !none) return null;
+    if (!(await isAdmin(env, userId))) return null;
+    let pending = await kvGetJson(env, KV_ENG_PENDING, []);
+    pending = pending.filter(x => Date.now() - x.at < 3 * 86400 * 1000);
+    let item;
+    if (explicit) item = pending.find(x => x.short === explicit[1] || x.full === explicit[1]) || { short: explicit[1], full: explicit[1] };
+    else item = pending[0];
+    if (!item) return null;
+    const extras = await kvGetJson(env, KV_EXTRA_PLAYERS, []);
+    const p = extras.find(x => (item.card && cardOf(x.id) === item.card) || x.label.split(/\s+/)[0] === item.short);
+    if (!p) return explicit ? `「${item.short}」不是 bot 自動加的新球員，網站上原本的名字要改網站名單` : null;
+    const short = p.label.split(/\s+/)[0];
+    let reply;
+    if (none) { p.label = short; reply = `好，${short}沒有英文名，就顯示「${short}」`; }
+    else {
+        const eng = (explicit ? explicit[2] : t).trim().replace(/^./, c => c.toUpperCase());
+        p.label = `${short} ${eng}`;
+        reply = `好，${short}的英文名是 ${eng}，網站和 bot 都會顯示「${p.label}」`;
+    }
+    await kvPutJson(env, KV_EXTRA_PLAYERS, extras);
+    await kvPutJson(env, KV_ENG_PENDING, pending.filter(x => x !== item && x.card !== cardOf(p.id)));
+    EXTRA_PLAYERS = extras;
+    return reply;
+}
+
 async function adoptSchedule(env, parsed, players) {
     const today = taipeiToday();
+    const newPlayers = await addPlayersFromLines(env, parsed, players);
     await kvPutJson(env, noticeKey(today), { slots: parsed.slots, head: [], courts: parsed.courts, manual: true, at: new Date().toISOString() });
 
     const noGame = !!(await kvGetJson(env, noGameKey(today), null));
@@ -2153,6 +2247,11 @@ async function adoptSchedule(env, parsed, players) {
     if (drop.length || added.length) await saveBanRecords(env, bans);
 
     const notes = [];
+    if (newPlayers.length) {
+        notes.push(`新球員 ${newPlayers.map(n => `${n.zh || n.label}（${n.card}）`).join('、')} 已自動加進球員名單（網站放在板凳）`);
+        const ask = newPlayers.filter(n => n.zh);
+        if (ask.length) notes.push(`${adminShortName(players)}，${ask.map(n => n.label).join('、')}的英文名是什麼？直接打英文名就好，例如「Adam」；沒有英文名就打「沒有」`);
+    }
     if (parsed.unknown.length) notes.push(`名單裡這幾行對不到網站上的人：${parsed.unknown.join('、')}`);
     if (bannedListed.length) notes.push(`名單裡這幾張卡還在禁用中：${bannedListed.join('、')}`);
     if (!notes.length) return null; // 都對得到就不回話

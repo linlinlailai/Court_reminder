@@ -2912,10 +2912,34 @@
 
         // 建立人員按鈕
         function createPlayerButtons() {
+            players.forEach(addPlayerButton);
+        }
+
+        // LINE 機器人自動加的新球員（群組貼的名單裡有、上面 players 還沒有的卡號）：從 Worker 拿，放進板凳
+        async function loadExtraPlayers() {
+            try {
+                const resp = await fetch(`${WORKER_URL}/extra-players`);
+                if (!resp.ok) return;
+                const data = await resp.json();
+                let added = 0;
+                for (const p of (data.players || [])) {
+                    if (!p || !p.id || !p.label) continue;
+                    const card = String(p.id).slice(0, 7).toUpperCase();
+                    if (players.some(x => x.id.slice(0, 7).toUpperCase() === card)) continue;
+                    const np = { id: String(p.id), label: String(p.label), bench: true };
+                    players.push(np);
+                    addPlayerButton(np);
+                    added++;
+                }
+                if (added) updatePlayerButtons();
+            } catch (e) { /* Worker 還沒有這個 API 就算了 */ }
+        }
+
+        function addPlayerButton(player) {
             const playerButtonsDiv = document.getElementById("playerButtons");
             const benchButtonsDiv = document.getElementById("benchPlayerButtons");
             const headCardButtonsDiv = document.getElementById("headCardButtons");
-            players.forEach(player => {
+            {
                 const btn = document.createElement("button");
                 btn.textContent = player.label;
                 btn.onclick = () => {
@@ -2948,7 +2972,7 @@
                 } else {
                     playerButtonsDiv.appendChild(btn);
                 }
-            });
+            }
         }
 
         // 切換板凳區塊展開/收合
@@ -5725,7 +5749,7 @@
             updateSplitCalc(); // 預先渲染計算結果
             restoreGeneratorState(); // 還原當日通知產生器狀態
             initBanBlock();
-            renderSignups();
+            loadExtraPlayers().finally(() => renderSignups());
             refreshNoGame();
             initFullscreen();
             initCompactTabs();

@@ -121,6 +121,7 @@ const players = [...]; // 34 players: { id: "<card no><name><suffix>", label: "<
 | GET | `/line-members` | **Needs `X-Club-Password` even though it's a GET** (LINE names + avatars + pairings) → `{ members: [{ key, lineName, pictureUrl, playerId, label, status: bound\|unknown\|pending\|ignored }] }`; `key` is the LINE userId, or `name:<lowercased LINE name>` for a pre-pairing |
 | POST | `/line-members/pair` | `{ key, playerId }` — `playerId` a player id, `'__none'` = not a player (ignored), `''` = unpair |
 | POST | `/line-members/import` | `{ text }` — bulk `LINE名字=名字` lines (same as the admin DM), returns the bot's result text |
+| GET | `/extra-players` | Players the bot added on its own (`{ players: [{ id, label }] }`); the site's `loadExtraPlayers()` appends them to `players` (bench) at load |
 | GET | `/line-notice?date=YYYY-MM-DD` | The bot's saved placements for that day (`{ notice: { slots, head } \| null, noGame }`) |
 | POST | `/line-nogame` | `{ noGame: true\|false }` — mark today 不成團 (removes today's head-card ban records) or undo it (re-bans the notice's 18:30 head cards); same as the bot's `setNoGame()` |
 | GET | `/line-signups?date=YYYY-MM-DD` | Today's LINE sign-ups for the site (no LINE userIds returned) |
@@ -144,6 +145,7 @@ const players = [...]; // 34 players: { id: "<card no><name><suffix>", label: "<
 - `line_stickers` — `[{ packageId, stickerId }]` stickers that count as +1.
 - `line_msg:<messageId>` — one key per received message (TTL 3 days), so reply-based commands can look up the quoted message's author/sticker.
 - `line_plus_pending:<userId>` — `{ need, date, at, warned? }` after a `+2`/`+3`, waiting for that person to type the names (TTL 15 min).
+- `line_extra_players` — `[{ id, label, at }]` players the bot added from a posted schedule line whose card isn't on the site (`addPlayersFromLines()` in `adoptSchedule()`: label = given name, i.e. the full Chinese name minus its first character). Loaded into `EXTRA_PLAYERS` at the start of `/line*` requests and merged by `withExtraPlayers()` into `loadSitePlayers()` / `loadSiteData()`; cards already in `index.html` win. `line_eng_pending` — `[{ card, short, full, at }]` new players whose English name the bot asked the admin for; `maybeSetEnglishName()` takes the admin's bare English reply (`Adam`, stop words like OK excluded), `杰凱英文名Adam`, or `沒有`.
 - `line_ai_chats` — `{ groupId or userId: true }` chats where the admin turned on the AI fallback.
 - `line_nogame:<date>` — set when today is 不成團 (TTL 3 days): no head card is auto-banned that day.
 - `line_notice:<date>` — `{ slots: { 'HH:MM': [playerId] }, head: [playerId] }` today's placements; `生通知` keeps them and only fills in new sign-ups. With `manual: true` (a schedule someone posted in the group) all slots incl. 18:30 are in `slots`, `courts` holds court letters, `at` is when it was posted.
