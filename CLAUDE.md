@@ -128,6 +128,8 @@ const players = [...]; // 34 players: { id: "<card no><name><suffix>", label: "<
 | POST | `/line-signups/bind` | `{ date, id, playerId }` — pair a sign-up with a player; for a self sign-up this also binds that LINE user permanently |
 | DELETE | `/line-signups/:date/:id` | Remove a sign-up (and its duplicates) |
 
+**Per-group data:** in the webhook loop, `envForEvent()` hands `handleLineEvent()` an env whose `BALL_KV` is wrapped by `scopedKV()`: keys matching `SCOPED_KEY_RE` (sign-ups + journal, notice, nogame, plus_pending, `ban_records`, stickers, extra players, eng_pending) get a `g:<groupId>:` prefix in any group other than the main one, and `dm:<userId>:` in a DM from someone not in `line_members`. The main group (KV `line_main_group`) is picked by `mainGroupId()` the first time a group whose name contains 丹尼斯 or with ≥10 members posts (if LINE's API can't be reached it is treated as main but not saved), or by the admin's `設為主群組` (`maybeMainGroupCommand()`, also `主群組` to check). Bindings, names, avatars, AI switches/usage and the site's endpoints stay unscoped, so the site only ever sees the main group. Local tests must set `line_main_group` to their group id.
+
 **KV keys:**
 - `ball_purchases` — array of purchase objects
 - `frequency_tiers` — object with S/A/B/C/unassigned arrays

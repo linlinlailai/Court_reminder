@@ -655,7 +655,9 @@ async function handleLineWebhook(request, env, ctx) {
             try {
                 // 先認人：團主預先配好的 LINE 名字，第一次說話時自動綁定；對不到的記成「還不認得」
                 await autoBindOrRemember(env, event);
-                const reply = await handleLineEvent(env, event);
+                // 只有丹尼斯羽球團動真的資料；其他群組（例如測試群組）和不認得的人私訊，各自用一份分開的資料
+                const scoped = await envForEvent(env, event);
+                const reply = (await maybeMainGroupCommand(env, event)) || await handleLineEvent(scoped, event);
                 const list = reply ? (Array.isArray(reply) ? reply : [reply]) : [];
                 // 團主下指令（或私訊 bot）時，順便告訴她還有誰不認得
                 const unknownNote = list.length ? await unknownNoteForAdmin(env, event) : null;
@@ -669,6 +671,77 @@ async function handleLineWebhook(request, env, ctx) {
     if (ctx && ctx.waitUntil) ctx.waitUntil(work); else await work;
     // LINE 只要求回 200；後台「Verify」按鈕送的是空 events，也會走到這裡。
     return new Response('OK', { status: 200 });
+}
+
+// === 分群組的資料 ===
+// 丹尼斯羽球團（主群組）用原本的 KV key，網站看到的也是這份。
+// 其他群組：報名、通知、記點、貼圖、不成團這些 key 前面加 g:<群組ID>:，自己一份，球員名單（網站的）共用；
+// 私訊：已經配對成球員的人照舊動主群組的資料（例如私訊幫自己 +1）；還不認得的人放在他自己的一份（dm:<userId>:），怎麼試都不會動到真的。
+// LINE 帳號↔球員的配對、名字、頭像、AI 開關和用量是全部共用的。
+const KV_MAIN_GROUP = 'line_main_group';
+const SCOPED_KEY_RE = /^(line_signup:|line_signup_journal:|line_notice:|line_nogame:|line_plus_pending:|ban_records$|line_stickers$|line_extra_players$|line_eng_pending$)/;
+function scopedKV(kv, prefix) {
+    const sc = k => (SCOPED_KEY_RE.test(k) ? prefix + k : k);
+    return {
+        get: (k, o) => kv.get(sc(k), o),
+        getWithMetadata: (k, o) => kv.getWithMetadata(sc(k), o),
+        put: (k, v, o) => kv.put(sc(k), v, o),
+        delete: k => kv.delete(sc(k)),
+        list: async (opt = {}) => {
+            const p = opt.prefix || '';
+            if (!SCOPED_KEY_RE.test(p)) return kv.list(opt);
+            const r = await kv.list({ ...opt, prefix: prefix + p });
+            return { ...r, keys: r.keys.map(k => ({ ...k, name: k.name.slice(prefix.length) })) };
+        },
+    };
+}
+
+// 主群組：記在 KV line_main_group。還沒記的話，群組名稱有「丹尼斯」或人數 10 人以上的群組就是主群組（測試群組只有兩三個人）
+async function mainGroupId(env, gid) {
+    const main = await env.BALL_KV.get(KV_MAIN_GROUP);
+    if (main || !gid) return main;
+    const auth = { headers: { Authorization: `Bearer ${env.LINE_CHANNEL_ACCESS_TOKEN}` } };
+    let asked = false;
+    try {
+        const r = await fetch(`https://api.line.me/v2/bot/group/${gid}/summary`, auth);
+        const name = r.ok ? ((await r.json()).groupName || '') : '';
+        let isMain = /丹尼斯/.test(name);
+        const c = isMain ? null : await fetch(`https://api.line.me/v2/bot/group/${gid}/members/count`, auth);
+        if (!isMain) isMain = c.ok && ((await c.json()).count || 0) >= 10;
+        asked = r.ok || (c && c.ok);
+        if (isMain) { await env.BALL_KV.put(KV_MAIN_GROUP, gid); return gid; }
+    } catch (e) { /* 下面處理 */ }
+    // LINE 查不到這個群組（兩個都失敗）：先照舊當主群組用、不記下來，下次再查，免得真的群組的報名跑到別的地方
+    return asked ? null : gid;
+}
+
+async function envForEvent(env, event) {
+    const src = (event && event.source) || {};
+    const gid = src.groupId || src.roomId;
+    if (gid) {
+        if (gid === await mainGroupId(env, gid)) return env;
+        return { ...env, BALL_KV: scopedKV(env.BALL_KV, `g:${gid}:`), SCOPE: 'group' };
+    }
+    const members = await kvGetJson(env, KV_MEMBERS, {});
+    if (src.userId && members[src.userId]) return env;
+    return { ...env, BALL_KV: scopedKV(env.BALL_KV, `dm:${src.userId || 'unknown'}:`), SCOPE: 'sandbox' };
+}
+
+// 團主在群組打「設為主群組」：之後這個群組動真的資料；私訊或群組打「主群組」：看現在哪個是主群組
+async function maybeMainGroupCommand(env, event) {
+    const t = String((event.message && event.message.text) || '').replace(/@可愛球經|\s+/g, '');
+    if (!/^(設為主群組|這是主群組|主群組是哪個|哪個是主群組|主群組)[?？]?$/.test(t)) return null;
+    const src = event.source || {};
+    if (!(await isAdmin(env, src.userId))) return `只有${await adminName()}可以設定主群組`;
+    const gid = src.groupId || src.roomId;
+    if (/設為|這是/.test(t)) {
+        if (!gid) return '要在群組裡打「設為主群組」才行';
+        await env.BALL_KV.put(KV_MAIN_GROUP, gid);
+        return '好，這個群組就是主群組：報名、生通知、記點都會記在這裡，網站看到的也是這邊';
+    }
+    const main = await env.BALL_KV.get(KV_MAIN_GROUP);
+    if (!main) return '還沒認出主群組，在丹尼斯羽球團裡有人說話就會自動認出來（也可以在那裡打「設為主群組」）';
+    return gid ? (gid === main ? '這個群組就是主群組（動真的資料）' : '這個群組不是主群組，這裡的報名、記點都是另外一份，不會動到丹尼斯') : '主群組已經設好了；其他群組各自一份資料';
 }
 
 async function verifyLineSignature(bodyText, signature, secret) {
