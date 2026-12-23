@@ -1047,12 +1047,19 @@ async function handleLineEvent(env, event) {
     const aiToggle = await maybeToggleAi(env, event);
     if (aiToggle) return aiToggle;
     const mentioned = (msg.mention && (msg.mention.mentionees || []).some(m => m.isSelf)) || String(msg.text || '').includes('@' + BOT_NAME);
-    if (!mentioned) return (await handleLineEventCore(env, event)) || await aiFallback(env, event, String(msg.text || '').trim());
+    if (!mentioned) {
+        const text = String(msg.text || '').trim();
+        const r = (await handleLineEventCore(env, event)) || await aiFallback(env, event, text);
+        if (r) return r;
+        // 沒有 @，但叫了「球經」（例如「球經你在嗎」）：開了 AI 的群組就可愛地回一句
+        return /球經/.test(text) ? await aiChat(env, event, text) : null;
+    }
     const stripped = String(msg.text || '').replace(new RegExp('@' + BOT_NAME + '\\s*', 'g'), '').trim();
     if (THANKS_WORDS_RE.test(stripped.replace(/\s+/g, ''))) return cuteThanks(stripped);
     const reply = stripped ? ((await handleLineEventCore(env, { ...event, message: { ...msg, text: stripped } })) || await aiFallback(env, event, stripped)) : null;
-    // 只是 @ 我、或講的話我聽不懂：回一句可愛的，告訴大家打「功能」看我會什麼
-    return reply || (pickOne(CUTE_HELLO) + '\n（想看我會什麼，打「@可愛球經 功能」）');
+    // 只是 @ 我、或講的話我聽不懂：開了 AI 的群組讓 AI 用可愛的個性回一句；沒開就回固定的可愛句子
+    return reply || (await aiChat(env, event, stripped || '（只叫了你的名字）'))
+        || (pickOne(CUTE_HELLO) + '\n（想看我會什麼，打「@可愛球經 功能」）');
 }
 
 // === AI 小幫手（Cloudflare Workers AI）===
@@ -1078,6 +1085,34 @@ const AI_PROMPT = `你是羽球團 LINE 群組的小幫手。把一則群組訊�
 「我7點到不了 改8點好了」→{"action":"move","names":[],"time":"20:00","day":"today"}
 「有人要吃宵夜嗎」→{"action":"none","names":[],"time":"","day":"today"}
 只輸出 JSON。`;
+
+// 有人叫球經、但不是指令時的聊天回覆（只回一句話，不做任何事）
+const AI_CHAT_PROMPT = `你是「可愛球經」，丹尼斯羽球團 LINE 群組裡的小幫手，個性可愛、活潑、有點撒嬌，像團裡的小學妹。
+有人叫你或跟你聊天時，用繁體中文回一句話，30 個字以內，可以加一個 emoji。
+規則：
+- 你不知道今天誰報名、幾點、場地、禁用名單這些資料，不要編；被問到就說可以打「名單」「禁用名單」查。
+- 對方像是要報名、取消、改時間，就提醒指令：「+1」「-1」「名字 改 20:00」，想看全部打「功能」。
+- 不談政治、不罵人、不給個人資料；不知道就可愛地說不知道。
+只輸出要回的那一句話。`;
+
+async function aiChat(env, event, text) {
+    if (!env.AI || !text || text.length > 80) return null;
+    const id = chatIdOf(event);
+    if (!id || !(await kvGetJson(env, KV_AI_CHATS, {}))[id]) return null;
+    try {
+        const out = await env.AI.run(AI_MODEL, {
+            messages: [{ role: 'system', content: AI_CHAT_PROMPT }, { role: 'user', content: text }],
+            max_tokens: 120, chat_template_kwargs: { enable_thinking: false },
+        });
+        let c = out && (out.response ?? (out.choices && out.choices[0] && out.choices[0].message && out.choices[0].message.content));
+        if (typeof c !== 'string') return null;
+        c = c.replace(/<think>[\s\S]*?<\/think>/g, '').trim().replace(/^["「『]|["」』]$/g, '').trim();
+        return c ? c.slice(0, 120) : null;
+    } catch (e) {
+        console.log('ai chat failed', e && e.message);
+        return null;
+    }
+}
 
 function chatIdOf(event) {
     const src = (event && event.source) || {};
