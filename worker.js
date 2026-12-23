@@ -379,9 +379,9 @@ async function clubOnJoin(rawEnv, event) {
 }
 
 // === 球經被踢出群組 ===
-// LINE 會送 leave 事件：那團標成「已離開」，網站和設定頁的連結停用；資料先留 CLUB_KEEP_DAYS 天
-// （又被拉回來就照原本的繼續用），過了才刪（韋伶私訊「球團列表」時順便清）
-const CLUB_KEEP_DAYS = 30;
+// LINE 會送 leave 事件：那團標成「已離開」，網站和設定頁的連結停用；資料一直留著（韋伶 12-23 選的），
+// 又被拉回來就照原本的繼續用。CLUB_KEEP_DAYS 設成天數的話，離開超過那麼久的會在「球團列表」時刪掉（purgeClub）
+const CLUB_KEEP_DAYS = null;
 async function markClubLeft(rawEnv, club) {
     const rec = await kvGetJson(rawEnv, CLUB_KEY_PREFIX + club.code, null);
     if (!rec || rec.leftAt) return;
@@ -445,14 +445,14 @@ async function clubListText(rawEnv) {
     const mainLine = (await rawEnv.BALL_KV.get(KV_MAIN_GROUP))
         ? '丹尼斯羽球團：已經記住它的群組 ID ✅'
         : '丹尼斯羽球團：還沒記住，群組裡有人說話就會自動記住';
-    // 被踢掉但 leave 事件沒收到的（例如這個功能上線前就踢了）：問 LINE 還在不在；離開超過 30 天的刪掉
+    // 被踢掉但 leave 事件沒收到的（例如這個功能上線前就踢了）：問 LINE 還在不在
     const left = [];
     const active = [];
     for (const c of clubs) {
         if (!c.leftAt && !(await botStillInGroup(rawEnv, c.gid))) await markClubLeft(rawEnv, c);
         if (!c.leftAt) { active.push(c); continue; }
-        if (Date.now() - new Date(c.leftAt).getTime() > CLUB_KEEP_DAYS * 86400 * 1000) { await purgeClub(rawEnv, c); continue; }
-        left.push(`• ${c.name}：${mdOf(c.leftAt)} 球經被移出，連結停用，資料留到 ${mdOf(new Date(new Date(c.leftAt).getTime() + CLUB_KEEP_DAYS * 86400 * 1000).toISOString())} 再刪（再拉球經進去就恢復）`);
+        if (CLUB_KEEP_DAYS && Date.now() - new Date(c.leftAt).getTime() > CLUB_KEEP_DAYS * 86400 * 1000) { await purgeClub(rawEnv, c); continue; }
+        left.push(`• ${c.name}：${mdOf(c.leftAt)} 球經被移出，連結停用，資料留著（再拉球經進去就恢復）`);
     }
     const leftText = left.length ? `\n已經離開的群組：\n${left.join('\n')}` : '';
     if (!active.length) return `${mainLine}\n還沒有別的球團。把球經拉進那團的群組就會自動開一團${leftText}`;
