@@ -294,7 +294,7 @@ async function maybeClubCommand(rawEnv, env, event) {
         const rp = compact.match(/^(?:重設|清除|重置|忘記)密碼(.+)$/);
         if (rp) {
             const club = await findClubByName(rawEnv, rp[1]);
-            if (!club) return `找不到「${rp[1]}」這個球團，打「球團列表」看看有哪些`;
+            if (!club) return await clubNameMiss(rawEnv, rp[1]);
             const ce = clubEnv(rawEnv, club);
             const info = (await kvGetJson(ce, CLUB_INFO_KV_KEY, null)) || { name: club.name };
             delete info.pwHash; delete info.setupToken;
@@ -442,8 +442,9 @@ async function aiTargetByName(rawEnv, raw) {
         const gid = await rawEnv.BALL_KV.get(KV_MAIN_GROUP);
         return gid ? { id: gid, label: '丹尼斯羽球團' } : { err: '還沒記住丹尼斯群組的 ID（群組裡有人說話就會記住），先在丹尼斯群組打「開啟AI」' };
     }
-    const club = await findClubByName(rawEnv, n);
-    if (club) return { id: club.gid, label: `「${club.name}」` };
+    const clubHits = await findClubsByName(rawEnv, n);
+    if (clubHits.length === 1) return { id: clubHits[0].gid, label: `「${clubHits[0].name}」` };
+    if (clubHits.length > 1) return { err: await clubNameMiss(rawEnv, n) };
     // 個人：丹尼斯名單上的名字（要已經綁定 LINE），或 LINE 名字（任何群組說過話的人）
     const members = await kvGetJson(rawEnv, KV_MEMBERS, {});
     const r = resolveTargets(n, await loadSitePlayers(), await loadPinyin());
@@ -505,10 +506,29 @@ async function allClubs(rawEnv) {
     } while (cursor);
     return out;
 }
+// 用團名找球團：LINE 群組名稱或設定頁的球團名稱都算，不管空白、大小寫、全形半形；
+// 只打一部分（「UC」「晶宏」）也行，剛好一團才算。好幾團都對得到時回 { many: [...] }
 async function findClubByName(rawEnv, name) {
-    const n = String(name || '').trim();
+    const r = await findClubsByName(rawEnv, name);
+    return r.length === 1 ? r[0] : null;
+}
+async function findClubsByName(rawEnv, name) {
+    const n = nameKey(String(name || '').normalize('NFKC'));
+    if (!n) return [];
     const clubs = await allClubs(rawEnv);
-    return clubs.find(c => c.name === n) || clubs.find(c => c.name.includes(n) || n.includes(c.name)) || null;
+    const withNames = [];
+    for (const c of clubs) {
+        const cfgName = ((await kvGetJson(clubEnv(rawEnv, c), GROUP_CONFIG_KV_KEY, null)) || {}).groupName || '';
+        withNames.push({ c, keys: [c.name, cfgName].filter(Boolean).map(x => nameKey(String(x).normalize('NFKC'))) });
+    }
+    const exact = withNames.filter(x => x.keys.includes(n)).map(x => x.c);
+    if (exact.length) return exact;
+    return withNames.filter(x => x.keys.some(k => k.includes(n) || n.includes(k))).map(x => x.c);
+}
+async function clubNameMiss(rawEnv, name) {
+    const many = await findClubsByName(rawEnv, name);
+    if (many.length > 1) return `「${name}」對到 ${many.length} 團：${many.map(c => c.name).join('、')}，請打完整一點的團名`;
+    return `找不到「${name}」這個球團，打「球團列表」看看有哪些`;
 }
 async function clubListText(rawEnv) {
     const clubs = await allClubs(rawEnv);
