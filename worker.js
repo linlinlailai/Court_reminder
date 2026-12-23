@@ -3427,7 +3427,7 @@ async function buildTomorrowNotice(env, fresh) {
 // 改時間：今天和明天都有通知時，看這句話對哪一天有用；兩天都有用就問「改今天還是明天？」
 async function reschedOnDay(env, userId, text, day, dry) {
     const e = dry ? { ...env, BALL_KV: dryKV(env.BALL_KV) } : env;
-    const run = async () => (await maybeProxyReschedule(e, text)) || (userId ? await maybeReschedule(e, userId, text) : null);
+    const run = async () => (await maybeProxyReschedule(e, text, userId)) || (userId ? await maybeReschedule(e, userId, text) : null);
     if (day !== 'tmr') return await run();
     const r = await inTomorrow(run);
     if (!r) return r;
@@ -4252,7 +4252,7 @@ function normalizeClock(t) {
 // 時間寫在前面也可以：「20:00 Roger」「7點半 冠勳 友志」（後面要全部都是名單上的名字，免得把「730a」這種搶場回報當成改時間）
 const TIME_FIRST_RE = /^(?:改到?|換到?|排到?)?\s*(\d{1,2}[:：]?\d{2})\s*(?:改|換|排|給|是)?\s*[:：]?\s*([^\d:：].*)$/;
 
-async function maybeProxyReschedule(env, text) {
+async function maybeProxyReschedule(env, text, userId = null) {
     if (text.length > 150) return null;
     const segs = normalizeClock(text).split(/[，,；;。\n]+/).map(t => t.trim()).filter(Boolean);
     if (!segs.length || segs.length > 8) return null;
@@ -4324,6 +4324,14 @@ async function maybeProxyReschedule(env, text) {
         touched.push(before[card], after[card]);
     }
     lines.push(...warns);
+    // 幫人改時間＝幫他報名（韋伶 12-23）：還沒報名的人一起報上去，之後生通知才不會把他拿掉
+    const signed = await loadSignups(env, today, false);
+    for (const { player } of moves) {
+        const card = cardOf(player.id);
+        if (!movedCards.has(card) || player.headCard || signed.some(s => s.playerId && cardOf(s.playerId) === card)) continue;
+        await saveSignup(env, today, { id: `resched${Date.now()}_${card}`, userId: userId || 'resched', via: 'proxy', src: 'resched', at: new Date().toISOString(), playerId: player.id, label: player.label });
+        lines.push(`${nm(card)} ${scope().tmr ? '明天' : '今天'}還沒報名，順便幫他報名了`);
+    }
     await kvPutJson(env, noticeKey(today), state);
     const first = touched.sort()[0];
     return [tidy([...lines, ...errors, ...sounds.map(x => `（${x}）`)].join('\n')) + callGymReminder(first, first), renderNotice(state.head || [], state.slots, state.courts)];
