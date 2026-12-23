@@ -16,6 +16,8 @@
         .grid .full { grid-column: 1 / -1; }
         label { display: block; font-size: 13px; font-weight: 600; color: #444; }
         label small { font-weight: 400; color: #888; }
+        label.check { display: flex; align-items: flex-start; gap: 8px; font-weight: 600; }
+        label.check input { width: auto; margin-top: 3px; }
         .chips { display: flex; flex-wrap: wrap; gap: 6px; }
         .chips button { padding: 4px 10px; font-size: 13px; border-radius: 14px; background: #eef3ff; color: #2952cc; border: 1px solid #c9d6ff; }
         .chips button.on { background: #2952cc; color: #fff; }
@@ -71,9 +73,10 @@
             <label>幾點開始打電話約場地<input type="text" id="bookingTime" placeholder="14:00"></label>
             <label>場地預約順序<input type="text" id="courtOrder" placeholder="ABCD"></label>
             <label class="full">時段 <small>（用逗號隔開）</small><input type="text" id="times" placeholder="18:00, 18:30, 19:00, 19:30, 20:00, 20:30"></label>
-            <label>每天人頭卡幾張 <small>（平常的張數；哪天要不一樣，在群組說「排8個人頭 從19:00開始 一個時段排3個」就好）</small><input type="number" id="headCount" min="0" max="20"></label>
+            <label class="full check"><input type="checkbox" id="headAuto"> 每天自動排人頭卡 <small>（不勾＝平常不排，要排的時候在群組跟球經說，例如「排8個人頭 從19:00開始 一個時段排3個」）</small></label>
+            <label>每天人頭卡幾張 <small>（勾了每天自動排才會用到；哪天要不一樣在群組說就好）</small><input type="number" id="headCount" min="0" max="20"></label>
             <label>人頭卡一個時段排幾張 <small>（1 到 4）</small><input type="number" id="headPerSlot" min="1" max="4"></label>
-            <label>人頭卡從幾點開始排<input type="text" id="headCardSlot" placeholder="18:30"></label>
+            <label>人頭卡從幾點開始排 <small>（沒說的時候用）</small><input type="text" id="headCardSlot" placeholder="18:30"></label>
             <label>報名的人從哪個時段開始排<input type="text" id="firstPlayerSlot" placeholder="19:00"></label>
             <label class="full">通知開頭 <small>（空白＝自動用「麻煩〇〇幫忙一起搶場地 / 電話 / 場地預約順序」）</small><textarea id="noticeHeader" style="min-height:70px"></textarea></label>
         </div>
@@ -169,6 +172,8 @@
         const set = (id, v) => { $(id).value = v == null ? '' : v; };
         ['groupName', 'organizerName', 'venuePhone', 'bookingTime', 'courtOrder', 'headCardSlot', 'firstPlayerSlot', 'noticeHeader', 'clubQuestion'].forEach(k => set(k, c[k]));
         set('headPerSlot', c.headPerSlot || 2);
+        $('headAuto').checked = c.headAuto !== false;
+        $('headCount').disabled = !$('headAuto').checked;
         set('headCount', c.headCount);
         set('times', (c.times || []).join(', '));
         set('clubChoices', (c.clubChoices || []).join(', '));
@@ -204,6 +209,7 @@
         });
     }
     $('clubChoices').addEventListener('input', refreshChoices);
+    $('headAuto').addEventListener('change', () => { $('headCount').disabled = !$('headAuto').checked; });
 
     function readConfig() {
         const v = id => $(id).value.trim();
@@ -212,6 +218,7 @@
             headCount: v('headCount') === '' ? undefined : Number(v('headCount')),
             venuePhone: v('venuePhone'), bookingTime: v('bookingTime'), courtOrder: v('courtOrder'),
             headPerSlot: Number(v('headPerSlot')) || undefined,
+            headAuto: $('headAuto').checked,
             times: splitList(v('times')), headCardSlot: v('headCardSlot'), firstPlayerSlot: v('firstPlayerSlot'),
             noticeHeader: $('noticeHeader').value.trim(),
             clubQuestion: v('clubQuestion'), clubChoices: String(v('clubChoices')).split(/[,，、]+/).map(x => x.trim()).filter(Boolean),

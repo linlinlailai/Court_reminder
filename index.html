@@ -2840,6 +2840,7 @@
             banDays: 8,            // 禁用日 + 幾天 = 可使用日
             headSlot: '18:30',     // 人頭卡時段
             firstSlot: '19:00',    // 報名的人從這個時段開始排
+            headPick2: true,       // 沒有 bot 的通知時，網站自己在人頭卡時段挑兩張（別的球團設成很多張或不自動排時關掉）
         };
         let selectedTime = null;
         const assignments = {};
@@ -3379,7 +3380,7 @@
                     if (p && t && !playerStatus[p.id]) { placePlayer(p.id, t); changed = true; }
                 });
             }
-            if (!headAutoDone && signups.length > 0) {
+            if (!headAutoDone && GROUP.headPick2 && signups.length > 0) {
                 headAutoDone = true;
                 if (!(assignments[AUTO_HEAD_SLOT] || []).length) {
                     let heads = notice && notice.head ? notice.head.map(findP).filter(p => p && !isSelfHead(p)) : [];
@@ -5801,6 +5802,7 @@
                 if (Number.isInteger(c.banDays)) GROUP.banDays = c.banDays;
                 if (c.headCardSlot) GROUP.headSlot = AUTO_HEAD_SLOT = c.headCardSlot;
                 if (c.firstPlayerSlot) GROUP.firstSlot = AUTO_FIRST_SLOT = c.firstPlayerSlot;
+                GROUP.headPick2 = c.headAuto !== false && c.headCount === 2 && (c.headPerSlot || 2) === 2;
                 if (c.clubQuestion) CLUB_QUESTION = c.clubQuestion;
                 if (Array.isArray(c.clubChoices) && c.clubChoices.length) CLUB_CHOICES.splice(0, CLUB_CHOICES.length, ...c.clubChoices);
                 if (c.groupName && needRoster) {
