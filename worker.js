@@ -191,6 +191,12 @@ async function saveGroupConfig(env, body, origin) {
     if (!env.CLUB) return jsonResp({ success: false, error: '丹尼斯羽球團的設定寫在程式裡，這裡只能改別的球團' }, origin, 400);
     const c = normalizeGroupConfig(body && body.config, CLUB_DEFAULT_CONFIG);
     await kvPutJson(env, GROUP_CONFIG_KV_KEY, c);
+    // 改團名：登記紀錄也跟著改（代碼和連結不變）
+    const raw = scope().raw;
+    if (c.groupName && raw && c.groupName !== env.CLUB.name) {
+        const rec = await kvGetJson(raw, CLUB_KEY_PREFIX + env.CLUB.code, null);
+        if (rec) await kvPutJson(raw, CLUB_KEY_PREFIX + env.CLUB.code, { ...rec, name: c.groupName });
+    }
     return jsonResp({ success: true, config: c }, origin);
 }
 
