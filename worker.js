@@ -1164,7 +1164,7 @@ async function handleLineCommand(env, rawText) {
         .replace(/^取消禁用(?=\s*\S)/, '取消記點')
         .replace(/^禁用(?!\s*(名單|中|的|了|嗎|[?？]|$))(?=\s*\S)/, '記點');
     // 別的球團：「記點說明」「禁用要幾天」是在問用法，不是要記點
-    if (scope().club) { const ch = clubHelpReply(String(rawText || '').replace(/\s+/g, '')); if (ch) return ch; }
+    { const ch = clubHelpReply(String(rawText || '').replace(/\s+/g, '')); if (ch) return ch; }
     if (/^(看)?(禁用|禁用名單|禁用中|記點名單|誰被禁用|誰禁用|誰在禁用)[?？]?$/.test(text.replace(/\s+/g, ''))) return await lineListBans(env);
 
     const cancel = /^取消記點/.test(text);
@@ -1542,12 +1542,16 @@ const CLUB_TOPICS = [
     { re: /^(網站|設定頁|設定|密碼|配對)(的)?(說明|教學|怎麼用|在哪|在哪裡|連結)?$|^(網站|設定頁)在哪(裡)?$/, key: 'site' },
     { re: /^(ai|AI|Ai)(的)?(說明|教學|怎麼用|是什麼)$|^(聽不懂|看不懂)怎麼辦$/, key: 'ai' },
 ];
+// 丹尼斯也用：「功能」短選單、細項說明（「怎麼報名」這種一句話的教學照舊，網站說明要講「網站說明」才回）
 function clubHelpReply(compact) {
     const t = String(compact || '').replace(/[?？!！~～。]+$/, '');
     if (CLUB_MENU_RE.test(t)) return clubMenuText();
     if (CLUB_ALL_RE.test(t)) return helpText();
+    if (!scope().club && howToAnswer(compact)) return null;
     const hit = CLUB_TOPICS.find(x => x.re.test(t));
-    return hit ? clubTopicText(hit.key) : null;
+    if (!hit) return null;
+    if (!scope().club && hit.key === 'site' && !/說明|教學|怎麼用|在哪|連結/.test(t)) return null;
+    return clubTopicText(hit.key);
 }
 function headsSummary() {
     const c = cfg();
@@ -1586,7 +1590,11 @@ function clubTopicText(key) {
             '• 幫別人換：「大雄 改 20:00」「把小明換到7:30」\n' +
             '• 一個時段最多 4 位（兩面場），單數的時段我會找人補\n' +
             `• 也可以直接貼改好的名單（時段＋卡號），我照那份排\n• ${c.bookingTime} 後換時間，記得打給場館改`,
-        head: '👤 人頭卡說明\n' + headsHelp().replace(/^【人頭卡】\n/, ''),
+        head: '👤 人頭卡說明\n' + (scope().club ? headsHelp().replace(/^【人頭卡】\n/, '') :
+            `• 打「生通知」時，${c.headCardSlot} 自動排兩張可用的人頭卡，排到的會自動設成禁用\n` +
+            `• 人頭卡不夠兩張時，${c.headCardSlot} 由最早 +1 的人補上\n` +
+            '• 人頭卡本人自己 +1，就照一般人排、不記點\n' +
+            '• 今天不成團：今天人頭卡的記點都取消'),
         ban: '🚫 記點說明\n' +
             `• 記點 名字：今天起禁用，第 ${c.banDays} 天可以再用（可加日期，例如「記點 大雄 12/21」）\n` +
             '• 取消記點 名字：記錯時刪掉\n' +
@@ -1595,12 +1603,19 @@ function clubTopicText(key) {
             '  　今天還沒人 +1（有人 +1 後再打一次生通知才記）\n' +
             '  　今天說了「不成團」\n' +
             '  　人頭卡本人自己 +1（當一般人排）',
-        site: '🌐 網站說明\n' +
+        site: !scope().club ? '🌐 網站說明\n' +
+            `• 網站：${c.siteUrl}\n` +
+            '• 可以看今天的 LINE 報名、產生搶場地通知、看禁用紀錄、記帳、LINE 配對\n' +
+            '• 改資料要先答對驗證題；跟我在群組說話不用' : '🌐 網站說明\n' +
             '• 打「這團的連結」看網站和設定頁\n' +
             '• 網站：看名單、產生搶場地通知、看禁用紀錄、記帳\n' +
             '• 設定頁：改團名、時段、人頭卡規則、球員名單和密碼，隨時可以打開來改\n' +
             '• 改資料要這團的密碼；跟我在群組說話不用' + (c.organizerName ? `\n• 忘記密碼找${c.organizerName}` : ''),
-        ai: '🤖 AI說明\n' +
+        ai: !scope().club ? '🤖 AI說明\n' +
+            '• 開了 AI 的群組，報名、取消、改時間的說法不標準時，我會請 AI 幫忙看，回覆前面會寫「我理解成…」\n' +
+            '• 叫「球經」問問題，我會照今天的報名和名單回答\n' +
+            '• AI 不會幫人記點\n' +
+            `• 開關 AI 只有${DEFAULT_GROUP_CONFIG.organizerName}可以` : '🤖 AI說明\n' +
             '• 人頭卡的說法不標準時，我會請 AI 幫忙看，回覆前面會寫「我理解成…」，理解錯就換個說法再講一次\n' +
             '• AI 只幫忙排人頭卡，不會幫人記點\n' +
             '• 想讓我用 AI 陪聊、看懂更多報名說法，要請球經的管理員幫你們開',
@@ -2002,7 +2017,7 @@ async function handleLineEventCore(env, event) {
     if (GAME_ON_Q_RE.test(compact)) return await gameOnAnswer(env);
     if (LIST_SIGNUPS_RE.test(compact)) return await lineListSignups(env);
     // 別的球團：「功能」是短選單，細項打「人頭卡說明」這類；全部指令打「全部功能」
-    if (scope().club) { const ch = clubHelpReply(compact); if (ch) return ch; }
+    { const ch = clubHelpReply(compact); if (ch) return ch; }
     if (HELP_RE.test(compact)) return helpText();
     const howto = howToAnswer(compact);
     if (howto) return howto;
