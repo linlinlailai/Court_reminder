@@ -52,6 +52,8 @@ async function passwordOk(request, env) {
         let pw = '';
         try { pw = decodeURIComponent(got); } catch (e) { return false; }
         if (info && info.pwHash && (await sha256Hex(env.CLUB.code + ':' + pw)) === info.pwHash) return 'club';
+        // 還沒設密碼：開新團時給的一次性設定碼可以打開設定頁、設這團的密碼
+        if (info && !info.pwHash && info.setupToken && pw === info.setupToken) return 'setup';
     }
     return false;
 }
@@ -185,7 +187,7 @@ async function getGroupConfig(env, request, origin) {
     return jsonResp({
         success: true, club: env.CLUB ? env.CLUB.code : null, name: s.cfg.groupName,
         configured: !!(await env.BALL_KV.get(GROUP_CONFIG_KV_KEY)), rosterCount: s.roster ? s.roster.length : 0,
-        hasPassword: !!(info && info.pwHash), authed: !!auth, master: auth === 'master',
+        hasPassword: !!(info && info.pwHash), authed: !!auth, master: auth === 'master', setup: auth === 'setup',
         config: auth ? s.cfg : pub,
     }, origin);
 }
@@ -232,6 +234,7 @@ async function saveClubPassword(env, body, origin) {
     const info = (await kvGetJson(env, CLUB_INFO_KV_KEY, null)) || {};
     info.pwHash = await sha256Hex(env.CLUB.code + ':' + pw);
     info.name = info.name || env.CLUB.name;
+    delete info.setupToken; // 設好密碼後，一次性的設定碼就不能用了
     await kvPutJson(env, CLUB_INFO_KV_KEY, info);
     return jsonResp({ success: true }, origin);
 }
@@ -253,37 +256,89 @@ const CLUB_LINKS_RE = /^(這團的?連結|球團連結|設定頁連結|網站連
 async function maybeClubCommand(rawEnv, env, event) {
     if (event.type !== 'message' || !event.message || event.message.type !== 'text') return null;
     const t = String(event.message.text || '').replace(/@可愛球經/g, '').trim();
+    const compact = t.replace(/\s+/g, '');
     const src = event.source || {};
     const gid = src.groupId || src.roomId;
+    // 韋伶私訊球經：看有哪些球團、幫某一團開關 AI（她不用在那個群組裡）
+    if (!gid && await isSuperAdmin(rawEnv, src.userId)) {
+        if (CLUB_LIST_RE.test(compact)) return await clubListText(rawEnv);
+        const ai = compact.match(/^(?:可愛)?(?:球經)?(開啟|打開|關閉|關掉)ai(?:小幫手)?(.+)$/i);
+        if (ai) {
+            const club = await findClubByName(rawEnv, ai[2]);
+            if (!club) return `找不到「${ai[2]}」這個球團，打「球團列表」看看有哪些`;
+            const chats = await kvGetJson(rawEnv, KV_AI_CHATS, {});
+            if (/開啟|打開/.test(ai[1])) {
+                if (!rawEnv.AI) return 'AI 還沒接上（Cloudflare 的 AI 設定還沒部署），先不能開';
+                chats[club.gid] = true;
+            } else delete chats[club.gid];
+            await kvPutJson(rawEnv, KV_AI_CHATS, chats);
+            return `好，「${club.name}」的 AI 小幫手${/開啟|打開/.test(ai[1]) ? '開了' : '關了'}`;
+        }
+    }
     const m = t.match(NEW_CLUB_RE);
     if (m) {
-        if (!(await isSuperAdmin(rawEnv, src.userId))) return `只有${DEFAULT_GROUP_CONFIG.organizerName}可以開新團`;
+        // 群組裡任何人都可以開新團（韋伶不一定在那個群組）；第一個打開設定頁的人設這團的密碼
         if (!gid) return '要在那個球團的 LINE 群組裡打「開新團 名字」';
         if (gid === await rawEnv.BALL_KV.get(KV_MAIN_GROUP)) return '這個群組是丹尼斯羽球團（主群組），不能改成別的球團';
         const name = m[2].trim();
         const existing = await findClubByGroup(rawEnv, gid);
-        if (existing) {
-            const l = clubLinks(existing.code);
-            return `這個群組已經是「${existing.name}」了\n設定頁：${l.setup}\n團員看的網站：${l.site}`;
-        }
+        if (existing) return `這個群組已經是「${existing.name}」了\n` + await clubLinksText(clubEnv(rawEnv, existing), existing);
         const code = newClubCode();
         await kvPutJson(rawEnv, CLUB_KEY_PREFIX + code, { gid, name, at: new Date().toISOString() });
         await rawEnv.BALL_KV.put(CLUB_GID_PREFIX + gid, code);
-        const ce = clubEnv(rawEnv, { code, gid, name });
+        const club = { code, gid, name };
+        const ce = clubEnv(rawEnv, club);
         await kvPutJson(ce, GROUP_CONFIG_KV_KEY, normalizeGroupConfig({ groupName: name }, CLUB_DEFAULT_CONFIG));
-        await kvPutJson(ce, CLUB_INFO_KV_KEY, { name });
-        const l = clubLinks(code);
-        return `好，這個群組現在是「${name}」🏸 報名、記點、名單都是自己一份，看不到別團的。\n` +
-            `設定頁（第一次用${DEFAULT_GROUP_CONFIG.organizerName}的社團密碼打開，設這團的密碼、填名單）：${l.setup}\n` +
-            `團員看的網站：${l.site}`;
+        await kvPutJson(ce, CLUB_INFO_KV_KEY, { name, setupToken: newClubCode() + newClubCode() });
+        return `好，這個群組現在是「${name}」🏸 報名、記點、名單都是自己一份，看不到別團的。\n` + await clubLinksText(ce, club);
     }
-    if (CLUB_LINKS_RE.test(t.replace(/\s+/g, ''))) {
+    if (CLUB_LINKS_RE.test(compact)) {
         const club = env.CLUB;
         if (!club) return null;
-        const l = clubLinks(club.code);
-        return `「${cfg().groupName || club.name}」\n設定頁：${l.setup}\n團員看的網站：${l.site}`;
+        return `「${cfg().groupName || club.name}」\n` + await clubLinksText(env, club);
     }
     return null;
+}
+
+// 還沒設密碼：設定頁連結帶一次性的設定碼（打開就能設密碼）；設好密碼後就是一般的連結
+async function clubLinksText(ce, club) {
+    const info = (await kvGetJson(ce, CLUB_INFO_KV_KEY, null)) || {};
+    const l = clubLinks(club.code);
+    if (!info.pwHash && info.setupToken) {
+        return `設定頁（第一次打開請先設這團的密碼，再填名單和規則）：${l.setup}&t=${info.setupToken}\n團員看的網站：${l.site}`;
+    }
+    return `設定頁（用這團的密碼打開）：${l.setup}\n團員看的網站：${l.site}`;
+}
+
+const CLUB_LIST_RE = /^(球團列表|有哪些球團|所有球團|球團清單|列出球團)[?？]?$/;
+async function allClubs(rawEnv) {
+    const out = [];
+    let cursor;
+    do {
+        const page = await rawEnv.BALL_KV.list({ prefix: CLUB_KEY_PREFIX, cursor });
+        for (const k of page.keys) {
+            const rec = await kvGetJson(rawEnv, k.name, null);
+            if (rec) out.push({ code: k.name.slice(CLUB_KEY_PREFIX.length), ...rec });
+        }
+        cursor = page.list_complete ? null : page.cursor;
+    } while (cursor);
+    return out;
+}
+async function findClubByName(rawEnv, name) {
+    const n = String(name || '').trim();
+    const clubs = await allClubs(rawEnv);
+    return clubs.find(c => c.name === n) || clubs.find(c => c.name.includes(n) || n.includes(c.name)) || null;
+}
+async function clubListText(rawEnv) {
+    const clubs = await allClubs(rawEnv);
+    if (!clubs.length) return '還沒有別的球團。在那團的群組打「開新團 名字」就會開一個';
+    const ai = await kvGetJson(rawEnv, KV_AI_CHATS, {});
+    const lines = [];
+    for (const c of clubs) {
+        const info = (await kvGetJson(clubEnv(rawEnv, c), CLUB_INFO_KV_KEY, null)) || {};
+        lines.push(`• ${c.name}：${info.pwHash ? '已設密碼' : '還沒設密碼'}，AI ${ai[c.gid] ? '開' : '關'}\n  ${clubLinks(c.code).site}`);
+    }
+    return `球團 ${clubs.length} 個：\n${lines.join('\n')}\n（幫某團開關 AI：私訊我「開啟AI 團名」「關閉AI 團名」）`;
 }
 
 function getRawSetCookies(response) {

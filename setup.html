@@ -50,7 +50,7 @@
 
     <div class="card" id="connCard">
         <h2>1. 輸入密碼 <span class="count" id="clubName"></span></h2>
-        <p class="hint" id="connHint">輸入這團的密碼。第一次打開還沒有這團的密碼，請用韋伶的社團密碼，再到最下面設定這團的密碼。</p>
+        <p class="hint" id="connHint">輸入這團的密碼。</p>
         <label>密碼
             <input type="password" id="clubPw" autocomplete="current-password">
         </label>
@@ -111,7 +111,7 @@
 
     <div class="card locked" id="pwCard">
         <h2>5. 這團的密碼</h2>
-        <p class="hint" id="pwHint">設定頁和網站改資料都用這個密碼。設好後告訴這團的團主就好，不用給韋伶的密碼。</p>
+        <p class="hint" id="pwHint">設定頁和網站改資料都用這個密碼，設好後告訴團裡負責改資料的人。</p>
         <p class="hint">可以做成跟丹尼斯一樣的選擇題：例如題目「團主是誰？」，選項放幾個團員的名字，其中一個是答案，答案就是這團的密碼。不填題目和選項，大家就直接打密碼。</p>
         <div class="grid">
             <label class="full">題目 <small>（可以空白）</small><input type="text" id="clubQuestion" placeholder="例如：團主是誰？"></label>
@@ -129,7 +129,8 @@
     const $ = id => document.getElementById(id);
     let workerUrl = '';
     const CLUB_CODE = (new URLSearchParams(location.search).get('g') || '').toLowerCase().replace(/[^a-z0-9]/g, '');
-    const PW_STORE = 'club:' + CLUB_CODE + ':' + PW_KEY;   // 跟這團的網站共用同一個記住的密碼
+    const PW_STORE = 'club:' + CLUB_CODE + ':' + PW_KEY;
+    const SETUP_TOKEN = (new URLSearchParams(location.search).get('t') || '').replace(/[^a-z0-9]/g, '');   // 跟這團的網站共用同一個記住的密碼
     let players = [];           // [{ card, fullName, last3, zh, en, nick, headCard, bench }]
 
     function setMsg(id, text, ok) {
@@ -314,8 +315,8 @@
             const r = await fetch(api('/group-config'), { headers: pwHeader() });
             const d = await r.json();
             if (!d.success) { setMsg('connMsg', d.error || '讀不到這團的設定'); return; }
-            if (!d.authed) { setMsg('connMsg', d.hasPassword ? '密碼不對' : '這團還沒設密碼，請用韋伶的社團密碼打開'); return; }
-            try { localStorage.setItem(PW_STORE, $('clubPw').value.trim()); } catch (e) { }
+            if (!d.authed) { setMsg('connMsg', d.hasPassword ? '密碼不對' : '這團還沒設密碼：請用球經在群組給的設定連結打開（在群組打「這團的連結」再拿一次）'); return; }
+            if (!d.setup) { try { localStorage.setItem(PW_STORE, $('clubPw').value.trim()); } catch (e) { } }
             fillConfig(d.config);
             const rr = await (await fetch(api('/roster'))).json();
             players = (rr.players || []).map(fromEntry);
@@ -326,8 +327,9 @@
             ['cfgCard', 'rosterCard', 'nextCard', 'pwCard'].forEach(id => $(id).classList.remove('locked'));
             $('pwHint').textContent = d.hasPassword
                 ? '要換這團的密碼就在這裡改。設定頁和網站改資料都用這個密碼。'
-                : '這團還沒有自己的密碼：請先設一個，再告訴這團的團主，不用給韋伶的密碼。設定頁和網站改資料都用這個密碼。';
-            setMsg('connMsg', `已打開「${d.name || '球團'}」，目前 ${players.length} 位球員` + (d.hasPassword ? '' : '。這團還沒有自己的密碼，記得到最下面設定'), true);
+                : '第一次設定：請先在這裡設這團的密碼（可以做成選擇題），之後設定頁和網站改資料都用這個密碼。設好後，群組裡的設定連結就不能直接打開了。';
+            setMsg('connMsg', d.setup ? `第一次設定「${d.name || '球團'}」：請先到最下面第 5 步設這團的密碼，再填球團資料和名單` : `已打開「${d.name || '球團'}」，目前 ${players.length} 位球員` + (d.hasPassword ? '' : '。這團還沒有自己的密碼，記得到最下面設定'), true);
+            if (d.setup) $('pwCard').scrollIntoView && $('pwCard').scrollIntoView({ behavior: 'smooth' });
         } catch (e) {
             setMsg('connMsg', '連不上球經：' + e.message);
         }
@@ -393,11 +395,13 @@
         if (errs.length) { setMsg('pwMsg', '第 2 步的球團資料還有問題：\n' + errs.join('\n')); return; }
         try {
             await post('/club-password', { password: a });
+            $('clubPw').value = a; // 設好之後就用新密碼（一次性的設定碼已經失效）
             await post('/group-config', { config: c });
-            $('clubPw').value = a;
             try { localStorage.setItem(PW_STORE, a); } catch (e) { }
             $('newPw').value = $('newPw2').value = '';
             setMsg('pwMsg', '已儲存 ✓ 以後用這個密碼打開這一頁和網站', true);
+            // 一次性的設定碼用掉了，網址上拿掉
+            if (SETUP_TOKEN) history.replaceState(null, '', location.pathname + '?g=' + CLUB_CODE);
         } catch (e) { setMsg('pwMsg', '沒存成功：' + e.message); }
     };
     $('copyLinkBtn').onclick = async () => {
@@ -412,12 +416,16 @@
             return;
         }
         try { $('clubPw').value = localStorage.getItem(PW_STORE) || ''; } catch (e) { }
+        // 球經在群組給的第一次設定連結（帶 &t=）：直接打開，先設密碼
+        const useToken = SETUP_TOKEN && !$('clubPw').value;
+        if (useToken) $('clubPw').value = SETUP_TOKEN;
         await readSiteIndex();
         try {
             const d = await (await fetch(api('/group-config'))).json();
             if (!d.success) { setMsg('connMsg', d.error || '找不到這個球團'); $('loginBtn').disabled = true; return; }
             $('clubName').textContent = `（${d.name || '新球團'}）`;
-            if (d.hasPassword) $('connHint').textContent = '輸入這團的密碼（韋伶的社團密碼也可以）。';
+            if (!d.hasPassword && !SETUP_TOKEN) $('connHint').textContent = '這團還沒設密碼：請用球經在群組給的設定連結打開（在群組打「這團的連結」再拿一次）。';
+            if (useToken && !d.hasPassword) connect();
         } catch (e) { setMsg('connMsg', '連不上球經，請稍後再試'); }
     })();
 </script>
