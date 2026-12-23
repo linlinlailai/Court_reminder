@@ -1223,13 +1223,13 @@ async function aiUsageText(env) {
 async function maybeToggleAi(env, event) {
     const t = String((event.message && event.message.text) || '').replace(/@可愛球經|\s+/g, '');
     if (/^(?:可愛)?(?:球經)?ai(?:用量|額度|token|tokens|剩多少|還剩多少)[?？]?$/i.test(t)) {
-        if (!(await isAdmin(env, event.source && event.source.userId))) return '只有團主可以看 AI 用量';
+        if (!(await isAdmin(env, event.source && event.source.userId))) return `只有${await adminName()}可以看 AI 用量`;
         return aiUsageText(env);
     }
     const m = t.match(/^(?:可愛)?(?:球經)?(開啟|打開|關閉|關掉)ai(?:小幫手)?$/i);
     if (!m) return null;
     const userId = event.source && event.source.userId;
-    if (!(await isAdmin(env, userId))) return '只有團主可以開關 AI 小幫手';
+    if (!(await isAdmin(env, userId))) return `只有${await adminName()}可以開關 AI 小幫手`;
     const id = chatIdOf(event);
     const chats = await kvGetJson(env, KV_AI_CHATS, {});
     if (/開啟|打開/.test(m[1])) {
@@ -1366,7 +1366,7 @@ async function handleLineEventCore(env, event) {
     // 生通知：大家都可以；重新生通知（全部重排）只有團主可以
     if (/^(生通知|產生通知|排名單|排通知|生名單)$/.test(compact)) return await buildNotice(env, false);
     if (/^重新生通知$/.test(compact)) {
-        if (!(await isAdmin(env, userId))) return '只有團主可以重新生通知';
+        if (!(await isAdmin(env, userId))) return `只有${await adminName()}可以重新生通知`;
         return await buildNotice(env, true);
     }
 
@@ -1582,7 +1582,7 @@ async function bindLineUser(env, userId, card, force = false, soundRaw = null, l
     if (!player) return `網站名單裡找不到 ${card}，請確認`;
     const members = await kvGetJson(env, KV_MEMBERS, {});
     const owner = Object.keys(members).find(uid => cardOf(members[uid].playerId) === card);
-    if (owner && owner !== userId && !force) return `${player.label} 已經綁定別的 LINE 了，要改請找團主`;
+    if (owner && owner !== userId && !force) return `${player.label} 已經綁定別的 LINE 了，要改請找${await adminName()}`;
     if (owner && owner !== userId) delete members[owner];
     members[userId] = { playerId: player.id, label: player.label };
     await kvPutJson(env, KV_MEMBERS, members);
@@ -1908,7 +1908,7 @@ async function handlePlusNames(env, userId, groupId, msgId, text, compact) {
     if (fresh.length) lines.push(tidy(pickOne(CUTE_PROXY)(fresh.map(r => r.name).join('、'), dayWord, Math.max(...fresh.map(r => r.total)))));
     for (const r of added.filter(r => r.status === 'already')) lines.push(`${r.name} ${dayWord}已經報名過了（第 ${r.pos} 位）`);
     lines.push(...sounds, ...ambiguous);
-    if (unknown.length) lines.push(`「${unknown.join('、')}」不在名單上，沒有幫他報名（請打網站上的名字，或請團主把他加進網站名單）`);
+    if (unknown.length) lines.push(`「${unknown.join('、')}」不在名單上，沒有幫他報名（請打網站上的名字，或請${await adminName()}把他加進網站名單）`);
     const left = pending.need - added.length;
     if (left > 0) {
         await env.BALL_KV.put(plusPendingKey(userId), JSON.stringify({ ...pending, need: left }), { expirationTtl: PLUS_PENDING_TTL });
@@ -2203,7 +2203,7 @@ async function buildNotice(env, fresh = false) {
     if (pair.length < PER_SLOT) notes.push(`可用的人頭卡只有 ${pair.length} 張` +
         (fillerNames.length ? `，${HEAD_CARD_SLOT} 由最早 +1 的 ${fillerNames.join('、')} 補位` : `，${HEAD_CARD_SLOT} 不夠兩位`));
     if (toPlace.length === 0 && unmatched.length === 0 && !noSignups) notes.push('今天還沒有人 +1，所以只排了 18:30 的人頭卡');
-    if (unmatched.length) notes.push(`還沒對應、沒排進去：${unmatched.join('、')}（團主配好後再打一次「生通知」）`);
+    if (unmatched.length) notes.push(`還沒對應、沒排進去：${unmatched.join('、')}（${await adminName()}配好後再打一次「生通知」）`);
     if (skippedBanned.length) notes.push(`禁用中、沒排：${skippedBanned.map(p => p.label).join('、')}`);
     const selfPlaying = toPlace.filter(p => p.headCard);
     if (selfPlaying.length) notes.push(`人頭卡本人 +1 了：${selfPlaying.map(p => p.label).join('、')}，照一般人排、今天不記點` +
@@ -2319,6 +2319,11 @@ async function addPlayersFromLines(env, parsed, players) {
 function adminShortName(players) {
     const p = players.find(x => ADMIN_CARDS.includes(cardOf(x.id)));
     return p ? shortName(p.label) : '團主';
+}
+
+// 回給群組的話寫管理員的名字（例如「韋伶」），大家不一定知道「團主」指誰
+async function adminName() {
+    try { return adminShortName(await loadSitePlayers()); } catch (e) { return '團主'; }
 }
 
 // 團主回英文名：直接打「Adam」（有在等英文名的時候），或隨時打「杰凱英文名Adam」「杰凱 英文 Adam」；「沒有」＝沒有英文名
