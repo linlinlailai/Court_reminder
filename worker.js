@@ -491,7 +491,8 @@ const ADMIN_HELP_TEXT = '🔑 管理員咒語（只有你私訊我有用）\n\n'
     '• 球團清單：看全部球團、AI 開關、連結，還有已經離開的群組\n' +
     '• 重複的卡：看今天哪張卡在兩團以上都排了、是哪幾團哪個時段\n' +
     '• 團名 名單：看那團今天和明天誰報名（例如「UC 名單」「丹尼斯 名單」）\n' +
-    '• 團名 通知：看那團今天排好的通知；「團名 狀況」兩個一起看（只看不改，群組裡看不到）\n\n' +
+    '• 團名 通知：看那團今天排好的通知；「團名 狀況」兩個一起看（只看不改，群組裡看不到）\n' +
+    '• 團名 生通知：幫那團排今天的通知（跟在群組打一樣，會存、會記點）；「團名 生通知 明天」看明天的預覽，不存不記點\n\n' +
     '【AI】\n' +
     '• AI名單：看哪些群組和哪些人開了 AI\n' +
     '• 開啟AI 名字／關閉AI 名字：名字可以是團名、丹尼斯，或某個人（他的私訊）\n' +
@@ -608,7 +609,7 @@ async function dupListText(rawEnv) {
 }
 
 // 韋伶私訊「UC 名單」「UC 通知」「丹尼斯 狀況」：不用在那個群組裡也能看那團今天、明天的報名和排好的通知（只看不改）
-const CLUB_PEEK_RE = /^(.+?)\s*(?:的)?\s*(今天|明天)?\s*(?:的)?\s*(名單|報名名單|報名|誰要打|通知|排的通知|狀況|情況|現況)[?？]?$/;
+const CLUB_PEEK_RE = /^(.+?)\s*(?:的)?\s*(今天|明天)?\s*(?:的)?\s*(名單|報名名單|報名|誰要打|通知|排的通知|狀況|情況|現況|生通知|產生通知|排通知|排名單)\s*(今天|明天)?[?？]?$/;
 async function clubPeek(rawEnv, text) {
     const m = String(text || '').trim().match(CLUB_PEEK_RE);
     if (!m) return null;
@@ -623,6 +624,22 @@ async function clubPeek(rawEnv, text) {
         const c = many[0];
         env = clubEnv(rawEnv, c); label = c.name + (c.leftAt ? '（球經已經被移出這團）' : '');
     }
+    const day = m[2] || m[4] || '';
+    if (/^(生通知|產生通知|排通知|排名單)$/.test(m[3])) {
+        if (day === '明天') {
+            // 明天的預覽：照現在報名明天的人排一次，什麼都不存、不記點
+            const dry = { ...env, BALL_KV: dryKV(env.BALL_KV) };
+            const sc = await buildScope(rawEnv, dry);
+            const r = await inScope({ ...sc, today: addDays(taipeiToday(), 1) }, () => buildNotice(dry));
+            const [notice, notes] = Array.isArray(r) ? r : [r, ''];
+            return [`👀 ${label} 明天的預覽（照現在報名明天的人排；沒存、沒記點，群組裡看不到）\n\n${notice}`, ...(notes ? [notes] : []), '明天在群組打「生通知」才是真的排（之後再 +1 的人也會排進去）'];
+        }
+        // 今天：跟在那團群組打「生通知」一樣（會存、人頭卡照規則記點），只是群組裡看不到這則
+        const r = await inScope(await buildScope(rawEnv, env), () => buildNotice(env));
+        const [notice, notes] = Array.isArray(r) ? r : [r, ''];
+        return [`✅ ${label} 今天的通知排好存起來了（跟在群組打「生通知」一樣，群組裡看不到這則；要發到群組請自己貼）\n\n${notice}`, ...(notes ? [notes] : [])];
+    }
+    m[2] = day;
     const what = /通知/.test(m[3]) ? 'notice' : /狀況|情況|現況/.test(m[3]) ? 'both' : 'list';
     return await inScope(await buildScope(rawEnv, env), async () => {
         const today = taipeiToday();
@@ -1393,6 +1410,19 @@ async function handleLineWebhook(request, env, ctx) {
 // LINE 帳號↔球員的配對、名字、頭像、AI 開關和用量是全部共用的。
 const KV_MAIN_GROUP = 'line_main_group';
 const SCOPED_KEY_RE = /^(line_clear_|line_signup:|line_signup_journal:|line_notice:|line_nogame:|line_plus_pending:|ban_records$|line_stickers$|line_extra_players$|line_eng_pending$)/;
+// 預覽用：寫入只留在記憶體裡，不會真的存到 KV（不存通知、不記點）
+function dryKV(kv) {
+    const mem = new Map();
+    const parse = (v, o) => (v != null && (o === 'json' || (o && o.type === 'json')) ? JSON.parse(v) : v);
+    return {
+        get: async (k, o) => mem.has(k) ? parse(mem.get(k).v, o) : kv.get(k, o),
+        getWithMetadata: async (k, o) => mem.has(k) ? { value: parse(mem.get(k).v, o), metadata: mem.get(k).m || null } : kv.getWithMetadata(k, o),
+        put: async (k, v, o) => { mem.set(k, { v, m: o && o.metadata }); },
+        delete: async k => { mem.set(k, { v: null }); },
+        list: opt => kv.list(opt),
+    };
+}
+
 function scopedKV(kv, prefix, shouldScope = k => SCOPED_KEY_RE.test(k)) {
     const sc = k => (shouldScope(k) ? prefix + k : k);
     return {
@@ -1664,6 +1694,8 @@ function cardOf(playerId) {
 }
 
 function taipeiToday() {
+    const sc = scopeStore.getStore();
+    if (sc && sc.today) return sc.today; // 預覽明天的通知時，把「今天」當成明天
     return new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
 }
 
@@ -2354,6 +2386,9 @@ async function aiFallback(env, event, text) {
     }
     const canon = intentToCommand(intent);
     if (!canon) return null;
+    const isDm = !(event.source && (event.source.groupId || event.source.roomId));
+    // 私訊裡 AI 不幫忙生通知（私訊的通知會排到丹尼斯，容易排錯團）
+    if (isDm && canon === '生通知') return '通知要在那團的群組裡打「生通知」，私訊裡不幫忙排';
     const msg = event.message;
     const reply = await handleLineEventCore(env, { ...event, message: { ...msg, id: msg.id ? `${msg.id}_ai` : msg.id, text: canon } });
     const lead = `🤖 我理解成「${canon.replace(/\n/g, '，')}」`;
@@ -4023,7 +4058,7 @@ async function buildFromManual(env, prev, players, times, signups, selfHead, isB
         added.push(`${p.label}（${t}）`);
     }
     if (added.length) await kvPutJson(env, noticeKey(today), { ...prev, slots });
-    const notes = [`今天照群組裡貼的新名單（要全部重排請${adminShortName(players)}打「重新生通知」）`];
+    const notes = [scope().club ? '今天照群組裡貼的新名單（要全部重排打「重新生通知」）' : `今天照群組裡貼的新名單（要全部重排請${adminShortName(players)}打「重新生通知」）`];
     if (added.length) notes.push(`之後新 +1 的已補上：${added.join('、')}`);
     if (unmatched.length) notes.push(`還沒對應、沒排進去：${unmatched.join('、')}`);
     if (skipped.length) notes.push(`禁用中、沒排：${skipped.join('、')}`);
