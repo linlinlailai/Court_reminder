@@ -1352,7 +1352,7 @@ async function handleLineWebhook(request, env, ctx) {
 // 私訊：已經配對成球員的人照舊動主群組的資料（例如私訊幫自己 +1）；還不認得的人放在他自己的一份（dm:<userId>:），怎麼試都不會動到真的。
 // LINE 帳號↔球員的配對、名字、頭像、AI 開關和用量是全部共用的。
 const KV_MAIN_GROUP = 'line_main_group';
-const SCOPED_KEY_RE = /^(line_signup:|line_signup_journal:|line_notice:|line_nogame:|line_plus_pending:|ban_records$|line_stickers$|line_extra_players$|line_eng_pending$)/;
+const SCOPED_KEY_RE = /^(line_clear_|line_signup:|line_signup_journal:|line_notice:|line_nogame:|line_plus_pending:|ban_records$|line_stickers$|line_extra_players$|line_eng_pending$)/;
 function scopedKV(kv, prefix, shouldScope = k => SCOPED_KEY_RE.test(k)) {
     const sc = k => (shouldScope(k) ? prefix + k : k);
     return {
@@ -1895,6 +1895,7 @@ function clubTopicText(key) {
             '• -1：取消自己的；幫別人取消打「宇溢-1」\n' +
             '• 明天+1、明天-1：先報明天的\n' +
             '• 名單、今天有誰：看誰報名；明天名單：看明天的\n' +
+            '• 今天全部取消、明天全部取消：清掉一整天（要回「確定」，30 分鐘內「復原名單」）\n' +
             '• 今天有成團嗎：4 個人以上就成團\n' +
             '• 第一次用先打「我是 自己的名字」，我才認得你',
         notice: '📝 排名單說明\n' +
@@ -1971,6 +1972,7 @@ const HELP_TEXT = '我是可愛球經 🏸 我會這些：\n' +
     '• 宇溢也+1：幫別人報名\n' +
     '• 開團問「打球嗎」「今天有人要打嗎」的人也算 +1\n' +
     '• 名單、今天有誰、誰要打、幾個人了：看今天誰報名；「明天名單」看明天的\n' +
+    '• 今天全部取消、明天全部取消：清掉一整天的報名（要回「確定」，30 分鐘內打「復原名單」可以放回去）\n' +
     '• 想讓某張貼圖也算 +1：長按那張貼圖按「回覆」，打「算+1」；+2 的貼圖打「算+2」（取消打「取消貼圖」）\n' +
     '\n【排場地】\n' +
     '• 生通知（或排名單）：排好搶場地名單，18:30 自動排兩張可用的人頭卡，並自動設成禁用\n' +
@@ -2389,6 +2391,14 @@ async function handleLineEventCore(env, event) {
     let remark = '';
     const tailM = compact.match(/^(.*?(?:\+1|\+\+|-1))((?:\+1)+|[^0-9+\-][^+\-]{0,14})$/);
     if (tailM && !/[嗎?？誰幾]/.test(tailM[2])) { remark = tailM[2]; compact = tailM[1]; }
+
+    // 「今天全部取消」「明天全部取消」：先問確定、清掉後 30 分鐘內可以「復原名單」
+    const clearReply = await maybeClearList(env, groupId, compact);
+    if (clearReply) return clearReply;
+    // 「明天 生通知」：通知只排今天的（明天的 +1 過了半夜就變今天的報名），不要讓 AI 當成今天的生通知
+    if (/^(?:可愛)?(?:球經)?明天(?:的)?(?:生通知|產生通知|排名單|排通知|生名單|通知)$|^(?:生通知|排名單|排通知)明天(?:的)?$/.test(compact)) {
+        return `通知只能排今天的。明天報名的人過了半夜就變今天的名單，明天再打「生通知」就會照他們排\n先看明天誰報名：打「明天名單」`;
+    }
 
     // 團主回新球員的英文名
     const engReply = userId ? await maybeSetEnglishName(env, userId, text) : null;
@@ -2912,6 +2922,13 @@ async function loadSignups(env, date, dedupe = true) {
         if (!seen.has(key) && !removed.has(key)) list.push({ ...meta, date, key });
     }
     list.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
+    // 報名時還沒配對、後來才配好（網站連連看、「我是」、球經自動配）的人：照現在的配對補上名字，不再顯示「未綁定」
+    const members = await kvGetJson(env, KV_MEMBERS, {});
+    for (const s of list) {
+        if (s.playerId || s.rawName || s.via === 'proxy' || !s.userId || !members[s.userId]) continue;
+        s.playerId = members[s.userId].playerId;
+        s.label = members[s.userId].label;
+    }
     if (!dedupe) return list;
     // 同一位球員只留一筆；別人幫他 +1 之後他自己也 +1，留他自己那筆（排序位置不變）
     const out = [];
@@ -2948,7 +2965,7 @@ async function loadSignupJournal(env, date) {
     const j = await kvGetJson(env, `line_signup_journal:${date}`, null) || {};
     const added = {};
     const cutoff = Date.now() - 5 * 60 * 1000;
-    for (const [k, m] of Object.entries(j.added || {})) if (m && Date.parse(m.at) > cutoff) added[k] = m;
+    for (const [k, m] of Object.entries(j.added || {})) if (m && Date.parse(m.jat || m.at) > cutoff) added[k] = m;
     return { added, removed: Array.isArray(j.removed) ? j.removed : [] };
 }
 async function saveSignupJournal(env, date, j) {
@@ -3275,6 +3292,72 @@ const openSlot = (playerSlots, slots) => playerSlots.find(x => (slots[x] || []).
 // 今天排好的時段存在 line_notice:<日期> = { slots: { '19:00': [playerId, ...] }, head: [playerId, ...] }
 // 再打「生通知」會保留已經排好（含重排過）的位置，只把新 +1 的人補進有空位的時段；「重新生通知」才全部重排。
 const noticeKey = date => `line_notice:${date}`;
+
+// === 一次清掉一天的報名 ===
+// 「今天全部取消」「明天全部取消」「清空名單」：誰都能用（韋伶 12-23 決定），但要 2 分鐘內有人回「確定」才清；
+// 清掉後 30 分鐘內打「復原名單」全部放回去。清今天的會一起清掉今天的通知和通知記的人頭卡點。只在群組裡有用。
+const CLEAR_ASK_RE = /^(?:可愛)?(?:球經)?(?:(今天|今日|明天)?(?:的)?(?:報名)?(?:名單)?全部(?:都)?取消(?:報名)?|(?:清空|清掉|清除)(今天|明天)?(?:的)?(?:報名)?名單|取消(今天|明天)(?:的)?全部(?:報名)?)$/;
+const CLEAR_YES_RE = /^(?:確定|確認|確定清空|確定清掉|確定取消)[!！]?$/; // 「好」「對」太常講，不算
+const CLEAR_UNDO_RE = /^(?:復原|恢復|還原)(?:今天|明天)?(?:的)?(?:報名)?名單$/;
+const CLEAR_PENDING_KEY = 'line_clear_pending';
+const CLEAR_UNDO_KEY = 'line_clear_undo';
+async function maybeClearList(env, groupId, compact) {
+    const ask = compact.match(CLEAR_ASK_RE);
+    const isUndo = CLEAR_UNDO_RE.test(compact);
+    const pending = await kvGetJson(env, CLEAR_PENDING_KEY, null);
+    const pendingLive = pending && Date.now() - Date.parse(pending.at) < 2 * 60 * 1000;
+    const isYes = pendingLive && CLEAR_YES_RE.test(compact);
+    if (!ask && !isUndo && !isYes) return null;
+    if (!groupId) return '清空或復原名單要在群組裡打，大家才看得到';
+    const today = taipeiToday();
+    if (ask) {
+        const word = (ask[1] || ask[2] || ask[3] || '今天') === '明天' ? '明天' : '今天';
+        const date = word === '明天' ? addDays(today, 1) : today;
+        const n = (await loadSignups(env, date)).length;
+        if (!n) return `${word}還沒有人報名，不用清`;
+        await env.BALL_KV.put(CLEAR_PENDING_KEY, JSON.stringify({ date, word, n, at: new Date().toISOString() }), { expirationTtl: 300 });
+        return `要清掉${word} ${n} 位的報名嗎？2 分鐘內回「確定」才會清${word === '今天' ? '（今天排好的通知和人頭卡記點也會一起取消）' : ''}，不清就不用理我`;
+    }
+    if (isYes) {
+        await env.BALL_KV.delete(CLEAR_PENDING_KEY);
+        const date = pending.date;
+        const word = date === today ? '今天' : '明天';
+        const entries = await loadSignups(env, date, false);
+        const backup = { date, at: new Date().toISOString(), entries: entries.map(({ key, date: _d, ...m }) => ({ key, meta: m })), notice: null, bans: [] };
+        await deleteSignupKeys(env, date, entries.map(e => e.key));
+        if (date === today) {
+            backup.notice = await kvGetJson(env, noticeKey(today), null);
+            if (backup.notice) await env.BALL_KV.delete(noticeKey(today));
+            const bans = await loadBanRecords(env);
+            const isNoticeBan = r => r.banDate === today && r.source === 'notice';
+            backup.bans = bans.filter(isNoticeBan);
+            if (backup.bans.length) await saveBanRecords(env, bans.filter(r => !isNoticeBan(r)));
+        }
+        await env.BALL_KV.put(CLEAR_UNDO_KEY, JSON.stringify(backup), { expirationTtl: 1800 });
+        const extra = backup.bans.length ? `，也取消了人頭卡記點：${[...new Set(backup.bans.map(r => shortName(r.playerLabel || cardOf(r.playerId))))].join('、')}` : '';
+        return `好，${word}的報名清掉了（${new Set(entries.map(signupKey)).size} 位）${extra}。打錯的話 30 分鐘內打「復原名單」就放回去`;
+    }
+    // 復原
+    const b = await kvGetJson(env, CLEAR_UNDO_KEY, null);
+    if (!b || Date.now() - Date.parse(b.at) > 30 * 60 * 1000) return '沒有可以復原的名單（只能復原 30 分鐘內清掉的）';
+    const j = await loadSignupJournal(env, b.date);
+    const now = new Date().toISOString();
+    for (const { key, meta } of b.entries) {
+        await env.BALL_KV.put(key, '', { metadata: meta, expirationTtl: SIGNUP_TTL });
+        j.removed = j.removed.filter(k => k !== key);
+        j.added[key] = { ...meta, jat: now };
+    }
+    await saveSignupJournal(env, b.date, j);
+    if (b.notice && !(await env.BALL_KV.get(noticeKey(b.date)))) await kvPutJson(env, noticeKey(b.date), b.notice);
+    if (b.bans && b.bans.length) {
+        const bans = await loadBanRecords(env);
+        for (const r of b.bans) if (!bans.some(x => x.id === r.id)) bans.push(r);
+        await saveBanRecords(env, bans);
+    }
+    await env.BALL_KV.delete(CLEAR_UNDO_KEY);
+    const word = b.date === today ? '今天' : b.date === addDays(today, 1) ? '明天' : b.date;
+    return `好，${word}的報名放回去了，${word}報名 ${(await loadSignups(env, b.date)).length} 人`;
+}
 
 function renderNotice(head, slots, courts = {}) {
     let notice = noticeHeader();
