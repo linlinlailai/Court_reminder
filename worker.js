@@ -280,6 +280,8 @@ async function maybeClubCommand(rawEnv, env, event) {
         if (DUP_RE.test(compact)) return await dupListText(rawEnv);
         const peek = await clubPeek(rawEnv, t);
         if (peek) return peek;
+        // 私訊直接打「生通知」：也只是預覽丹尼斯，不存不記點
+        if (/^(?:可愛)?(?:球經)?(?:(今天|明天)(?:的)?)?(重新生通知|生通知|產生通知|排通知|排名單)(今天|明天)?$/.test(compact)) return await clubPeek(rawEnv, '丹尼斯 ' + compact.replace(/^(?:可愛)?(?:球經)?/, ''));
         if (CLUB_MENU_RE.test(compact.replace(/[?？!！~～。]+$/, ''))) return clubMenuText() + '\n\n🔑 你是管理員：打「管理」看只有你能用的咒語';
         if (CLUB_LIST_RE.test(compact)) return await clubListText(rawEnv);
         if (AI_LIST_RE.test(compact)) return await aiListText(rawEnv);
@@ -492,7 +494,7 @@ const ADMIN_HELP_TEXT = '🔑 管理員咒語（只有你私訊我有用）\n\n'
     '• 重複的卡：看今天哪張卡在兩團以上都排了、是哪幾團哪個時段\n' +
     '• 團名 名單：看那團今天和明天誰報名（例如「UC 名單」「丹尼斯 名單」）\n' +
     '• 團名 通知：看那團今天排好的通知；「團名 狀況」兩個一起看（只看不改，群組裡看不到）\n' +
-    '• 團名 生通知：幫那團排今天的通知（跟在群組打一樣，會存、會記點）；「團名 生通知 明天」看明天的預覽，不存不記點\n\n' +
+    '• 團名 生通知：看那團今天會怎麼排；「團名 生通知 明天」看明天。都只是預覽，不存、不記點（私訊打「生通知」＝看丹尼斯的預覽）\n\n' +
     '【AI】\n' +
     '• AI名單：看哪些群組和哪些人開了 AI\n' +
     '• 開啟AI 名字／關閉AI 名字：名字可以是團名、丹尼斯，或某個人（他的私訊）\n' +
@@ -609,7 +611,7 @@ async function dupListText(rawEnv) {
 }
 
 // 韋伶私訊「UC 名單」「UC 通知」「丹尼斯 狀況」：不用在那個群組裡也能看那團今天、明天的報名和排好的通知（只看不改）
-const CLUB_PEEK_RE = /^(.+?)\s*(?:的)?\s*(今天|明天)?\s*(?:的)?\s*(名單|報名名單|報名|誰要打|通知|排的通知|狀況|情況|現況|生通知|產生通知|排通知|排名單)\s*(今天|明天)?[?？]?$/;
+const CLUB_PEEK_RE = /^(.+?)\s*(?:的)?\s*(今天|明天)?\s*(?:的)?\s*(名單|報名名單|報名|誰要打|通知|排的通知|狀況|情況|現況|重新生通知|生通知|產生通知|排通知|排名單)\s*(今天|明天)?[?？]?$/;
 async function clubPeek(rawEnv, text) {
     const m = String(text || '').trim().match(CLUB_PEEK_RE);
     if (!m) return null;
@@ -625,19 +627,15 @@ async function clubPeek(rawEnv, text) {
         env = clubEnv(rawEnv, c); label = c.name + (c.leftAt ? '（球經已經被移出這團）' : '');
     }
     const day = m[2] || m[4] || '';
-    if (/^(生通知|產生通知|排通知|排名單)$/.test(m[3])) {
-        if (day === '明天') {
-            // 明天的預覽：照現在報名明天的人排一次，什麼都不存、不記點
-            const dry = { ...env, BALL_KV: dryKV(env.BALL_KV) };
-            const sc = await buildScope(rawEnv, dry);
-            const r = await inScope({ ...sc, today: addDays(taipeiToday(), 1) }, () => buildNotice(dry));
-            const [notice, notes] = Array.isArray(r) ? r : [r, ''];
-            return [`👀 ${label} 明天的預覽（照現在報名明天的人排；沒存、沒記點，群組裡看不到）\n\n${notice}`, ...(notes ? [notes] : []), '明天在群組打「生通知」才是真的排（之後再 +1 的人也會排進去）'];
-        }
-        // 今天：跟在那團群組打「生通知」一樣（會存、人頭卡照規則記點），只是群組裡看不到這則
-        const r = await inScope(await buildScope(rawEnv, env), () => buildNotice(env));
-        const [notice, notes] = Array.isArray(r) ? r : [r, ''];
-        return [`✅ ${label} 今天的通知排好存起來了（跟在群組打「生通知」一樣，群組裡看不到這則；要發到群組請自己貼）\n\n${notice}`, ...(notes ? [notes] : [])];
+    if (/^(重新生通知|生通知|產生通知|排通知|排名單)$/.test(m[3])) {
+        // 韋伶私訊生通知只是預覽（debug 用）：照現在的報名排一次，什麼都不存、不記點
+        const tmr = day === '明天';
+        const dry = { ...env, BALL_KV: dryKV(env.BALL_KV) };
+        const sc = await buildScope(rawEnv, dry);
+        const r = await inScope(tmr ? { ...sc, today: addDays(taipeiToday(), 1) } : sc, () => buildNotice(dry, m[3] === '重新生通知'));
+        const [notice, rawNotes] = Array.isArray(r) ? r : [r, ''];
+        const notes = String(rawNotes || '').replace(/系統已自動把卡設成禁用/g, '真的排時會把卡設成禁用');
+        return [`👀 ${label} ${tmr ? '明天' : '今天'}的預覽（照現在${tmr ? '報名明天' : '報名'}的人排；只是給你看，沒存、沒記點，群組裡看不到）\n\n${notice}`, ...(notes ? [notes] : []), '真的要排，請在那團的群組打「生通知」' + (tmr ? '（明天再打）' : '')];
     }
     m[2] = day;
     const what = /通知/.test(m[3]) ? 'notice' : /狀況|情況|現況/.test(m[3]) ? 'both' : 'list';
