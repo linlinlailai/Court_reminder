@@ -2123,10 +2123,21 @@ const HELP_TEXT = '我是可愛球經 🏸 我會這些：\n' +
     '• 恢復成團：記回去\n' +
     '\n名字打中文名、英文名、綽號或卡號都可以，同音字也認得。打「全部功能」可以再看一次這張表（「功能」是簡短版）。有問題找韋伶～';
 
+// 搶到場地的回報：「800d」「730 D」「8:30D」「19:30 A」「搶到 20:00 A」「800d 730d」，時間後面接場地字母（大小寫都算）。
+// 不是報名、也不是要球經做什麼：不回、不交給 AI（韋伶 12-24：AI 曾把「830D」猜成 +1）
+const COURT_ITEM = '(?:(?:搶到|訂到|拿到|約到|搶)了?\\s*)?(?:\\d{1,2}[:：.]?\\d{2}|\\d{1,2}點半?)\\s*-?\\s*[A-Za-z](?![A-Za-z])\\s*場?';
+const COURT_REPORT_RE = new RegExp(`^${COURT_ITEM}(?:\\s*[,，、/\\s]\\s*${COURT_ITEM})*\\s*[!！~～。.]*$`);
+function isCourtReport(text) {
+    const t = String(text || '').normalize('NFKC').replace(new RegExp('@' + BOT_NAME + '\\s*', 'g'), '')
+        .replace(/[\u{1F000}-\u{1FFFF}\u2600-\u27BF\uFE0F]/gu, '').trim();
+    return !!t && !t.includes('\n') && COURT_REPORT_RE.test(t);
+}
+
 async function handleLineEvent(env, event) {
     const msg = event && event.message;
     if (!msg || msg.type !== 'text') return await handleLineEventCore(env, event);
     await rememberRecentChat(env, event);
+    if (isCourtReport(msg.text)) return null; // 搶場回報：安靜
     const aiToggle = await maybeToggleAi(env, event);
     if (aiToggle) return aiToggle;
     // @可愛球經，或開頭叫「球經」「可愛球經」（例如「球經今天幾個人」）都算在叫它
