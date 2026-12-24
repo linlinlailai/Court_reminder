@@ -3416,6 +3416,8 @@
                 if (playerStatus[p.id] || (isSelfHead(p) ? bannedBeforeToday(p) : activeBannedIds.has(p.id.slice(0, 7)))) continue;
                 let t = noticeSlotOf(p.id);
                 if (!t && fill1830 > 0) { t = AUTO_HEAD_SLOT; fill1830--; }
+                const fixedT = (GROUP.fixedSlots || {})[p.id.slice(0, 7)];
+                if (!t && fixedT && times.includes(fixedT) && (assignments[fixedT] || []).length < 4) t = fixedT;
                 if (!t) t = orderedTimes(times).find(x => x >= AUTO_FIRST_SLOT && (assignments[x] || []).length < 2);
                 if (!t) continue;
                 placePlayer(p.id, t);
@@ -5818,6 +5820,7 @@
                 if (c.firstPlayerSlot) GROUP.firstSlot = AUTO_FIRST_SLOT = c.firstPlayerSlot;
                 if (Array.isArray(c.slotOrder)) GROUP.slotOrder = c.slotOrder;
                 if (c.slotCourts && typeof c.slotCourts === 'object') GROUP.slotCourts = c.slotCourts;
+                if (c.fixedSlots && typeof c.fixedSlots === 'object') GROUP.fixedSlots = c.fixedSlots;
                 GROUP.headPick2 = c.headAuto !== false && c.headCount === 2 && (c.headPerSlot || 2) === 2;
                 if (!CLUB_CODE && c.clubQuestion) CLUB_QUESTION = c.clubQuestion;
                 if (!CLUB_CODE && Array.isArray(c.clubChoices) && c.clubChoices.length) CLUB_CHOICES.splice(0, CLUB_CHOICES.length, ...c.clubChoices);

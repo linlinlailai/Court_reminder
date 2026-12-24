@@ -80,6 +80,7 @@
             <label>幾點開始打電話約場地<input type="text" id="bookingTime" placeholder="14:00"></label>
             <label>場地預約順序<input type="text" id="courtOrder" placeholder="ABCD"></label>
             <label class="full">時段 <small>（用逗號隔開。照打電話訂場的順序寫，通知就照這個順序排；後面可以加場地，例如 20:00C, 19:30C, 20:30C, 19:00C）</small><input type="text" id="times" placeholder="19:00, 19:30, 20:00, 20:30"></label>
+            <label class="full">每人固定時段 <small>（一行一個時段，時間後面寫固定的人，名字或卡號都可以，例如「20:00 簡永達 韓嘉祺」。寫在這裡的人 +1 就排到自己的時段；沒寫的人照上面時段的順序補空位；固定的人沒 +1 就不排。不用就留空）</small><textarea id="fixedSlots" style="min-height:90px" placeholder="20:00 簡永達 韓嘉祺&#10;19:30 吳如瓊 嚴友志"></textarea></label>
             <label class="full check"><input type="checkbox" id="headAuto"> 每天自動排人頭卡 <small>（不勾＝平常不排，要排的時候在群組跟球經說，例如「排8個人頭 從19:00開始 一個時段排3個」）</small></label>
             <label>每天人頭卡幾張 <small>（勾了每天自動排才會用到；哪天要不一樣在群組說就好）</small><input type="number" id="headCount" min="0" max="20"></label>
             <label>人頭卡一個時段排幾張 <small>（1 到 4）</small><input type="number" id="headPerSlot" min="1" max="4"></label>
@@ -195,8 +196,42 @@
         return String(s || '').split(/[,，、\s]+/).map(x => x.trim()).filter(Boolean);
     }
 
+    // 每人固定時段：{ 卡號: 時間 } ⇄ 「20:00 簡永達 韓嘉祺」一行一個時段
+    let fixedSaved = {};
+    function playerName(card) {
+        const p = players.find(x => x.card.toUpperCase() === card);
+        return p ? (p.fullName || p.zh || p.en || card) : card;
+    }
+    function showFixed() {
+        const by = {};
+        Object.entries(fixedSaved).forEach(([card, t]) => { (by[t] = by[t] || []).push(playerName(card)); });
+        const tv = String($('times').value).split(/[,，、\n]+/).map(x => (x.normalize('NFKC').match(/^(\d{1,2}):?(\d{2})/) || []).slice(1)).filter(m => m.length).map(m => `${m[0].padStart(2, '0')}:${m[1]}`);
+        const order = [...tv.filter(t => by[t]), ...Object.keys(by).filter(t => !tv.includes(t)).sort()];
+        $('fixedSlots').value = order.map(t => `${t} ${by[t].join(' ')}`).join('\n');
+    }
+    function readFixed(errs, plain) {
+        const out = {};
+        const key = s => String(s || '').normalize('NFKC').replace(/\s+/g, '').toLowerCase();
+        String($('fixedSlots').value).split('\n').map(x => x.trim()).filter(Boolean).forEach(line => {
+            const m = line.normalize('NFKC').match(/^(\d{1,2}):?(\d{2})\s*-?\s*[A-Za-z]?(?=\s|$)\s*(.*)$/);
+            if (!m) { errs.push(`固定時段「${line}」開頭要是時間，例如 20:00 簡永達 韓嘉祺`); return; }
+            const t = `${m[1].padStart(2, '0')}:${m[2]}`;
+            if (plain.length && !plain.includes(t)) { errs.push(`固定時段 ${t} 不在上面的時段裡`); return; }
+            m[3].split(/[\s,，、]+/).filter(Boolean).forEach(w => {
+                const k = key(w);
+                const hit = players.filter(p => p.card && (key(p.card) === k || key(p.fullName) === k || key(p.zh) === k || key(p.en) === k || String(p.nick || '').split(/[,，、]/).some(n => n.trim() && key(n) === k)));
+                if (hit.length !== 1) { errs.push(hit.length ? `固定時段「${w}」名單裡有不只一位，請改寫全名或卡號` : `固定時段「${w}」名單裡找不到，請先加到下面的名單`); return; }
+                const card = hit[0].card.toUpperCase();
+                if (out[card] && out[card] !== t) errs.push(`${w} 寫在兩個時段裡`);
+                out[card] = t;
+            });
+        });
+        return out;
+    }
+
     function fillConfig(c, pwSet) {
         if (pwSet !== undefined) hasPw = !!pwSet;
+        fixedSaved = c.fixedSlots || {};
         const set = (id, v) => { $(id).value = v == null ? '' : v; };
         ['groupName', 'organizerName', 'venuePhone', 'bookingTime', 'courtOrder', 'headCardSlot', 'firstPlayerSlot', 'noticeHeader', 'clubQuestion'].forEach(k => set(k, c[k]));
         set('headPerSlot', c.headPerSlot || 2);
@@ -206,6 +241,7 @@
         const order = (c.slotOrder && c.slotOrder.length) ? c.slotOrder : (c.times || []);
         set('times', order.map(x => x + ((c.slotCourts || {})[x] || '')).join(', '));
         set('clubChoices', (c.clubChoices || []).join(', '));
+        showFixed();
         if (!c.venuePhone) set('venuePhone', '03-560-1068'); // 台元的電話，大家都在台元打
         if (!c.clubQuestion && !(c.clubChoices || []).length) set('clubQuestion', '團主是誰？');
         // 已經設好、而且沒有選項＝直接打密碼
@@ -277,6 +313,7 @@
         });
         if (c.headCardSlot && plain.length && !plain.includes(c.headCardSlot)) errs.push('人頭卡時段要在時段清單裡');
         if (c.firstPlayerSlot && plain.length && !plain.includes(c.firstPlayerSlot)) errs.push('報名開始的時段要在時段清單裡');
+        c.fixedSlots = readFixed(errs, plain);
         return errs;
     }
 
@@ -413,6 +450,7 @@
             const rr = await (await fetch(api('/roster'))).json();
             players = (rr.players || []).map(fromEntry);
             renderPlayers();
+            showFixed();
             const site = location.origin + location.pathname.replace(/[^/]*$/, '') + '?g=' + CLUB_CODE;
             $('siteLink').textContent = site;
             $('siteAnchor').href = 'index.html?g=' + CLUB_CODE;

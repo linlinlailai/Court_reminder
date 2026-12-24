@@ -88,6 +88,7 @@ const DEFAULT_GROUP_CONFIG = {
     noticeHeader: '',                   // 通知開頭整段自訂（空白＝用上面三項組）
     times: ['18:00', '18:30', '19:00', '19:30', '20:00', '20:30'],
     slotOrder: [],                      // 別的球團：照打電話訂場的順序排時段（空白＝照時間先後）；通知照這個順序列，報名的人也照這個順序填
+    fixedSlots: {},                     // 別的球團：每人固定時段 { 卡號: 'HH:MM' }，+1 了就排進自己的時段
     slotCourts: {},                     // 別的球團：每個時段訂哪個場地，例如 { '20:00': 'C' }，通知時段後面會寫
     headCardSlot: '18:30',              // 人頭卡排的時段
     firstPlayerSlot: '19:00',           // 報名的人從這個時段開始排
@@ -107,7 +108,7 @@ const TIME_RE = /^\d{2}:\d{2}$/;
 const CARD_ONLY_RE = /^[A-Z]{2}[0-9A-Z]{5}$/;
 
 function normalizeGroupConfig(raw, base) {
-    const c = { ...base, times: [...base.times], slotOrder: [...(base.slotOrder || [])], slotCourts: { ...(base.slotCourts || {}) }, adminCards: [...base.adminCards], clubChoices: [...base.clubChoices] };
+    const c = { ...base, times: [...base.times], slotOrder: [...(base.slotOrder || [])], slotCourts: { ...(base.slotCourts || {}) }, fixedSlots: { ...(base.fixedSlots || {}) }, adminCards: [...base.adminCards], clubChoices: [...base.clubChoices] };
     const src = raw && typeof raw === 'object' ? raw : {};
     const str = (k, max = 80) => { if (typeof src[k] === 'string') c[k] = src[k].trim().slice(0, max); };
     ['groupName', 'organizerName', 'venuePhone', 'courtOrder', 'clubQuestion'].forEach(k => str(k));
@@ -140,6 +141,14 @@ function normalizeGroupConfig(raw, base) {
     c.slotOrder = c.slotOrder.filter(x => c.times.includes(x));
     if (c.slotOrder.length) c.slotOrder.push(...c.times.filter(x => !c.slotOrder.includes(x)));
     for (const k of Object.keys(c.slotCourts)) if (!c.times.includes(k)) delete c.slotCourts[k];
+    if (src.fixedSlots && typeof src.fixedSlots === 'object') {
+        c.fixedSlots = {};
+        for (const [k, v] of Object.entries(src.fixedSlots).slice(0, 200)) {
+            const card = String(k).trim().toUpperCase();
+            if (CARD_ONLY_RE.test(card) && TIME_RE.test(String(v))) c.fixedSlots[card] = String(v);
+        }
+    }
+    for (const k of Object.keys(c.fixedSlots)) if (!c.times.includes(c.fixedSlots[k])) delete c.fixedSlots[k];
     if (Array.isArray(src.adminCards)) c.adminCards = src.adminCards.map(x => String(x).trim().toUpperCase()).filter(x => CARD_ONLY_RE.test(x)).slice(0, 10);
     if (Array.isArray(src.clubChoices)) c.clubChoices = src.clubChoices.map(x => String(x).trim().slice(0, 20)).filter(Boolean).slice(0, 12);
     const hc = Number(src.headCount);
@@ -3664,6 +3673,37 @@ function orderedSlots(list) {
     return [...list].sort((a, b) => at(a) - at(b) || a.localeCompare(b));
 }
 
+// 別的球團設了每人固定時段：+1 的人先排進自己的時段。
+// 自己的時段已經兩位、其中有「沒固定在這裡、也沒自己改過時間」的人，就請他讓到別的空位。
+function fixedSlotOf(p, playerSlots) {
+    const t = (cfg().fixedSlots || {})[cardOf(p.id)];
+    return t && playerSlots.includes(t) ? t : null;
+}
+function placeNewPlayer(p, playerSlots, slots, pinned = []) {
+    const fx = cfg().fixedSlots || {};
+    const f = fixedSlotOf(p, playerSlots);
+    if (f) {
+        const cur = slots[f] || [];
+        if (cur.length >= 2 && cur.length % 2 === 0 && cur.length < MAX_PER_SLOT) {
+            const guest = cur.find(id => fx[cardOf(id)] !== f && !pinned.includes(id));
+            const to = guest && openSlot(playerSlots.filter(x => x !== f), slots);
+            if (to) {
+                slots[f] = cur.filter(x => x !== guest);
+                (slots[to] = slots[to] || []).push(guest);
+            }
+        }
+        if ((slots[f] || []).length < MAX_PER_SLOT) { (slots[f] = slots[f] || []).push(p.id); return f; }
+    }
+    const t = openSlot(playerSlots, slots);
+    if (t) (slots[t] = slots[t] || []).push(p.id);
+    return t;
+}
+// 有固定時段的人先排，別人再補空位
+function fixedFirst(list, playerSlots) {
+    if (!Object.keys(cfg().fixedSlots || {}).length) return list;
+    return [...list.filter(p => fixedSlotOf(p, playerSlots)), ...list.filter(p => !fixedSlotOf(p, playerSlots))];
+}
+
 function renderNotice(head, slots, courts = {}) {
     let notice = noticeHeader();
     const all = { ...slots };
@@ -3757,10 +3797,10 @@ async function buildNotice(env, fresh = false) {
         slots[t].forEach(id => placed.add(id));
     }
     const overflow = [];
-    for (const p of toPlace) {
+    for (const p of fixedFirst(toPlace, playerSlots)) {
         if (placed.has(p.id)) continue;
-        const t = openSlot(playerSlots, slots);
-        if (t) { slots[t].push(p.id); placed.add(p.id); } else overflow.push(p);
+        const t = placeNewPlayer(p, playerSlots, slots, (prev && prev.pinned) || []);
+        if (t) placed.add(p.id); else overflow.push(p);
     }
     const head = pair.map(p => p.id);
     await kvPutJson(env, noticeKey(today), { slots, head, pinned: (prev && prev.pinned) || [] });
@@ -4008,10 +4048,10 @@ async function buildMultiHeadNotice(env, c) {
         keep.forEach(id => placed.add(id));
     }
     const overflow = [];
-    for (const p of toPlace) {
+    for (const p of fixedFirst(toPlace, playerSlots)) {
         if (placed.has(p.id)) continue;
-        const t = openSlot(playerSlots, slots);
-        if (t) { (slots[t] = slots[t] || []).push(p.id); placed.add(p.id); } else overflow.push(p);
+        const t = placeNewPlayer(p, playerSlots, slots, [...placedHeads.map(x => x.id), ...((prev && prev.pinned) || [])]);
+        if (t) placed.add(p.id); else overflow.push(p);
     }
     const multiHead = placedHeads.map(p => p.id);
     const pinned = [...new Set([...multiHead, ...((prev && prev.pinned) || []).filter(id => placed.has(id))])];
@@ -4285,9 +4325,8 @@ async function buildFromManual(env, prev, players, times, signups, selfHead, isB
         if (listed.has(cardOf(p.id)) || s.at <= prev.at) continue; // 貼名單之前就 +1 的，照名單（沒列上就是被換掉了）
         if (p.headCard && !selfHead(p)) continue;
         if (isBanned(p)) { skipped.push(p.label); continue; }
-        const t = openSlot(playerSlots, slots);
+        const t = placeNewPlayer(p, playerSlots, slots, Object.values(prev.slots).flat()) // 貼的名單上的人不讓位;
         if (!t) { overflow.push(p.label); continue; }
-        (slots[t] = slots[t] || []).push(p.id);
         listed.add(cardOf(p.id));
         added.push(`${p.label}（${t}）`);
     }
