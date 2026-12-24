@@ -1436,7 +1436,7 @@ async function handleLineWebhook(request, env, ctx) {
 // 私訊：已經配對成球員的人照舊動主群組的資料（例如私訊幫自己 +1）；還不認得的人放在他自己的一份（dm:<userId>:），怎麼試都不會動到真的。
 // LINE 帳號↔球員的配對、名字、頭像、AI 開關和用量是全部共用的。
 const KV_MAIN_GROUP = 'line_main_group';
-const SCOPED_KEY_RE = /^(line_resched_pending:|line_clear_|line_signup:|line_signup_journal:|line_notice:|line_nogame:|line_plus_pending:|ban_records$|line_stickers$|line_extra_players$|line_eng_pending$)/;
+const SCOPED_KEY_RE = /^(line_addp_pending:|line_resched_pending:|line_clear_|line_signup:|line_signup_journal:|line_notice:|line_nogame:|line_plus_pending:|ban_records$|line_stickers$|line_extra_players$|line_eng_pending$)/;
 // 預覽用：寫入只留在記憶體裡，不會真的存到 KV（不存通知、不記點）
 function dryKV(kv) {
     const mem = new Map();
@@ -1681,7 +1681,7 @@ function withExtraPlayers(players) {
     if (!players.length && !scope().club) return players; // 讀不到網站時不要只剩新球員
     const have = new Set(players.map(p => cardOf(p.id)));
     const extra = currentExtras().filter(p => p && p.id && !have.has(cardOf(p.id)))
-        .map(p => ({ id: p.id, label: p.label, headCard: false, nicks: [], extra: true }));
+        .map(p => ({ id: p.id, label: p.label, headCard: false, nicks: String(p.nick || '').split(/[,，、]/).map(x => x.trim()).filter(Boolean), extra: true }));
     return [...players, ...extra];
 }
 
@@ -1996,6 +1996,7 @@ function clubTopicText(key) {
             '• 名單、今天有誰：看誰報名；明天名單：看明天的\n' +
             '• 今天全部取消、明天全部取消：清掉一整天（要回「確定」，30 分鐘內「復原名單」）\n' +
             '• 今天有成團嗎：4 個人以上就成團\n' +
+            '• 名單上沒有的新球員：「加入球員 CK55677 朋佳佳 佳佳 193」（卡號 全名 要叫的名字 身分證末三碼），少了什麼我會問\n' +
             '• 第一次用先打「我是 自己的名字」，我才認得你',
         notice: '📝 排名單說明\n' +
             '• 生通知：照報名排好搶場地名單，誰都可以打；後來有人 +1 再打一次會補進去\n' +
@@ -2079,6 +2080,7 @@ const HELP_TEXT = '我是可愛球經 🏸 我會這些：\n' +
     '• 排到的時間不行：說「這時間我不行」「要更晚」或「7:30可以」，我幫你換（14:00 後換的，記得在時段前一小時打給場館改）\n' +
     '• 幫別人排時間：「Roger 改 20:00」「把富翔換到7:30」「20:00 Roger」「7點半 冠勳 友志」，還沒排進去的也可以直接排；一個時段最多 4 位（租兩面），單數的時段會從後面找人往前補，補不了我會提醒；一次改好幾個人可以用逗號或換行分開，例如「Roger 改 7:00，顯德 改 7:30」\n' +
     '• 直接貼改好的名單（時段＋卡號），我會照那份排\n' +
+    '• 名單上沒有的新球員：「加入球員 CK55677 朋佳佳 佳佳 193」（卡號 全名 要叫的名字 身分證末三碼），少了什麼我會問，誰都可以加\n' +
     '• 生明天通知：先排明天的通知，過了半夜就照這份排（人頭卡明天有人打「生通知」才記點）；「明天通知」看明天排好的；今天和明天都排到的人改時間，我會問改哪天，也可以直接打「明天 Roger 改 20:00」\n' +
     '\n【記點】\n' +
     '• 記點 名字（或禁用 名字）：今天起禁用，第 8 天可再用（可加日期，例如「記點 裕生 12/21」）\n' +
@@ -2514,6 +2516,9 @@ async function handleLineEventCore(env, event) {
         if (tmrAsk === 'fresh' && !scope().club && !(await isAdmin(env, userId))) return `只有${await adminName()}可以重新生通知`;
         return await buildTomorrowNotice(env, tmrAsk === 'fresh');
     }
+    // 「加入球員 CK55677 朋佳佳 佳佳 193」：加進名單；少了什麼就問，回了再加
+    const addReply = await maybeAddPlayer(env, groupId, userId, text);
+    if (addReply) return addReply;
     // 回答「改今天還是明天？」
     const whichDay = userId && compact.match(/^(?:改)?(今天|明天)(?:的)?(?:啦|喔|哦|!|！)?$/);
     if (whichDay) {
@@ -3418,6 +3423,79 @@ const openSlot = (playerSlots, slots) => playerSlots.find(x => (slots[x] || []).
 // 今天排好的時段存在 line_notice:<日期> = { slots: { '19:00': [playerId, ...] }, head: [playerId, ...] }
 // 再打「生通知」會保留已經排好（含重排過）的位置，只把新 +1 的人補進有空位的時段；「重新生通知」才全部重排。
 const noticeKey = date => `line_notice:${date}`;
+
+// === 群組加新球員（韋伶 12-24）：「加入球員 CK55677 朋佳佳 佳佳 193」 ===
+// 別團加進那團的名單（跟設定頁一樣）；丹尼斯加到網站名單的板凳（line_extra_players）
+const MAIN_ADD_PLAYER_ADMIN_ONLY = false; // 韋伶 12-24：丹尼斯也大家都能用
+const ADD_PLAYER_RE = /^(?:加入球員|新增球員|加球員|新球員|加入名單|加進名單|新增名單)\s*[:：]?\s*([\s\S]*)$/;
+const addPendingKey = userId => `line_addp_pending:${userId}`;
+function parsePlayerParts(body, into = {}) {
+    const out = { ...into };
+    const norm = String(body || '').normalize('NFKC').trim();
+    for (let tok of norm.split(/[\s,，、／/]+/).filter(Boolean)) {
+        const cm = tok.match(/^([A-Za-z]{2}[0-9A-Za-z]{5})(.*)$/);
+        if (cm && /\d/.test(cm[1])) { out.card = cm[1].toUpperCase(); tok = cm[2]; if (!tok) continue; }
+        const dm = tok.match(/^([\u4e00-\u9fff]*)(\d{3})$/);
+        if (dm) { out.last3 = dm[2]; tok = dm[1]; if (!tok) continue; }
+        if (/^(沒有|無|没有|不知道|沒)$/.test(tok)) { out.last3 = ''; continue; }
+        if (/^[\u4e00-\u9fff]{2,4}$/.test(tok)) {
+            if (!out.full && tok.length >= 3) out.full = tok;
+            else if (!out.short) out.short = tok;
+            else if (!out.full) out.full = tok;
+            continue;
+        }
+        if (/^[A-Za-z][A-Za-z.'-]{0,15}$/.test(tok) && !out.eng) out.eng = tok;
+    }
+    return out;
+}
+async function maybeAddPlayer(env, groupId, userId, text) {
+    if (!groupId || !userId) return null;
+    const t = String(text || '').replace(/@可愛球經\s*/g, '').trim();
+    const m = t.match(ADD_PLAYER_RE);
+    let parts;
+    if (m) {
+        parts = parsePlayerParts(m[1]);
+    } else {
+        const pend = await kvGetJson(env, addPendingKey(userId), null);
+        if (!pend || Date.now() - Date.parse(pend.at) > 10 * 60 * 1000) return null;
+        if (/^(算了|取消|不用了|不加了|不用)$/.test(t)) { await env.BALL_KV.delete(addPendingKey(userId)); return '好，不加了'; }
+        if (t.length > 40 || /[+＋\-－]\s*[0-9１-９]/.test(t)) return null; // 其他指令照常
+        if (!/[A-Za-z]{2}[0-9A-Za-z]{5}|\d{3}|沒有/.test(t) && /名單|通知|打球|報名|取消|改|記點|禁用|謝|好|哈|嗎|吧|呢|啦|喔|耶|嗯/.test(t)) return null;
+        parts = parsePlayerParts(t, pend.parts);
+        if (JSON.stringify(parts) === JSON.stringify(pend.parts)) return null; // 這句跟加球員無關
+    }
+    if (!scope().club && MAIN_ADD_PLAYER_ADMIN_ONLY && !(await isAdmin(env, userId))) return `只有${await adminName()}可以加新球員，請跟${await adminName()}說`;
+    const players = await loadSitePlayers();
+    const had = parts.card && players.find(p => cardOf(p.id) === parts.card);
+    if (had) { await env.BALL_KV.delete(addPendingKey(userId)); return `${parts.card} 已經在名單上了：${had.label}`; }
+    const missing = [];
+    if (!parts.card) missing.push('卡號（例如 CK55677）');
+    if (!parts.full) missing.push('全名（例如 朋佳佳）');
+    if (parts.last3 === undefined) missing.push('身分證末三碼（沒有就回「沒有」）');
+    if (missing.length) {
+        await env.BALL_KV.put(addPendingKey(userId), JSON.stringify({ parts, at: new Date().toISOString() }), { expirationTtl: 900 });
+        const got = [parts.card, parts.full, parts.short, parts.last3].filter(Boolean).join(' ');
+        return `要加新球員，還差${missing.join('、')}，回我就好${got ? `\n目前有：${got}` : ''}\n完整的寫法：加入球員 CK55677 朋佳佳 佳佳 193（卡號 全名 要叫的名字 身分證末三碼）\n不加了打「算了」`;
+    }
+    await env.BALL_KV.delete(addPendingKey(userId));
+    const short = parts.short || (parts.full.length >= 3 ? parts.full.slice(1) : parts.full);
+    const label = parts.eng ? `${short} ${parts.eng}` : short;
+    const id = `${parts.card}${parts.full}${parts.last3 || ''}`;
+    if (scope().club) {
+        const roster = await kvGetJson(env, ROSTER_KV_KEY, []);
+        const entry = normalizeRosterEntry({ id, label });
+        if (!entry) return '這筆資料格式不對，請再打一次，例如：加入球員 CK55677 朋佳佳 佳佳 193';
+        roster.push(entry);
+        await kvPutJson(env, ROSTER_KV_KEY, roster);
+        if (scope().roster) scope().roster.push(entry);
+    } else {
+        const extras = await kvGetJson(env, KV_EXTRA_PLAYERS, []);
+        extras.push({ id, label, at: new Date().toISOString() });
+        await kvPutJson(env, KV_EXTRA_PLAYERS, extras);
+        EXTRA_PLAYERS = extras;
+    }
+    return `已加入名單：${label}（${id}）\n之後打「${short}+1」就可以報名`;
+}
 
 // 「生明天通知」「明天生通知」「排明天名單」→ 'make'；「重新生明天通知」→ 'fresh'；「明天通知」「明天的通知」→ 'show'
 function tomorrowNoticeAsk(compact) {
