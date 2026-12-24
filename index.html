@@ -3020,13 +3020,22 @@
             if (typeof updateSignupChips === 'function') updateSignupChips();
         }
 
+        // 別的球團設了打電話訂場的順序：時段照那個順序（沒設＝照時間先後）
+        function orderedTimes(list) {
+            const o = GROUP.slotOrder || [];
+            if (!o.length) return list;
+            const at = t => (o.includes(t) ? o.indexOf(t) : 99);
+            return [...list].sort((a, b) => at(a) - at(b) || a.localeCompare(b));
+        }
+
         // 更新輸出訊息
         function updateOutput() {
             let message = GROUP.noticeHeader + "\n";
-            const sortedTimes = Object.keys(assignments).sort();
+            const sortedTimes = orderedTimes(Object.keys(assignments).sort());
             sortedTimes.forEach(time => {
                 if (assignments[time] && assignments[time].length > 0) {
-                    message += time + (slotCourts[time] ? ' ' + slotCourts[time] : '') + "\n";
+                    const court = slotCourts[time] || (GROUP.slotCourts || {})[time];
+                    message += time + (court ? ' ' + court : '') + "\n";
                     assignments[time].forEach(playerId => {
                         message += playerId + "\n";
                     });
@@ -3407,7 +3416,7 @@
                 if (playerStatus[p.id] || (isSelfHead(p) ? bannedBeforeToday(p) : activeBannedIds.has(p.id.slice(0, 7)))) continue;
                 let t = noticeSlotOf(p.id);
                 if (!t && fill1830 > 0) { t = AUTO_HEAD_SLOT; fill1830--; }
-                if (!t) t = times.find(x => x >= AUTO_FIRST_SLOT && (assignments[x] || []).length < 2);
+                if (!t) t = orderedTimes(times).find(x => x >= AUTO_FIRST_SLOT && (assignments[x] || []).length < 2);
                 if (!t) continue;
                 placePlayer(p.id, t);
                 changed = true;
@@ -5807,6 +5816,8 @@
                 if (Number.isInteger(c.banDays)) GROUP.banDays = c.banDays;
                 if (c.headCardSlot) GROUP.headSlot = AUTO_HEAD_SLOT = c.headCardSlot;
                 if (c.firstPlayerSlot) GROUP.firstSlot = AUTO_FIRST_SLOT = c.firstPlayerSlot;
+                if (Array.isArray(c.slotOrder)) GROUP.slotOrder = c.slotOrder;
+                if (c.slotCourts && typeof c.slotCourts === 'object') GROUP.slotCourts = c.slotCourts;
                 GROUP.headPick2 = c.headAuto !== false && c.headCount === 2 && (c.headPerSlot || 2) === 2;
                 if (!CLUB_CODE && c.clubQuestion) CLUB_QUESTION = c.clubQuestion;
                 if (!CLUB_CODE && Array.isArray(c.clubChoices) && c.clubChoices.length) CLUB_CHOICES.splice(0, CLUB_CHOICES.length, ...c.clubChoices);

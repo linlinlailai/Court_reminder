@@ -87,6 +87,8 @@ const DEFAULT_GROUP_CONFIG = {
     courtOrder: 'ABCD',                 // 場地預約順序
     noticeHeader: '',                   // 通知開頭整段自訂（空白＝用上面三項組）
     times: ['18:00', '18:30', '19:00', '19:30', '20:00', '20:30'],
+    slotOrder: [],                      // 別的球團：照打電話訂場的順序排時段（空白＝照時間先後）；通知照這個順序列，報名的人也照這個順序填
+    slotCourts: {},                     // 別的球團：每個時段訂哪個場地，例如 { '20:00': 'C' }，通知時段後面會寫
     headCardSlot: '18:30',              // 人頭卡排的時段
     firstPlayerSlot: '19:00',           // 報名的人從這個時段開始排
     banDays: 8,                         // 禁用日 + 幾天 = 可使用日
@@ -105,7 +107,7 @@ const TIME_RE = /^\d{2}:\d{2}$/;
 const CARD_ONLY_RE = /^[A-Z]{2}[0-9A-Z]{5}$/;
 
 function normalizeGroupConfig(raw, base) {
-    const c = { ...base, times: [...base.times], adminCards: [...base.adminCards], clubChoices: [...base.clubChoices] };
+    const c = { ...base, times: [...base.times], slotOrder: [...(base.slotOrder || [])], slotCourts: { ...(base.slotCourts || {}) }, adminCards: [...base.adminCards], clubChoices: [...base.clubChoices] };
     const src = raw && typeof raw === 'object' ? raw : {};
     const str = (k, max = 80) => { if (typeof src[k] === 'string') c[k] = src[k].trim().slice(0, max); };
     ['groupName', 'organizerName', 'venuePhone', 'courtOrder', 'clubQuestion'].forEach(k => str(k));
@@ -113,10 +115,31 @@ function normalizeGroupConfig(raw, base) {
     for (const k of ['bookingTime', 'headCardSlot', 'firstPlayerSlot']) {
         if (typeof src[k] === 'string' && TIME_RE.test(src[k].trim())) c[k] = src[k].trim();
     }
-    if (Array.isArray(src.times)) {
-        const t = [...new Set(src.times.map(x => String(x).trim()).filter(x => TIME_RE.test(x)))].sort();
-        if (t.length) c.times = t.slice(0, 12);
+    if (Array.isArray(src.slotOrder)) c.slotOrder = [...new Set(src.slotOrder.map(x => String(x).trim()).filter(x => TIME_RE.test(x)))];
+    if (src.slotCourts && typeof src.slotCourts === 'object') {
+        c.slotCourts = {};
+        for (const [k, v] of Object.entries(src.slotCourts)) if (TIME_RE.test(k) && /^[A-Za-z]$/.test(String(v))) c.slotCourts[k] = String(v).toUpperCase();
     }
+    if (Array.isArray(src.times)) {
+        // 時段可以照打電話訂場的順序寫，後面可以加場地：「20:00C, 19:30C, 20:30C, 19:00C」
+        const order = [], courts = {};
+        for (const x of src.times) {
+            const m = String(x).normalize('NFKC').trim().match(/^(\d{1,2}):?(\d{2})\s*-?\s*([A-Za-z])?$/);
+            if (!m || Number(m[1]) > 23 || Number(m[2]) > 59) continue;
+            const tm = `${m[1].padStart(2, '0')}:${m[2]}`;
+            if (!order.includes(tm)) order.push(tm);
+            if (m[3]) courts[tm] = m[3].toUpperCase();
+        }
+        if (order.length) {
+            c.times = [...order].sort().slice(0, 12);
+            const inOrder = order.slice(0, 12);
+            if (inOrder.join() !== c.times.join()) c.slotOrder = inOrder;
+            if (Object.keys(courts).length) c.slotCourts = courts;
+        }
+    }
+    c.slotOrder = c.slotOrder.filter(x => c.times.includes(x));
+    if (c.slotOrder.length) c.slotOrder.push(...c.times.filter(x => !c.slotOrder.includes(x)));
+    for (const k of Object.keys(c.slotCourts)) if (!c.times.includes(k)) delete c.slotCourts[k];
     if (Array.isArray(src.adminCards)) c.adminCards = src.adminCards.map(x => String(x).trim().toUpperCase()).filter(x => CARD_ONLY_RE.test(x)).slice(0, 10);
     if (Array.isArray(src.clubChoices)) c.clubChoices = src.clubChoices.map(x => String(x).trim().slice(0, 20)).filter(Boolean).slice(0, 12);
     const hc = Number(src.headCount);
@@ -3633,11 +3656,23 @@ async function maybeClearList(env, groupId, compact) {
     return `好，${word}的報名放回去了，${word}報名 ${(await loadSignups(env, b.date)).length} 人`;
 }
 
+// 別的球團設了打電話訂場的順序：時段照那個順序（沒設＝照時間先後）
+function orderedSlots(list) {
+    const o = cfg().slotOrder || [];
+    if (!o.length) return list;
+    const at = t => (o.includes(t) ? o.indexOf(t) : 99);
+    return [...list].sort((a, b) => at(a) - at(b) || a.localeCompare(b));
+}
+
 function renderNotice(head, slots, courts = {}) {
     let notice = noticeHeader();
     const all = { ...slots };
     if (head.length) all[cfg().headCardSlot] = [...head, ...(slots[cfg().headCardSlot] || [])];
-    for (const t of Object.keys(all).sort()) if (all[t].length) notice += `\n${t}${courts[t] ? ' ' + courts[t] : ''}\n` + all[t].join('\n');
+    const fixed = cfg().slotCourts || {};
+    for (const t of orderedSlots(Object.keys(all).sort())) if (all[t].length) {
+        const ct = courts[t] || fixed[t];
+        notice += `\n${t}${ct ? ' ' + ct : ''}\n` + all[t].join('\n');
+    }
     return notice;
 }
 
@@ -3697,7 +3732,7 @@ async function buildNotice(env, fresh = false) {
     const headSigned = order.filter(p => !plays(p)); // 別人幫人頭卡 +1：不算，本人 +1 才排
 
     // 保留之前排好的位置（已取消或被禁用的拿掉），新的人補進最早有空位的時段
-    const playerSlots = times.filter(t => t >= cfg().firstPlayerSlot);
+    const playerSlots = orderedSlots(times.filter(t => t >= cfg().firstPlayerSlot));
     const prev = fresh ? null : await kvGetJson(env, noticeKey(today), null);
     const want = new Set(toPlace.map(p => p.id));
     const slots = {};
@@ -3963,7 +3998,7 @@ async function buildMultiHeadNotice(env, c) {
     const skippedBanned = order.filter(p => plays(p) && isBanned(p));
     const toPlace = order.filter(p => plays(p) && !isBanned(p));
     const headSigned = order.filter(p => !plays(p));
-    const playerSlots = times.filter(t => t >= cfg().firstPlayerSlot);
+    const playerSlots = orderedSlots(times.filter(t => t >= cfg().firstPlayerSlot));
     const prev = fresh ? null : savedNotice;
     const want = new Set(toPlace.map(p => p.id));
     const placed = new Set();
@@ -4242,7 +4277,7 @@ async function buildFromManual(env, prev, players, times, signups, selfHead, isB
     const slots = {};
     for (const t of Object.keys(prev.slots)) slots[t] = [...prev.slots[t]];
     const listed = new Set(Object.values(slots).flat().map(cardOf));
-    const playerSlots = times.filter(t => t >= cfg().firstPlayerSlot);
+    const playerSlots = orderedSlots(times.filter(t => t >= cfg().firstPlayerSlot));
     const added = [], overflow = [], unmatched = [], skipped = [];
     for (const s of signups) {
         const p = s.playerId && players.find(x => cardOf(x.id) === cardOf(s.playerId));
@@ -4514,7 +4549,7 @@ function moveInNotice(state, id, current, dest, times, players, refill = true) {
 function refillSlots(state, times, nm) {
     const pinned = new Set(state.pinned || []);
     const notes = [];
-    const order = times.filter(t => t >= cfg().firstPlayerSlot);
+    const order = orderedSlots(times.filter(t => t >= cfg().firstPlayerSlot));
     for (let i = 0; i < order.length; i++) {
         const t = order[i];
         while ((state.slots[t] || []).length % 2 === 1 && state.slots[t].length < MAX_PER_SLOT) {

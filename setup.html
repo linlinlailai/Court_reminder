@@ -79,7 +79,7 @@
             <label>場館電話<input type="text" id="venuePhone" placeholder="03-560-1068"></label>
             <label>幾點開始打電話約場地<input type="text" id="bookingTime" placeholder="14:00"></label>
             <label>場地預約順序<input type="text" id="courtOrder" placeholder="ABCD"></label>
-            <label class="full">時段 <small>（用逗號隔開）</small><input type="text" id="times" placeholder="18:00, 18:30, 19:00, 19:30, 20:00, 20:30"></label>
+            <label class="full">時段 <small>（用逗號隔開。照打電話訂場的順序寫，通知就照這個順序排；後面可以加場地，例如 20:00C, 19:30C, 20:30C, 19:00C）</small><input type="text" id="times" placeholder="19:00, 19:30, 20:00, 20:30"></label>
             <label class="full check"><input type="checkbox" id="headAuto"> 每天自動排人頭卡 <small>（不勾＝平常不排，要排的時候在群組跟球經說，例如「排8個人頭 從19:00開始 一個時段排3個」）</small></label>
             <label>每天人頭卡幾張 <small>（勾了每天自動排才會用到；哪天要不一樣在群組說就好）</small><input type="number" id="headCount" min="0" max="20"></label>
             <label>人頭卡一個時段排幾張 <small>（1 到 4）</small><input type="number" id="headPerSlot" min="1" max="4"></label>
@@ -203,7 +203,8 @@
         $('headAuto').checked = c.headAuto !== false;
         $('headCount').disabled = !$('headAuto').checked;
         set('headCount', c.headCount);
-        set('times', (c.times || []).join(', '));
+        const order = (c.slotOrder && c.slotOrder.length) ? c.slotOrder : (c.times || []);
+        set('times', order.map(x => x + ((c.slotCourts || {})[x] || '')).join(', '));
         set('clubChoices', (c.clubChoices || []).join(', '));
         if (!c.venuePhone) set('venuePhone', '03-560-1068'); // 台元的電話，大家都在台元打
         if (!c.clubQuestion && !(c.clubChoices || []).length) set('clubQuestion', '團主是誰？');
@@ -254,7 +255,7 @@
             venuePhone: v('venuePhone'), bookingTime: v('bookingTime'), courtOrder: v('courtOrder'),
             headPerSlot: Number(v('headPerSlot')) || undefined,
             headAuto: $('headAuto').checked,
-            times: splitList(v('times')), headCardSlot: v('headCardSlot'), firstPlayerSlot: v('firstPlayerSlot'),
+            times: String(v('times')).split(/[,，、\n]+/).map(x => x.trim()).filter(Boolean), slotOrder: [], slotCourts: {}, headCardSlot: v('headCardSlot'), firstPlayerSlot: v('firstPlayerSlot'),
             noticeHeader: $('noticeHeader').value.trim() === autoHeader().trim() ? '' : $('noticeHeader').value.trim(),
             clubQuestion: choiceMode() ? v('clubQuestion') : '', clubChoices: choiceList(),
         };
@@ -267,9 +268,15 @@
         if (c.headCount !== undefined && !(Number.isInteger(c.headCount) && c.headCount >= 0 && c.headCount <= 20)) errs.push('人頭卡張數要是 0 到 20');
         if (c.headPerSlot !== undefined && !(Number.isInteger(c.headPerSlot) && c.headPerSlot >= 1 && c.headPerSlot <= 4)) errs.push('人頭卡一個時段要排 1 到 4 張');
         ['bookingTime', 'headCardSlot', 'firstPlayerSlot'].forEach(k => { if (c[k] && !t.test(c[k])) errs.push(`「${c[k]}」要寫成 18:30 這種格式`); });
-        c.times.forEach(x => { if (!t.test(x)) errs.push(`時段「${x}」要寫成 18:30 這種格式`); });
-        if (c.headCardSlot && c.times.length && !c.times.includes(c.headCardSlot)) errs.push('人頭卡時段要在時段清單裡');
-        if (c.firstPlayerSlot && c.times.length && !c.times.includes(c.firstPlayerSlot)) errs.push('報名開始的時段要在時段清單裡');
+        const slotRe = /^(\d{1,2}):?(\d{2})\s*-?\s*([A-Za-z])?$/;
+        const plain = [];
+        c.times.forEach(x => {
+            const m = x.normalize('NFKC').match(slotRe);
+            if (!m || Number(m[1]) > 23 || Number(m[2]) > 59) errs.push(`時段「${x}」要寫成 19:30 這種格式，要加場地就寫 19:30C`);
+            else plain.push(`${m[1].padStart(2, '0')}:${m[2]}`);
+        });
+        if (c.headCardSlot && plain.length && !plain.includes(c.headCardSlot)) errs.push('人頭卡時段要在時段清單裡');
+        if (c.firstPlayerSlot && plain.length && !plain.includes(c.firstPlayerSlot)) errs.push('報名開始的時段要在時段清單裡');
         return errs;
     }
 
