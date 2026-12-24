@@ -205,7 +205,7 @@
     function showFixed() {
         const by = {};
         Object.entries(fixedSaved).forEach(([card, t]) => { (by[t] = by[t] || []).push(playerName(card)); });
-        const tv = String($('times').value).split(/[,，、\n]+/).map(x => (x.normalize('NFKC').match(/^(\d{1,2}):?(\d{2})/) || []).slice(1)).filter(m => m.length).map(m => `${m[0].padStart(2, '0')}:${m[1]}`);
+        const tv = String($('times').value).split(/[,，、\n]+/).map(x => (x.normalize('NFKC').trim().match(/^(\d{1,2}):?(\d{2})/) || []).slice(1)).filter(m => m.length).map(m => `${m[0].padStart(2, '0')}:${m[1]}`);
         const order = [...tv.filter(t => by[t]), ...Object.keys(by).filter(t => !tv.includes(t)).sort()];
         $('fixedSlots').value = order.map(t => `${t} ${by[t].join(' ')}`).join('\n');
     }
