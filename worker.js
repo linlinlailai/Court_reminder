@@ -2173,7 +2173,12 @@ async function handleLineEvent(env, event) {
 // 再照原本的規則去做，回覆會寫「🤖 我理解成「…」」讓大家看得出它怎麼理解的。
 // 要團主在那個群組（或私訊）打「開啟AI」才會用，「關閉AI」關掉；開了哪些聊天室存在 KV line_ai_chats。
 const KV_AI_CHATS = 'line_ai_chats';
-const AI_MODEL = '@cf/qwen/qwen3.8-27b';
+const AI_MODEL = '@cf/qwen/qwen3.8-27b';   // 小的：看懂 +1、人頭卡這種翻譯官，量大
+// 聊天（有人叫球經、跟她說話）用比較大的模型，分得清你我、比較會照記憶做（韋伶 12-26）。
+// 照 Cloudflare 的價目表，gpt-oss-120b 每句反而比 Qwen 27B 便宜；出錯或回空的時候自動改用小的再試一次。
+const AI_CHAT_MODEL = '@cf/openai/gpt-oss-120b';
+// 每百萬 token 用多少 neurons（Cloudflare 價目表 2026-12）：回應沒附 neurons 時用 token 數換算
+const AI_RATES = { '@cf/qwen/qwen3.8-27b': [40909, 290909], '@cf/openai/gpt-oss-120b': [31818, 68182] };
 const AI_PROMPT = `你是羽球團 LINE 群組的小幫手。把一則群組訊息轉成 JSON：{"action":"none|plus|minus|proxy_plus|proxy_minus|list|notice|move","names":[],"time":"","day":"today|tomorrow"}
 - plus：說話的人自己要來打球
 - minus：說話的人自己不來了
@@ -2382,11 +2387,16 @@ async function aiChat(env, event, text, opts = {}) {
     try {
         const convo = await aiChatContext(env, event).catch(() => '');
         const mem = await aiMemoryPrompt(env, event).catch(() => '');
-        const out = await aiRun(env, {
-            messages: [{ role: 'system', content: AI_CHAT_PROMPT.replace('{WHO}', aiWho(event)) + '\n\n【今天的資料】\n' + await aiContext(env, text, event.source && event.source.userId, !(event.source && (event.source.groupId || event.source.roomId))) + `\n跟你說話的人：${await nameOfUser(env, event.source && event.source.userId, event.source && (event.source.groupId || event.source.roomId))}` + (convo ? '\n\n【群組對話】\n' + convo : '') + mem + (opts.toBot ? CHIME_TO_BOT_RULE : opts.uninvited ? CHIME_RULE : '') }, { role: 'user', content: text }],
-            max_tokens: 200, chat_template_kwargs: { enable_thinking: false },
-        });
-        let c = out && (out.response ?? (out.choices && out.choices[0] && out.choices[0].message && out.choices[0].message.content));
+        const messages = [{ role: 'system', content: AI_CHAT_PROMPT.replace('{WHO}', aiWho(event)) + '\n\n【今天的資料】\n' + await aiContext(env, text, event.source && event.source.userId, !(event.source && (event.source.groupId || event.source.roomId))) + `\n跟你說話的人：${await nameOfUser(env, event.source && event.source.userId, event.source && (event.source.groupId || event.source.roomId))}` + (convo ? '\n\n【群組對話】\n' + convo : '') + mem + (opts.toBot ? CHIME_TO_BOT_RULE : opts.uninvited ? CHIME_RULE : '') }, { role: 'user', content: text }];
+        // 先用大的；出錯、回空就用小的再試一次
+        let c = null;
+        try {
+            c = aiText(await aiRun(env, { messages, max_tokens: 700, reasoning: { effort: 'low' } }, AI_CHAT_MODEL));
+        } catch (e) {
+            if (/cap reached/.test(e && e.message)) throw e;
+            console.log('ai chat big model failed', e && e.message);
+        }
+        if (!c) c = aiText(await aiRun(env, { messages, max_tokens: 200, chat_template_kwargs: { enable_thinking: false } }));
         if (typeof c !== 'string') return null;
         c = c.replace(/<think>[\s\S]*?<\/think>/g, '').trim().replace(/^["「『]|["」』]$/g, '').trim();
         if (opts.uninvited && (!c || /^skip\b/i.test(c) || /\bSKIP\b/.test(c))) return null;
@@ -2410,7 +2420,7 @@ async function aiChat(env, event, text, opts = {}) {
 const AI_MEM_MAX = 10;
 const memChatKey = id => `line_ai_mem:c:${id}`;
 const memUserKey = id => `line_ai_mem:u:${id}`;
-const MEM_CALL_RE = /^(?:你)?(?:以後|之後|從現在開始|從今天開始)?(?:都)?(?:要)?(?:叫我|稱呼我|喊我)(?:做|為|成)?\s*[「『"“]?([^「」『』"“”\s]{1,10})[」』"”]?(?:就好|就可以|喔|哦|啦|吧|好嗎|好不好|唷)?[!！~～。.]*$/;
+const MEM_CALL_RE = /^(?:你)?(?:以後|之後|從現在開始|從今天開始)?(?:都)?(?:要)?(?:叫我|稱呼我|喊我)(?:做|為|成)?\s*[「『"“]?([^「」『』"“”\s]{1,10}?)[」』"”]?(?:就好|就可以|喔|哦|啦|吧|好嗎|好不好|唷)?[!！~～。.]*$/;
 const MEM_NOCALL_RE = /^(?:你)?(?:以後|之後)?(?:都)?(?:不要|別|不准)(?:再)?(?:叫我|稱呼我|喊我)\s*[「『"“]?([^「」『』"“”\s]{1,10})[」』"”]?(?:了|喔|啦)?[!！~～。.]*$/;
 const MEM_SAVE_RE = /^(?:請|幫我)?(?:你)?(?:要)?(?:記住|記得|記一下|記起來)\s*[:：,，]?\s*(.{2,60})$/;
 const AI_MEM_LIST_RE = /^(?:看)?(?:ai|AI|Ai)?(?:的)?記憶(?:清單|列表)?$|^(?:你)?記得(?:哪些|什麼)(?:事)?[?？]?$/;
@@ -2426,7 +2436,9 @@ async function maybeAiMemory(rawEnv, event) {
     let body = text;
     const save = text.match(MEM_SAVE_RE);
     if (save) body = save[1].trim();
-    const call = body.match(MEM_CALL_RE);
+    // 「記得我是學妹」「記住我是學妹」也算叫法（單打「我是 名字」是認人用的，不算）
+    const iam = save && body.match(/^我(?:就)?是\s*[「『"“]?([^「」『』"“”\s，,。]{1,10})[」』"”]?(?:喔|哦|啦|唷)?[!！~～。.]*$/);
+    const call = body.match(MEM_CALL_RE) || iam;
     const nocall = !call && body.match(MEM_NOCALL_RE);
     if (!save && !call && !nocall) return null;
     if (/[?？]|嗎|呢$|哪些|什麼|甚麼|幾個|幾條/.test(text)) return null; // 問句（「你記得我嗎」）不是在教她
@@ -2441,13 +2453,30 @@ async function maybeAiMemory(rawEnv, event) {
         await kvPutJson(rawEnv, key, list.slice(-AI_MEM_MAX));
         return (call ? `好，記住了 ✍️ 以後叫你「${v}」` : `好，記住了 ✍️ 以後不叫你「${v}」`) + '（在哪個群組都一樣）' + offNote;
     }
-    const note = body.replace(/[。.!！]+$/, '').slice(0, 60);
+    // 「我」換成說話的人的名字，AI 才不會以為「我」是它自己
+    const who = await nameOfUser(rawEnv, src.userId, src.groupId || src.roomId);
+    const note = firstPersonToName(body.replace(/[。.!！]+$/, ''), who).slice(0, 60);
     const key = memChatKey(chatIdOf(event));
     const list = (await kvGetJson(rawEnv, key, [])).filter(m => m.t !== note);
-    list.push({ kind: 'note', t: note, at: new Date().toISOString() });
+    list.push({ kind: 'note', t: note, w: src.userId, at: new Date().toISOString() });
     const kept = list.slice(-AI_MEM_MAX);
     await kvPutJson(rawEnv, key, kept);
     return `好，記住了 ✍️「${note}」` + ((src.groupId || src.roomId) ? '（這個群組聊天時會記得）' : '（在這個私訊裡會記得）') + (list.length > AI_MEM_MAX ? `\n（每個地方最多記 ${AI_MEM_MAX} 條，最舊的一條忘掉了）` : '') + offNote;
+}
+
+function firstPersonToName(text, name) {
+    return String(text || '').replace(/我們/g, '\u0001').replace(/我/g, name).replace(/\u0001/g, '我們');
+}
+// 12-26 之前存的筆記照原文存（例如「我是學妹」），讀的時候把「我」換成教的人（只有韋伶能教）
+async function superAdminName(rawEnv) {
+    const m = Object.values(await kvGetJson(rawEnv, KV_MEMBERS, {})).find(x => x && DEFAULT_GROUP_CONFIG.adminCards.includes(cardOf(x.playerId)));
+    return m ? shortName(m.label) : '管理員';
+}
+function noteText(m, owner) {
+    if (m.w) return m.t;
+    const iam = String(m.t || '').match(/^我(?:就)?是\s*(.{1,10})$/);
+    if (iam) return `${owner}是「${iam[1]}」，要叫${owner}「${iam[1]}」（這是在說${owner}，不是在說你）`;
+    return firstPersonToName(m.t, owner);
 }
 
 // 帶進 AI 的記憶：這個聊天室的事 + 現在跟它說話的人要怎麼叫
@@ -2455,16 +2484,17 @@ async function aiMemoryPrompt(env, event) {
     const raw = scope().raw || env;
     const src = event.source || {};
     const lines = [];
-    for (const m of await kvGetJson(raw, memChatKey(chatIdOf(event)), [])) if (m.t) lines.push(m.t);
+    const owner = await superAdminName(raw);
+    for (const m of await kvGetJson(raw, memChatKey(chatIdOf(event)), [])) if (m.t) lines.push(noteText(m, owner));
     if (src.userId) {
         const name = await nameOfUser(env, src.userId, src.groupId || src.roomId);
         for (const m of await kvGetJson(raw, memUserKey(src.userId), [])) {
-            if (m.kind === 'call') lines.push(`跟你說話的${name}要你叫「${m.v}」：直接用「${m.v}」稱呼${name}，這是${name}自己要求的，不要反駁、不要說只有你才是${m.v}`);
+            if (m.kind === 'call') lines.push(`跟你說話的人是${name}。${name}要你叫${name}「${m.v}」：回話時就叫${name}「${m.v}」。「${m.v}」說的是${name}，不是你；你是可愛球經。不要反駁、不要說你自己才是${m.v}`);
             else if (m.kind === 'nocall') lines.push(`不要叫${name}「${m.v}」`);
             else if (m.t) lines.push(`關於${name}：${m.t}`);
         }
     }
-    return lines.length ? '\n\n【要記住的事（管理員教的，一定要照做，比上面的個性設定優先）】\n' + lines.map(x => '- ' + x).join('\n') : '';
+    return lines.length ? `\n\n【要記住的事（${owner}教的，一定要照做，比上面的個性設定優先。你是可愛球經；下面寫到的人名都是別人，不是你）】\n` + lines.map(x => '- ' + x).join('\n') : '';
 }
 
 // 韋伶私訊「AI記憶」：全部列出來（有編號，「忘記 3」刪）
@@ -2481,6 +2511,7 @@ async function aiMemoryEntries(rawEnv) {
     const members = await kvGetJson(rawEnv, KV_MEMBERS, {});
     const names = await kvGetJson(rawEnv, KV_NAMES, {});
     const person = id => (members[id] && shortName(members[id].label)) || names[id] || '某個人';
+    const owner = await superAdminName(rawEnv);
     const out = [];
     for (const key of keys) {
         const [, kind, id] = key.match(/^line_ai_mem:(c|u):(.+)$/) || [];
@@ -2495,7 +2526,7 @@ async function aiMemoryEntries(rawEnv) {
             where = (club && club.name) || '別的群組';
         }
         const list = await kvGetJson(rawEnv, key, []);
-        list.forEach((m, i) => out.push({ key, i, where, text: m.kind === 'call' ? `要叫「${m.v}」` : m.kind === 'nocall' ? `不要叫「${m.v}」` : m.t }));
+        list.forEach((m, i) => out.push({ key, i, where, text: m.kind === 'call' ? `要叫「${m.v}」` : m.kind === 'nocall' ? `不要叫「${m.v}」` : noteText(m, owner) }));
     }
     return out;
 }
@@ -2527,6 +2558,20 @@ async function aiMemoryForget(rawEnv, what) {
     return `好，忘記了 ${pick.length} 條：\n${pick.map(e => `• ${e.where}：${e.text}`).join('\n')}`;
 }
 
+// 各家模型回來的格式不一樣：Workers AI 的 response、OpenAI 的 choices、Responses API 的 output
+function aiText(out) {
+    if (!out) return null;
+    if (typeof out.response === 'string') return out.response.trim() || null;
+    const ch = out.choices && out.choices[0] && out.choices[0].message;
+    if (ch && typeof ch.content === 'string') return ch.content.trim() || null;
+    if (typeof out.output_text === 'string') return out.output_text.trim() || null;
+    if (Array.isArray(out.output)) {
+        const txt = out.output.filter(o => o && o.type === 'message').flatMap(o => o.content || []).filter(x => x && (x.type === 'output_text' || x.type === 'text')).map(x => x.text).join('').trim();
+        return txt || null;
+    }
+    return null;
+}
+
 function chatIdOf(event) {
     const src = (event && event.source) || {};
     return src.groupId || src.roomId || src.userId || null;
@@ -2544,16 +2589,20 @@ async function aiCapped(env) {
     const cur = await kvGetJson(env, aiUsageKey(), { neurons: 0 });
     return (Number(cur.neurons) || 0) >= AI_STOP_NEURONS;
 }
-async function aiRun(env, input) {
+async function aiRun(env, input, model = AI_MODEL) {
     if (await aiCapped(env)) throw new Error('AI daily cap reached');
-    const out = await env.AI.run(AI_MODEL, input);
+    const out = await env.AI.run(model, input);
     try {
         const u = (out && out.usage) || {};
         const key = aiUsageKey();
         const cur = await kvGetJson(env, key, { calls: 0, neurons: 0, tokens: 0 });
         cur.calls += 1;
-        cur.neurons += Number(u.neurons) || AI_EST_NEURONS;
+        const rate = AI_RATES[model];
+        const byTokens = rate && (Number(u.prompt_tokens) || Number(u.input_tokens) || Number(u.completion_tokens) || Number(u.output_tokens))
+            ? ((Number(u.prompt_tokens) || Number(u.input_tokens) || 0) * rate[0] + (Number(u.completion_tokens) || Number(u.output_tokens) || 0) * rate[1]) / 1e6 : 0;
+        cur.neurons += Number(u.neurons) || byTokens || AI_EST_NEURONS;
         cur.tokens += Number(u.total_tokens) || 0;
+        if (model !== AI_MODEL) cur.chatBig = (cur.chatBig || 0) + 1;
         const tripped = cur.neurons >= AI_STOP_NEURONS && !cur.stopped;
         if (tripped) cur.stopped = new Date().toISOString();
         await env.BALL_KV.put(key, JSON.stringify(cur), { expirationTtl: 86400 * 3 });
@@ -2567,7 +2616,8 @@ async function aiUsageText(env) {
     const per = cur.calls ? cur.neurons / cur.calls : 25;
     const left = Math.max(0, AI_STOP_NEURONS - cur.neurons);
     if (cur.neurons >= AI_STOP_NEURONS) return `🤖 球經今天用 AI ${cur.calls} 次，約 ${Math.round(cur.neurons)} / ${AI_FREE_NEURONS.toLocaleString('en-US')} neurons，已經到我設的 ${AI_STOP_NEURONS.toLocaleString('en-US')} 上限\n群組和私訊的 AI 都先停了，明天早上 8 點自動恢復；固定的咒語照常可以用`;
-    return `🤖 球經今天用 AI ${cur.calls} 次，約 ${Math.round(cur.neurons)} / ${AI_FREE_NEURONS.toLocaleString('en-US')} neurons（${cur.tokens} tokens）\n到 ${AI_STOP_NEURONS.toLocaleString('en-US')} 我會自己先停 AI（不會用到要付錢的），還剩約 ${Math.round(left)}，大概還能回 ${Math.floor(left / per)} 次\n每天早上 8 點重算；這裡只算球經自己的用量`;
+    const bigNote = cur.chatBig ? `\n聊天用大的模型 ${cur.chatBig} 次，其他是看懂 +1 的小模型` : '';
+    return `🤖 球經今天用 AI ${cur.calls} 次，約 ${Math.round(cur.neurons)} / ${AI_FREE_NEURONS.toLocaleString('en-US')} neurons（${cur.tokens} tokens）\n到 ${AI_STOP_NEURONS.toLocaleString('en-US')} 我會自己先停 AI（不會用到要付錢的），還剩約 ${Math.round(left)}，大概還能回 ${Math.floor(left / per)} 次\n每天早上 8 點重算；這裡只算球經自己的用量${bigNote}`;
 }
 
 async function maybeToggleAi(env, event) {
