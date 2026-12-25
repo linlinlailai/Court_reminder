@@ -1590,6 +1590,7 @@ async function handleLineCommand(env, rawText) {
         .replace(/^禁用(?!\s*(名單|中|的|了|嗎|[?？]|$))(?=\s*\S)/, '記點');
     // 別的球團：「記點說明」「禁用要幾天」是在問用法，不是要記點
     { const ch = clubHelpReply(String(rawText || '').replace(/\s+/g, '')); if (ch) return ch; }
+    { const aw = adminWhoReply(String(rawText || '').replace(/\s+/g, '')); if (aw) return aw; }
     if (/^(看)?(禁用|禁用名單|禁用中|記點名單|誰被禁用|誰禁用|誰在禁用)[?？]?$/.test(text.replace(/\s+/g, ''))) return await lineListBans(env);
 
     const cancel = /^取消記點/.test(text);
@@ -2073,7 +2074,7 @@ function clubTopicText(key) {
             `• 開關 AI 只有${DEFAULT_GROUP_CONFIG.organizerName}可以` : '🤖 AI說明\n' +
             '• 人頭卡的說法不標準時，我會請 AI 幫忙看，回覆前面會寫「我理解成…」，理解錯就換個說法再講一次\n' +
             '• AI 只幫忙排人頭卡，不會幫人記點\n' +
-            '• 想讓我用 AI 陪聊、看懂更多報名說法，要請球經的管理員幫你們開',
+            `• 想讓我用 AI 陪聊、看懂更多報名說法，要請球經的管理員${SUPER_ADMIN_NAME}幫你們開`,
     };
     return localizeExamples(T[key]);
 }
@@ -2205,7 +2206,8 @@ const AI_FAKE_ACTION_RE = /(?:幫|替|給)[^，。！!？?\n]{0,8}(?:記下|記�
 const AI_CANT_ACT_TEXT = '我自己沒辦法改名單或報名喔 🙏 報名打「名字+1」，新球員要先加到網站或設定頁的名單裡';
 // AI 自己記不住事情：說「記住了」「我會記得」也換掉（真的記下來是球經的規則回「好，記住了」，不是 AI 說的）
 const AI_FAKE_MEMORY_RE = /記住了|記起來了|會記住|會記得|我記下|幫你記/;
-const AI_CANT_REMEMBER_TEXT = '我自己記不住事情喔 🙈 要球經的管理員教我才會記得';
+const SUPER_ADMIN_NAME = DEFAULT_GROUP_CONFIG.organizerName || '球經的管理員';
+const AI_CANT_REMEMBER_TEXT = `我自己記不住事情喔 🙈 要${SUPER_ADMIN_NAME}教我才會記得`;
 const AI_CHAT_PROMPT = `你是「可愛球經」，{WHO}，個性可愛、活潑、有點撒嬌，像團裡的小學妹。
 有人叫你或跟你聊天時，用繁體中文（台灣用字）回答，簡短自然，一般 1～2 句、60 個字以內，可以加一個 emoji。
 規則：
@@ -2249,8 +2251,8 @@ async function aiContext(env, text, userId = null, dm = false) {
         if (bans.length) lines.push(`禁用中：${bans.map(r => `${nameOf(r.playerId)}（${fmtMD(r.availDate)}可用）`).join('、')}`);
     } catch (e) { /* 資料讀不到就少給一點 */ }
     const admin = await adminName();
-    if (scope().club || (dm && !(await isAdmin(env, userId)))) lines.push(`不要提到任何管理員或團主的名字；開關 AI、看 AI 用量這些只有「球經的管理員」能做`);
-    else lines.push(`管理球經的人是${admin}（她不是團長；提到她就叫「${admin}」，絕對不要說「團長」或「團主」）`);
+    // 韋伶 12-26：每個群組、私訊都可以說管理員是韋伶（還是不能提到丹尼斯或別的球團）
+    lines.push(`管理球經的人是${admin}（她是球經的管理員，不是團長；提到她就叫「${admin}」，絕對不要說「團長」或「團主」；開關 AI、看 AI 用量、教球經記事情只有${admin}能做）`);
     if (/(用量|額度|neuron|token|撐多久|剩多少|還剩|夠不夠用|夠用嗎|用完|免費)/i.test(text)) {
         if (await isAdmin(env, userId)) {
             const cur = await kvGetJson(env, 'line_ai_usage:' + new Date().toISOString().slice(0, 10), { calls: 0, neurons: 0, tokens: 0 });
@@ -2442,7 +2444,7 @@ async function maybeAiMemory(rawEnv, event) {
     const nocall = !call && body.match(MEM_NOCALL_RE);
     if (!save && !call && !nocall) return null;
     if (/[?？]|嗎|呢$|哪些|什麼|甚麼|幾個|幾條/.test(text)) return null; // 問句（「你記得我嗎」）不是在教她
-    if (!(await isSuperAdmin(rawEnv, src.userId))) return `只有${(src.groupId || src.roomId) ? await adminName() : '球經的管理員'}可以教我記事情喔 🙏`;
+    if (!(await isSuperAdmin(rawEnv, src.userId))) return `只有${await adminName()}可以教我記事情喔 🙏`;
     const aiOn = !!(await kvGetJson(rawEnv, KV_AI_CHATS, {}))[chatIdOf(event)];
     const offNote = aiOn ? '' : '\n（這裡還沒開 AI，開了聊天時才會用到）';
     if (call || nocall) {
@@ -2629,7 +2631,7 @@ async function maybeToggleAi(env, event) {
     const m = t.match(/^(?:可愛)?(?:球經)?(開啟|打開|關閉|關掉)ai(?:小幫手)?$/i);
     if (!m) return null;
     const userId = event.source && event.source.userId;
-    if (!(await isAdmin(env, userId))) return `只有${event.source && (event.source.groupId || event.source.roomId) ? await adminName() : '球經的管理員'}可以開關 AI 小幫手`;
+    if (!(await isAdmin(env, userId))) return `只有${await adminName()}可以開關 AI 小幫手`;
     const id = chatIdOf(event);
     const chats = await kvGetJson(env, KV_AI_CHATS, {});
     if (/開啟|打開/.test(m[1])) {
@@ -4420,9 +4422,17 @@ function adminShortName(players) {
 // 回給群組的話寫管理員的名字（例如「韋伶」），大家不一定知道「團主」指誰
 // 別的球團：有事找誰（設定頁填的「有問題找誰」，沒填就說負責設定的人）
 const helperName = async () => (scope().club ? (cfg().organizerName || '負責設定的人') : await adminName());
+// 「管理員是誰」「誰是球經的管理員」「誰在管球經」：不用 AI 也會回（不接「團主是誰」，那是丹尼斯網站的密碼題）
+const ADMIN_WHO_RE = /^(?:@?可愛球經|球經)?(?:請問|那|所以)?(?:誰是(?:球經的?|這裡的?|我們的?|這團的?)?管理員|(?:球經的?|這裡的?|我們的?|這團的?)?管理員是(?:誰|哪位)|誰(?:在)?管(?:理)?球經|(?:球經)?是誰(?:在)?管(?:理)?(?:球經)?的?)(?:啊|呀|呢|啦|阿)?[?？!！。~～]*$/;
+function adminWhoReply(t) {
+    if (!ADMIN_WHO_RE.test(t)) return null;
+    let r = `球經的管理員是${SUPER_ADMIN_NAME} 💛 開關 AI、教我記事情這些都要找${SUPER_ADMIN_NAME}`;
+    if (scope().club && cfg().organizerName && cfg().organizerName !== SUPER_ADMIN_NAME) r += `\n這團的設定有問題可以找${cfg().organizerName}`;
+    return r;
+}
 async function adminName() {
-    // 別的球團：韋伶不一定在那個群組，不寫她的名字（開關 AI 這些只有球經的管理員能做）
-    if (scope().club || scope().sandbox) return '球經的管理員';
+    // 別的球團、陌生人私訊：也寫韋伶（韋伶 12-26：其他團也可以講管理員是韋伶）
+    if (scope().club || scope().sandbox) return SUPER_ADMIN_NAME;
     try { return adminShortName(await loadSitePlayers()); } catch (e) { return cfg().organizerName || '團主'; }
 }
 
