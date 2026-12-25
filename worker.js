@@ -319,6 +319,9 @@ async function maybeClubCommand(rawEnv, env, event) {
         if (CLUB_MENU_RE.test(compact.replace(/[?？!！~～。]+$/, ''))) return clubMenuText() + '\n\n🔑 你是管理員：打「管理」看只有你能用的咒語';
         if (CLUB_LIST_RE.test(compact)) return await clubListText(rawEnv);
         if (AI_LIST_RE.test(compact)) return await aiListText(rawEnv);
+        if (AI_MEM_LIST_RE.test(compact)) return await aiMemoryListText(rawEnv);
+        const forget = t.replace(/^(?:可愛)?(?:球經)?\s*/, '').match(AI_MEM_FORGET_RE);
+        if (forget) return await aiMemoryForget(rawEnv, forget[1].trim());
         const ai = compact.match(/^(?:可愛)?(?:球經)?(開啟|打開|關閉|關掉)ai(?:小幫手)?(.+)$/i);
         if (ai) {
             const target = await aiTargetByName(rawEnv, ai[2]);
@@ -443,7 +446,7 @@ async function clubOnLeave(rawEnv, event) {
 }
 // 這團的資料全部刪掉（g:<群組ID>: 開頭的、球團登記、AI 最近訊息）
 async function purgeClub(rawEnv, club) {
-    const prefixes = [`g:${club.gid}:`, `line_ai_recent:${club.gid}`, `line_ai_chime:${club.gid}`];
+    const prefixes = [`g:${club.gid}:`, `line_ai_recent:${club.gid}`, `line_ai_chime:${club.gid}`, `line_ai_mem:c:${club.gid}`];
     for (const prefix of prefixes) {
         let cursor;
         do {
@@ -532,7 +535,10 @@ const ADMIN_HELP_TEXT = '🔑 管理員咒語（只有你私訊我有用）\n\n'
     '【AI】\n' +
     '• AI名單：看哪些群組和哪些人開了 AI\n' +
     '• 開啟AI 名字／關閉AI 名字：名字可以是團名、丹尼斯，或某個人（他的私訊）\n' +
-    '• AI用量：看今天用了多少 AI 額度\n\n' +
+    '• AI用量：看今天用了多少 AI 額度\n' +
+    '• AI記憶：看我記住的事（你教的），有編號\n' +
+    '• 忘記 3：刪掉第 3 條；「忘記 學妹」刪掉有這兩個字的；「忘記 全部」全刪\n' +
+    '• 教我記事情（只有你教的我才記）：私訊或在群組叫我，說「記住：…」或「以後叫我…」\n\n' +
     '【認人（丹尼斯）】\n' +
     '• 誰還沒對應：看誰還沒配到球員\n' +
     '• LINE名字=名字：幫人配對，一行一個，可以一次貼很多行\n\n' +
@@ -1442,7 +1448,7 @@ async function handleLineWebhook(request, env, ctx) {
                     await autoBindOrRemember(pairEnv, event);
                     // 今天的名單有沒有被這則訊息改到（生通知、貼名單、改時間）：改到了就看有沒有卡在別團也排了
                     const dupWatch = await dupWatchStart(env, scoped, event);
-                    const reply = (await maybeClubCommand(env, scoped, event)) || (await maybeMainGroupCommand(env, event)) || await handleLineEvent(scoped, event);
+                    const reply = (await maybeAiMemory(env, event)) || (await maybeClubCommand(env, scoped, event)) || (await maybeMainGroupCommand(env, event)) || await handleLineEvent(scoped, event);
                     const out = reply ? (Array.isArray(reply) ? reply : [reply]) : [];
                     const dupLine = await dupWatchEnd(env, scoped, dupWatch);
                     if (dupLine) { if (out.length < 5) out.push(dupLine); else out[out.length - 1] += '\n\n' + dupLine; }
@@ -2192,6 +2198,9 @@ const AI_PROMPT = `你是羽球團 LINE 群組的小幫手。把一則群組訊�
 // 有人叫球經、但不是指令時的聊天回覆（只回一句話，不做任何事）
 const AI_FAKE_ACTION_RE = /(?:幫|替|給)[^，。！!？?\n]{0,8}(?:記下|記好|記錄|加(?:進|入|好|上)|新增|報名好|報好|登記|改好|排好|取消好|記點)|(?:已|已經)(?:幫|替)[^，。！!？?\n]{0,6}(?:記下|加(?:進|入|好|上)|新增|報名|登記|改好|排好|取消|記點)|記下(?:囉|了|啦)|加(?:進去|好)了|新增(?:好)?了|登記(?:好)?了/;
 const AI_CANT_ACT_TEXT = '我自己沒辦法改名單或報名喔 🙏 報名打「名字+1」，新球員要先加到網站或設定頁的名單裡';
+// AI 自己記不住事情：說「記住了」「我會記得」也換掉（真的記下來是球經的規則回「好，記住了」，不是 AI 說的）
+const AI_FAKE_MEMORY_RE = /記住了|記起來了|會記住|會記得|我記下|幫你記/;
+const AI_CANT_REMEMBER_TEXT = '我自己記不住事情喔 🙈 要球經的管理員教我才會記得';
 const AI_CHAT_PROMPT = `你是「可愛球經」，{WHO}，個性可愛、活潑、有點撒嬌，像團裡的小學妹。
 有人叫你或跟你聊天時，用繁體中文（台灣用字）回答，簡短自然，一般 1～2 句、60 個字以內，可以加一個 emoji。
 規則：
@@ -2205,6 +2214,8 @@ const AI_CHAT_PROMPT = `你是「可愛球經」，{WHO}，個性可愛、活潑
 - 羽球的術語、招式、球員或你沒聽過的詞，不確定意思就說不確定、可以請大家解釋，不要自己編解釋或編人名。
 - 你自己沒辦法改任何資料：不能幫人報名、取消、加球員、改名單、記點、改時間。有人要你做這些，絕對不要說「記下了」「幫你加了」「好了」「改好了」，要老實說你這樣做不到，再教他用上面的指令（加新球員要到網站或設定頁的名單加）。
 - 不要說「團長」「團主」；管理球經的人用【今天的資料】裡的名字稱呼。
+- 有【要記住的事】的話一定要照做，跟上面的個性設定不一樣時照【要記住的事】（例如要你叫某人「學妹」，就直接這樣叫他，不要反駁、不要說你自己才是學妹）。
+- 你自己記不住事情：有人叫你記住什麼，不要說「記住了」「我會記得」，就說要管理員教你才會記得。
 - 有人問你是誰、是什麼、什麼模型：就照第一行介紹自己是可愛球經、會幫大家做什麼，可以說你會用 AI 幫忙聊天，不用講模型名稱。
 - 不談政治、不罵人、不給個人資料；真的不知道的事實（例如今天的新聞）才說不知道。
 只輸出要回的話。`;
@@ -2285,6 +2296,17 @@ async function rememberRecentChat(env, event) {
     } catch (e) { /* 記不到不影響回覆 */ }
 }
 
+// 球經自己的 AI 回話也記進最近 8 句（下一句才知道自己剛剛說過什麼、答應過什麼）；只有開 AI 的聊天室才會走到這裡
+async function rememberBotReply(env, event, text) {
+    try {
+        const id = chatIdOf(event);
+        if (!id) return;
+        const list = await kvGetJson(env, recentKey(id), []);
+        list.push({ id: 'bot:' + Date.now(), n: '你（球經）', t: String(text || '').slice(0, 80), at: Date.now() });
+        await env.BALL_KV.put(recentKey(id), JSON.stringify(list.slice(-RECENT_MAX)), { expirationTtl: 86400 });
+    } catch (e) { /* 記不到不影響回覆 */ }
+}
+
 // 給 AI 的對話脈絡：被「回覆」的那一句，加上最近幾句（12 小時內）
 async function aiChatContext(env, event) {
     const src = event.source || {};
@@ -2297,7 +2319,7 @@ async function aiChatContext(env, event) {
         const rec = await kvGetJson(env, `line_msg:${q}`, null);
         if (rec && rec.text) out.push(`他這則是「回覆」${await nameOfUser(env, rec.userId, gid)} 說的：「${rec.text}」（問「這句」「他說的」就是指這一句）`);
         else if (rec && rec.type === 'sticker') out.push(`他這則是「回覆」${await nameOfUser(env, rec.userId, gid)} 傳的一張貼圖`);
-        else out.push('他這則多半是在「回覆」你（球經）之前說的話（你自己說的話沒有存，看不到內容）；問「這句話」的話就說看不到那一句，請他把那句打出來');
+        else out.push('他這則多半是在「回覆」你（球經）之前說的話：上面最近的對話裡「你（球經）」那幾句就是你說過的（只記得最近幾句）；找不到是哪一句的話，就請他把那句打出來');
     }
     return out.join('\n');
 }
@@ -2359,8 +2381,9 @@ async function aiChat(env, event, text, opts = {}) {
     if (!id || !(await kvGetJson(env, KV_AI_CHATS, {}))[id]) return null;
     try {
         const convo = await aiChatContext(env, event).catch(() => '');
+        const mem = await aiMemoryPrompt(env, event).catch(() => '');
         const out = await aiRun(env, {
-            messages: [{ role: 'system', content: AI_CHAT_PROMPT.replace('{WHO}', aiWho(event)) + '\n\n【今天的資料】\n' + await aiContext(env, text, event.source && event.source.userId, !(event.source && (event.source.groupId || event.source.roomId))) + `\n跟你說話的人：${await nameOfUser(env, event.source && event.source.userId, event.source && (event.source.groupId || event.source.roomId))}` + (convo ? '\n\n【群組對話】\n' + convo : '') + (opts.toBot ? CHIME_TO_BOT_RULE : opts.uninvited ? CHIME_RULE : '') }, { role: 'user', content: text }],
+            messages: [{ role: 'system', content: AI_CHAT_PROMPT.replace('{WHO}', aiWho(event)) + '\n\n【今天的資料】\n' + await aiContext(env, text, event.source && event.source.userId, !(event.source && (event.source.groupId || event.source.roomId))) + `\n跟你說話的人：${await nameOfUser(env, event.source && event.source.userId, event.source && (event.source.groupId || event.source.roomId))}` + (convo ? '\n\n【群組對話】\n' + convo : '') + mem + (opts.toBot ? CHIME_TO_BOT_RULE : opts.uninvited ? CHIME_RULE : '') }, { role: 'user', content: text }],
             max_tokens: 200, chat_template_kwargs: { enable_thinking: false },
         });
         let c = out && (out.response ?? (out.choices && out.choices[0] && out.choices[0].message && out.choices[0].message.content));
@@ -2368,12 +2391,140 @@ async function aiChat(env, event, text, opts = {}) {
         c = c.replace(/<think>[\s\S]*?<\/think>/g, '').trim().replace(/^["「『]|["」』]$/g, '').trim();
         if (opts.uninvited && (!c || /^skip\b/i.test(c) || /\bSKIP\b/.test(c))) return null;
         // AI 不能真的改資料：回覆裡說「記下了」「幫你加了」這類就換掉，免得大家以為真的做了
-        if (c && AI_FAKE_ACTION_RE.test(c)) return AI_CANT_ACT_TEXT;
-        return c ? c.slice(0, 200) : null;
+        if (c && AI_FAKE_ACTION_RE.test(c)) c = AI_CANT_ACT_TEXT;
+        else if (c && AI_FAKE_MEMORY_RE.test(c)) c = AI_CANT_REMEMBER_TEXT;
+        if (!c) return null;
+        c = c.slice(0, 200);
+        await rememberBotReply(env, event, c);
+        return c;
     } catch (e) {
         console.log('ai chat failed', e && e.message);
         return null;
     }
+}
+
+// === AI 長期記憶（韋伶 12-25）===
+// 只收韋伶自己（超級管理員）叫球經時說的「記住：…」「以後叫我…」，別人說的不記，免得有人教她亂講。
+// 存在 KV（不會進 GitHub）：line_ai_mem:c:<聊天室> 這個群組／私訊的事；line_ai_mem:u:<userId> 關於這個人的事（叫他什麼），他在哪裡說話都適用。
+// 每次 AI 聊天都把這兩份帶進去（很短）；韋伶私訊「AI記憶」看、「忘記 3」刪。
+const AI_MEM_MAX = 10;
+const memChatKey = id => `line_ai_mem:c:${id}`;
+const memUserKey = id => `line_ai_mem:u:${id}`;
+const MEM_CALL_RE = /^(?:你)?(?:以後|之後|從現在開始|從今天開始)?(?:都)?(?:要)?(?:叫我|稱呼我|喊我)(?:做|為|成)?\s*[「『"“]?([^「」『』"“”\s]{1,10})[」』"”]?(?:就好|就可以|喔|哦|啦|吧|好嗎|好不好|唷)?[!！~～。.]*$/;
+const MEM_NOCALL_RE = /^(?:你)?(?:以後|之後)?(?:都)?(?:不要|別|不准)(?:再)?(?:叫我|稱呼我|喊我)\s*[「『"“]?([^「」『』"“”\s]{1,10})[」』"”]?(?:了|喔|啦)?[!！~～。.]*$/;
+const MEM_SAVE_RE = /^(?:請|幫我)?(?:你)?(?:要)?(?:記住|記得|記一下|記起來)\s*[:：,，]?\s*(.{2,60})$/;
+const AI_MEM_LIST_RE = /^(?:看)?(?:ai|AI|Ai)?(?:的)?記憶(?:清單|列表)?$|^(?:你)?記得(?:哪些|什麼)(?:事)?[?？]?$/;
+const AI_MEM_FORGET_RE = /^忘記\s*[:：]?\s*(.{1,30})$/;
+
+async function maybeAiMemory(rawEnv, event) {
+    if (!event || event.type !== 'message' || !event.message || event.message.type !== 'text') return null;
+    const src = event.source || {};
+    const raw = String(event.message.text || '');
+    const called = raw.includes('@' + BOT_NAME) || /^\s*(?:可愛)?球經/.test(raw);
+    if ((src.groupId || src.roomId) && !called) return null; // 群組裡要叫球經才算在教她
+    const text = raw.replace(new RegExp('@' + BOT_NAME + '\\s*', 'g'), '').trim().replace(/^(?:可愛)?球經[\s,，:：~～!！、]*/, '').trim();
+    let body = text;
+    const save = text.match(MEM_SAVE_RE);
+    if (save) body = save[1].trim();
+    const call = body.match(MEM_CALL_RE);
+    const nocall = !call && body.match(MEM_NOCALL_RE);
+    if (!save && !call && !nocall) return null;
+    if (/[?？]|嗎|呢$|哪些|什麼|甚麼|幾個|幾條/.test(text)) return null; // 問句（「你記得我嗎」）不是在教她
+    if (!(await isSuperAdmin(rawEnv, src.userId))) return `只有${(src.groupId || src.roomId) ? await adminName() : '球經的管理員'}可以教我記事情喔 🙏`;
+    const aiOn = !!(await kvGetJson(rawEnv, KV_AI_CHATS, {}))[chatIdOf(event)];
+    const offNote = aiOn ? '' : '\n（這裡還沒開 AI，開了聊天時才會用到）';
+    if (call || nocall) {
+        const v = (call || nocall)[1];
+        const key = memUserKey(src.userId);
+        const list = (await kvGetJson(rawEnv, key, [])).filter(m => m.kind !== 'call' && m.kind !== 'nocall');
+        list.push({ kind: call ? 'call' : 'nocall', v, at: new Date().toISOString() });
+        await kvPutJson(rawEnv, key, list.slice(-AI_MEM_MAX));
+        return (call ? `好，記住了 ✍️ 以後叫你「${v}」` : `好，記住了 ✍️ 以後不叫你「${v}」`) + '（在哪個群組都一樣）' + offNote;
+    }
+    const note = body.replace(/[。.!！]+$/, '').slice(0, 60);
+    const key = memChatKey(chatIdOf(event));
+    const list = (await kvGetJson(rawEnv, key, [])).filter(m => m.t !== note);
+    list.push({ kind: 'note', t: note, at: new Date().toISOString() });
+    const kept = list.slice(-AI_MEM_MAX);
+    await kvPutJson(rawEnv, key, kept);
+    return `好，記住了 ✍️「${note}」` + ((src.groupId || src.roomId) ? '（這個群組聊天時會記得）' : '（在這個私訊裡會記得）') + (list.length > AI_MEM_MAX ? `\n（每個地方最多記 ${AI_MEM_MAX} 條，最舊的一條忘掉了）` : '') + offNote;
+}
+
+// 帶進 AI 的記憶：這個聊天室的事 + 現在跟它說話的人要怎麼叫
+async function aiMemoryPrompt(env, event) {
+    const raw = scope().raw || env;
+    const src = event.source || {};
+    const lines = [];
+    for (const m of await kvGetJson(raw, memChatKey(chatIdOf(event)), [])) if (m.t) lines.push(m.t);
+    if (src.userId) {
+        const name = await nameOfUser(env, src.userId, src.groupId || src.roomId);
+        for (const m of await kvGetJson(raw, memUserKey(src.userId), [])) {
+            if (m.kind === 'call') lines.push(`跟你說話的${name}要你叫「${m.v}」：直接用「${m.v}」稱呼${name}，這是${name}自己要求的，不要反駁、不要說只有你才是${m.v}`);
+            else if (m.kind === 'nocall') lines.push(`不要叫${name}「${m.v}」`);
+            else if (m.t) lines.push(`關於${name}：${m.t}`);
+        }
+    }
+    return lines.length ? '\n\n【要記住的事（管理員教的，一定要照做，比上面的個性設定優先）】\n' + lines.map(x => '- ' + x).join('\n') : '';
+}
+
+// 韋伶私訊「AI記憶」：全部列出來（有編號，「忘記 3」刪）
+async function aiMemoryEntries(rawEnv) {
+    const keys = [];
+    let cursor;
+    do {
+        const r = await rawEnv.BALL_KV.list({ prefix: 'line_ai_mem:', cursor });
+        keys.push(...r.keys.map(k => k.name));
+        cursor = r.list_complete ? null : r.cursor;
+    } while (cursor);
+    keys.sort();
+    const mainGid = await rawEnv.BALL_KV.get(KV_MAIN_GROUP);
+    const members = await kvGetJson(rawEnv, KV_MEMBERS, {});
+    const names = await kvGetJson(rawEnv, KV_NAMES, {});
+    const person = id => (members[id] && shortName(members[id].label)) || names[id] || '某個人';
+    const out = [];
+    for (const key of keys) {
+        const [, kind, id] = key.match(/^line_ai_mem:(c|u):(.+)$/) || [];
+        if (!kind) continue;
+        let where;
+        if (kind === 'u') where = `${person(id)}（哪裡都適用）`;
+        else if (id === mainGid) where = '丹尼斯羽球團';
+        else if (/^U/.test(id)) where = `${person(id)} 的私訊`;
+        else {
+            const code = await rawEnv.BALL_KV.get('club_gid:' + id);
+            const club = code && await kvGetJson(rawEnv, 'club:' + code, null);
+            where = (club && club.name) || '別的群組';
+        }
+        const list = await kvGetJson(rawEnv, key, []);
+        list.forEach((m, i) => out.push({ key, i, where, text: m.kind === 'call' ? `要叫「${m.v}」` : m.kind === 'nocall' ? `不要叫「${m.v}」` : m.t }));
+    }
+    return out;
+}
+async function aiMemoryListText(rawEnv) {
+    const all = await aiMemoryEntries(rawEnv);
+    if (!all.length) return '🧠 我現在沒有記住任何事\n（在群組叫我或私訊我說「記住：…」「以後叫我…」，只有你教的我才記）';
+    const lines = [];
+    let last = '';
+    all.forEach((e, n) => {
+        if (e.where !== last) { lines.push(`【${e.where}】`); last = e.where; }
+        lines.push(`${n + 1}. ${e.text}`);
+    });
+    return `🧠 我記住的事（${all.length} 條）\n${lines.join('\n')}\n\n刪掉打「忘記 編號」，例如「忘記 1」；「忘記 全部」全刪`;
+}
+async function aiMemoryForget(rawEnv, what) {
+    const all = await aiMemoryEntries(rawEnv);
+    if (!all.length) return '我現在沒有記住任何事';
+    let pick;
+    if (/^(全部|所有|全都|all)$/i.test(what)) pick = all;
+    else if (/^\d{1,3}$/.test(what)) pick = all.filter((e, n) => n + 1 === Number(what));
+    else pick = all.filter(e => e.text.includes(what) || e.where.includes(what));
+    if (!pick.length) return `找不到「${what}」，打「AI記憶」看編號`;
+    const byKey = new Map();
+    for (const e of pick) (byKey.get(e.key) || byKey.set(e.key, []).get(e.key)).push(e.i);
+    for (const [key, idx] of byKey) {
+        const left = (await kvGetJson(rawEnv, key, [])).filter((m, i) => !idx.includes(i));
+        if (left.length) await kvPutJson(rawEnv, key, left); else await rawEnv.BALL_KV.delete(key);
+    }
+    return `好，忘記了 ${pick.length} 條：\n${pick.map(e => `• ${e.where}：${e.text}`).join('\n')}`;
 }
 
 function chatIdOf(event) {
