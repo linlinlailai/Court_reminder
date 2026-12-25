@@ -310,6 +310,9 @@ async function maybeClubCommand(rawEnv, env, event) {
     if (!gid && await isSuperAdmin(rawEnv, src.userId)) {
         if (ADMIN_HELP_RE.test(compact)) return ADMIN_HELP_TEXT;
         if (DUP_RE.test(compact)) return await dupListText(rawEnv);
+        // 「改 3：新的內容」換掉第 3 條記憶（放在改時間預覽前面，「改 20:00」不會被當成這個）
+        const memEdit = aiMemoryEditMatch(t);
+        if (memEdit) return await aiMemoryEdit(rawEnv, src.userId, memEdit.n, memEdit.text);
         const peek = await clubPeek(rawEnv, t);
         if (peek) return peek;
         const mv = await dmReschedPreview(rawEnv, src.userId, t);
@@ -537,6 +540,7 @@ const ADMIN_HELP_TEXT = '🔑 管理員咒語（只有你私訊我有用）\n\n'
     '• 開啟AI 名字／關閉AI 名字：名字可以是團名、丹尼斯，或某個人（他的私訊）\n' +
     '• AI用量：看今天用了多少 AI 額度\n' +
     '• AI記憶：看我記住的事（你教的），有編號\n' +
+    '• 改 3：新的內容：直接換掉第 3 條（位置和適用的地方不變；叫法那條就打新的叫法）\n' +
     '• 忘記 3：刪掉第 3 條；「忘記 學妹」刪掉有這兩個字的；「忘記 全部」全刪\n' +
     '• 教我記事情（只有你教的我才記）：私訊或在群組叫我，說「記住：…」或「以後叫我…」\n\n' +
     '【認人（丹尼斯）】\n' +
@@ -2541,7 +2545,7 @@ async function aiMemoryListText(rawEnv) {
         if (e.where !== last) { lines.push(`【${e.where}】`); last = e.where; }
         lines.push(`${n + 1}. ${e.text}`);
     });
-    return `🧠 我記住的事（${all.length} 條）\n${lines.join('\n')}\n\n刪掉打「忘記 編號」，例如「忘記 1」；「忘記 全部」全刪`;
+    return `🧠 我記住的事（${all.length} 條）\n${lines.join('\n')}\n\n改內容打「改 編號：新的內容」，例如「改 1：…」\n刪掉打「忘記 編號」，例如「忘記 1」；「忘記 全部」全刪`;
 }
 async function aiMemoryForget(rawEnv, what) {
     const all = await aiMemoryEntries(rawEnv);
@@ -2558,6 +2562,46 @@ async function aiMemoryForget(rawEnv, what) {
         if (left.length) await kvPutJson(rawEnv, key, left); else await rawEnv.BALL_KV.delete(key);
     }
     return `好，忘記了 ${pick.length} 條：\n${pick.map(e => `• ${e.where}：${e.text}`).join('\n')}`;
+}
+
+// 韋伶私訊「改 3：新的內容」（也可以「改第3條 新的內容」）：換掉第 3 條，位置和適用的地方不變
+// 要有「：」「條」或空一格；「改 7:30」「改 20:00」「改 7 點」是改時間，不算
+function aiMemoryEditMatch(t) {
+    const s0 = String(t || '').trim().replace(/^(?:可愛)?(?:球經)?\s*/, '');
+    const m = s0.match(/^(?:改|修改|更改|換)\s*(?:第)?\s*(\d{1,2})\s*(條)?\s*([:：,，]?)\s*([\s\S]*)$/);
+    if (!m) return null;
+    const text = m[4].trim();
+    if (!m[2] && !m[3] && (!/^(?:改|修改|更改|換)\s*(?:第)?\s*\d{1,2}\s+\S/.test(s0) || !text || /^[\d點半:：]/.test(text))) return null; // 「改 3 新的內容」要空一格；「改 7 點」不算
+    if (!m[2] && /^\d{2}(?!\d)/.test(text)) return null; // 7:30、20:00
+    return { n: Number(m[1]), text };
+}
+async function aiMemoryEdit(rawEnv, userId, n, text) {
+    const all = await aiMemoryEntries(rawEnv);
+    if (!all.length) return '我現在沒有記住任何事，沒有可以改的';
+    const e = all[n - 1];
+    if (!e) return `沒有第 ${n} 條喔，現在有 ${all.length > 1 ? `1 到 ${all.length}` : '1'} 條，打「AI記憶」看編號`;
+    if (!text) return `要把第 ${n} 條改成什麼？打「改 ${n}：新的內容」`;
+    const list = await kvGetJson(rawEnv, e.key, []);
+    const m = list[e.i];
+    if (!m) return '這條剛剛被改過了，打「AI記憶」再看一次編號';
+    let next;
+    if (m.kind === 'call' || m.kind === 'nocall') {
+        // 叫法：打「學姊」「叫我學姊」「以後叫我學姊」都可以
+        const body = text.replace(/[。.!！]+$/, '');
+        const c = body.match(MEM_CALL_RE) || body.match(MEM_NOCALL_RE);
+        const v = (c ? c[1] : body).replace(/^[「『"“]|[」』"”]$/g, '').trim();
+        if (!v || v.length > 10) return '叫法最多 10 個字，例如「改 ' + n + '：學姊」';
+        next = { ...m, v, at: new Date().toISOString() };
+    } else {
+        // 筆記：「我」換成韋伶，跟用「記住：…」教的一樣
+        const note = firstPersonToName(text.replace(/^(?:記住|記得)\s*[:：,，]?\s*/, '').replace(/[。.!！]+$/, ''), await superAdminName(rawEnv)).slice(0, 60);
+        if (note.length < 2) return '內容太短了，再多寫一點';
+        next = { ...m, t: note, w: userId, at: new Date().toISOString() };
+    }
+    list[e.i] = next;
+    await kvPutJson(rawEnv, e.key, list);
+    const after = next.kind === 'call' ? `要叫「${next.v}」` : next.kind === 'nocall' ? `不要叫「${next.v}」` : next.t;
+    return `好，第 ${n} 條改好了 ✍️（${e.where}）\n原本：${e.text}\n現在：${after}`;
 }
 
 // 各家模型回來的格式不一樣：Workers AI 的 response、OpenAI 的 choices、Responses API 的 output
