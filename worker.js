@@ -6,7 +6,7 @@ export { Monitor };
 /**
  * Cloudflare Worker - 台元健身中心會員查詢代理
  * 部署：main 有新的 worker.js，Cloudflare Workers Builds 會自動部署（設定在 wrangler.toml；這個檔會載入 monitor.js、monitor_page.js）
- * 後台版本：2026-12-27 刪時間軸紀錄、貼圖頁、復原、配對頁標出不在群組的人、取消配對按鈕、丹尼斯配對清單只列群組裡的人、備份、球團連結、可愛風、返回上一頁、直接操作、AI 記憶、各種開關、預覽、LINE 配對（Cloudflare 可能只看這個檔有沒有動，改 monitor*.js 時這行也要改）
+ * 後台版本：2026-12-27 球團名字跟著 LINE、刪時間軸紀錄、貼圖頁、復原、配對頁標出不在群組的人、取消配對按鈕、丹尼斯配對清單只列群組裡的人、備份、球團連結、可愛風、返回上一頁、直接操作、AI 記憶、各種開關、預覽、LINE 配對（Cloudflare 可能只看這個檔有沒有動，改 monitor*.js 時這行也要改）
  * 
  * 部署：Cloudflare Worker → Edit code → 貼上 → Deploy
  */
@@ -422,9 +422,9 @@ async function clubOnJoin(rawEnv, event) {
             const r = await fetch(`https://api.line.me/v2/bot/group/${gid}/summary`, { headers: { Authorization: `Bearer ${rawEnv.LINE_CHANNEL_ACCESS_TOKEN}` } });
             if (r.ok) name = String((await r.json()).groupName || '').trim();
         } catch (e) { /* 拿不到群組名稱就用預設 */ }
-        name = name.slice(0, 30) || '新球團';
+        name = [...name.replace(/\s+/g, ' ')].slice(0, 30).join('').trim() || '新球團';
         const code = newClubCode();
-        await kvPutJson(rawEnv, CLUB_KEY_PREFIX + code, { gid, name, at: new Date().toISOString() });
+        await kvPutJson(rawEnv, CLUB_KEY_PREFIX + code, { gid, name, lineName: name, at: new Date().toISOString() });
         await rawEnv.BALL_KV.put(CLUB_GID_PREFIX + gid, code);
         club = { code, gid, name };
         const ce0 = clubEnv(rawEnv, club);
@@ -781,6 +781,37 @@ async function findClubByName(rawEnv, name) {
     const r = await findClubsByName(rawEnv, name);
     return r.length === 1 ? r[0] : null;
 }
+// === 球團名字跟著 LINE 群組名字換（韋伶 12-27）===
+// 登記紀錄的 lineName = 上次從 LINE 拿到的名字。現在用的名字跟它一樣 → 沒有自己取過，LINE 改了就一起換；不一樣 → 在設定頁自己取的，不動。
+// 沒有 lineName 的舊團：名字跟 LINE 一樣就開始跟；不一樣分不出是誰改的，先不動，後台「管理」頁有按鈕可以改用 LINE 的
+// 只在後台跟 KV 對帳時問（最多一分鐘一次），變了才寫 KV；問不到就維持原名。丹尼斯只換顯示用的 groupName，認群組還是看群組 ID
+async function lineGroupName(raw, gid) {
+    try {
+        const r = await fetch(`https://api.line.me/v2/bot/group/${gid}/summary`, { headers: { Authorization: `Bearer ${raw.LINE_CHANNEL_ACCESS_TOKEN}` } });
+        return r.ok ? [...String((await r.json()).groupName || '').replace(/\s+/g, ' ').trim()].slice(0, 30).join('').trim() || null : null;
+    } catch (e) { return null; }
+}
+async function renameClub(raw, club, name, saved) {
+    const rec = await kvGetJson(raw, CLUB_KEY_PREFIX + club.code, null);
+    if (!rec) return;
+    const was = [...new Set([rec.name, ...(rec.was || [])])].filter(x => x && x !== name).slice(0, 3); // 私訊用舊名字也找得到
+    await kvPutJson(raw, CLUB_KEY_PREFIX + club.code, { ...rec, name, lineName: name, was });
+    await kvPutJson(clubEnv(raw, club), GROUP_CONFIG_KV_KEY, { ...(saved || {}), groupName: name });
+}
+async function followNames(raw, clubs) {
+    await Promise.all(clubs.filter(c => !c.leftAt).map(async c => {
+        const line = await lineGroupName(raw, c.gid);
+        if (!line || line === c.lineName) return;
+        const saved = await kvGetJson(clubEnv(raw, c), GROUP_CONFIG_KV_KEY, null), name = (saved && saved.groupName) || c.name;
+        if (c.lineName && name === c.lineName) { await renameClub(raw, c, line, saved); c.name = line; }
+        else { const rec = await kvGetJson(raw, CLUB_KEY_PREFIX + c.code, null); if (rec) await kvPutJson(raw, CLUB_KEY_PREFIX + c.code, { ...rec, lineName: line }); }
+        c.lineName = line;
+    }));
+    const saved = await kvGetJson(raw, GROUP_CONFIG_KV_KEY, null), gid = await raw.BALL_KV.get(KV_MAIN_GROUP);
+    const line = gid ? await lineGroupName(raw, gid) : null, now = (saved && saved.groupName) || DEFAULT_GROUP_CONFIG.groupName;
+    if (line && line !== now) await kvPutJson(raw, GROUP_CONFIG_KV_KEY, { ...(saved || {}), groupName: line });
+    return line || now;
+}
 async function findClubsByName(rawEnv, name) {
     const n = nameKey(String(name || '').normalize('NFKC'));
     if (!n) return [];
@@ -788,11 +819,12 @@ async function findClubsByName(rawEnv, name) {
     const withNames = [];
     for (const c of clubs) {
         const cfgName = ((await kvGetJson(clubEnv(rawEnv, c), GROUP_CONFIG_KV_KEY, null)) || {}).groupName || '';
-        withNames.push({ c, keys: [c.name, cfgName].filter(Boolean).map(x => nameKey(String(x).normalize('NFKC'))) });
+        withNames.push({ c, keys: [c.name, cfgName].filter(Boolean).map(x => nameKey(String(x).normalize('NFKC'))), was: (c.was || []).map(x => nameKey(String(x).normalize('NFKC'))) });
     }
     const exact = withNames.filter(x => x.keys.includes(n)).map(x => x.c);
     if (exact.length) return exact;
-    return withNames.filter(x => x.keys.some(k => k.includes(n) || n.includes(k))).map(x => x.c);
+    const part = withNames.filter(x => x.keys.some(k => k && (k.includes(n) || n.includes(k)))).map(x => x.c);
+    return part.length ? part : withNames.filter(x => x.was.some(k => k && k.includes(n))).map(x => x.c); // 都沒有才看改名前的
 }
 async function clubNameMiss(rawEnv, name) {
     const many = await findClubsByName(rawEnv, name);
@@ -1790,7 +1822,7 @@ function adminDeps() {
         // 在那一團的範圍裡讀 LINE 配對清單（別團看不到丹尼斯的人，規則在 groupUserIds）
         lineMembers: async env => (await (await getLineMembers(env, null)).json()).members,
         dmPeople: adminDmPeople,
-        kvGetJson, allClubs, clubEnv, buildScope, inScope, cardOf, shortName, linksOf: key => (key === 'main' ? { site: DEFAULT_GROUP_CONFIG.siteUrl } : clubLinks(key)), mainName: DEFAULT_GROUP_CONFIG.groupName, aiFree: AI_FREE_NEURONS, aiStop: AI_STOP_NEURONS,
+        followNames, kvGetJson, allClubs, clubEnv, buildScope, inScope, cardOf, shortName, linksOf: key => (key === 'main' ? { site: DEFAULT_GROUP_CONFIG.siteUrl } : clubLinks(key)), mainName: DEFAULT_GROUP_CONFIG.groupName, aiFree: AI_FREE_NEURONS, aiStop: AI_STOP_NEURONS,
         loadPlayers: async (rawEnv, env) => {
             if (!env.CLUB) EXTRA_PLAYERS = await kvGetJson(rawEnv, KV_EXTRA_PLAYERS, []).catch(() => []);
             return loadSitePlayers();
@@ -1815,7 +1847,7 @@ async function adminAct(env, b) {
     }
     const rows = [...rec.after].map(([k, now]) => [k, rec.before.get(k), now]).filter(([, was, now]) => JSON.stringify(was) !== JSON.stringify(now));
     const stub = monitorStub(env);
-    if (res && res.ok && rows.length && b.act !== 'undo' && stub) {
+    if (res && res.ok && rows.length && b.act !== 'undo' && !audit.noUndo && stub) {
         const gone = rows.filter(([k, was, now]) => /line_signup:/.test(k) && was && !now).map(([, was]) => (was.m.label ? shortName(was.m.label) : was.m.displayName || was.m.rawName || '這個人'));
         const word = b.day === taipeiToday() ? '今天' : '明天';
         const t = b.act === 'off' ? `取消 ${[...new Set(gone)].join('、')} ${word}的報名` : audit.what || (audit.extra[0] && audit.extra[0].d.t) || res.text;
@@ -1971,6 +2003,17 @@ async function adminDo(raw, b, audit) {
         await setGroupFlag(raw, b.g, 'dupSay', on);
         audit.extra.push({ gid, act: 'set', d: { t: `${on ? '打開' : '關掉'}撞卡時在群組說` } });
         return { ok: true, text: `撞卡時${on ? '會' : '不會'}在這個群組說，最慢一分鐘後生效` };
+    }
+    if (b.act === 'linename') {
+        if (gid === 'main') return no('丹尼斯本來就跟著 LINE 的名字');
+        const club = env.CLUB, line = await lineGroupName(raw, gid);
+        if (!line) return no('現在問不到 LINE 的群組名字，等一下再試');
+        await renameClub(raw, club, line, await kvGetJson(env, GROUP_CONFIG_KV_KEY, null));
+        const stub = monitorStub(raw);
+        if (stub) await stub.rename(b.g, line);
+        audit.noUndo = true; // 想換回來就在設定頁改名字
+        audit.extra.push({ gid, act: 'set', d: { t: `把球團名字換成 LINE 的「${line}」` } });
+        return { ok: true, text: `名字換成「${line}」了，以後 LINE 改名也會跟著換` };
     }
     // 哪張貼圖在這團算 +幾（0 = 不算）。跟在群組回覆「算+1」「取消貼圖」存在同一個地方，各團分開
     if (b.act === 'sticker') {

@@ -190,6 +190,7 @@ export class Monitor extends DurableObject {
         return true;
     }
 
+    async rename(key, name) { this.setMeta('groups', JSON.stringify(JSON.parse(this.meta('groups') || '[]').map(g => g.key === key ? { ...g, name, line: name } : g))); }
     // === 給後台頁看的 ===
     async days(gids, days) {
         const q = days.map(() => '?').join(',');
@@ -379,7 +380,9 @@ async function ensureSync(env, stub, d, fresh) {
     try {
         const now = Date.now(), today = dayOf(now);
         const clubs = await d.allClubs(env);
-        const groups = [{ gid: 'main', key: 'main', name: d.mainName }, ...clubs.map(c => ({ gid: c.gid, key: c.code, name: c.name, left: c.leftAt || undefined }))];
+        let mainName = d.mainName;
+        try { mainName = await d.followNames(env, clubs) || mainName; } catch (e) { console.log('group names failed', e && e.message); } // LINE 的群組改名了就跟著換
+        const groups = [{ gid: 'main', key: 'main', name: mainName }, ...clubs.map(c => ({ gid: c.gid, key: c.code, name: c.name, line: c.lineName || undefined, left: c.leftAt || undefined }))];
         const names = await d.kvGetJson(env, 'line_names', {});
         const data = [];
         for (const g of groups) {
@@ -522,7 +525,7 @@ const VIEWS = {
         if (!g) return { ...base, group: null };
         const [rows, gi, ai, mainGid] = await Promise.all([stub.days(null, [today, tmr]), groupInfo(env, d, g, true), d.kvGetJson(env, 'line_ai_chats', {}), env.BALL_KV.get('line_main_group')]);
         const ban = new Map(gi.bans.filter(b => b.availDate > today).map(b => [d.cardOf(b.playerId), b.availDate]));
-        return { ...base, group: { key: g.key, name: gi.name, ai: !!ai[g.gid === 'main' ? mainGid : g.gid], short: gi.short, dupSay: gi.dupSay, unpaired: gi.unknown.length, times: gi.times, days: { [today]: dayView(gi, today, rows, d), [tmr]: dayView(gi, tmr, rows, d) },
+        return { ...base, group: { key: g.key, name: gi.name, line: g.line && g.line !== gi.name ? g.line : undefined, ai: !!ai[g.gid === 'main' ? mainGid : g.gid], short: gi.short, dupSay: gi.dupSay, unpaired: gi.unknown.length, times: gi.times, days: { [today]: dayView(gi, today, rows, d), [tmr]: dayView(gi, tmr, rows, d) },
             players: gi.players.map(p => ({ c: d.cardOf(p.id), n: d.shortName(p.label), q: [p.label, (p.nicks || []).join(' '), String(p.id).slice(7).replace(/\d+$/, '')].join(' '), h: p.headCard ? 1 : 0, b: ban.get(d.cardOf(p.id)) })) } };
     },
     // 所有開關：每一團一列

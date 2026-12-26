@@ -22,7 +22,7 @@ export const MONITOR_PAGE = String.raw`<!DOCTYPE html>
 :root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
 *{box-sizing:border-box;min-width:0}
 html{-webkit-text-size-adjust:100%;background:var(--bg)}
-body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 ui-rounded,"SF Pro Rounded",system-ui,-apple-system,"PingFang TC","Noto Sans TC","Microsoft JhengHei",sans-serif;overflow-x:clip;padding-bottom:calc(92px + env(safe-area-inset-bottom,0px))}
+body{overflow-wrap:break-word;margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 ui-rounded,"SF Pro Rounded",system-ui,-apple-system,"PingFang TC","Noto Sans TC","Microsoft JhengHei",sans-serif;overflow-x:clip;padding-bottom:calc(92px + env(safe-area-inset-bottom,0px))}
 button,input,select{font:inherit;color:inherit}
 button{cursor:pointer}
 :focus-visible{outline:3px solid var(--s2);outline-offset:2px}
@@ -40,6 +40,7 @@ header .tx{align-self:center;padding:4px 0 22px}
 #mas svg{width:112px;height:132px;display:block;margin-top:-2px}
 h1{font-size:clamp(25px,7vw,38px);line-height:1.2;margin:0 0 6px;font-weight:800;text-wrap:balance;word-break:keep-all;overflow-wrap:anywhere}
 header p{margin:0;color:var(--ont2);font-size:15px;line-height:1.45}
+h1,h2,.m,#v .b>div span:first-child{min-width:0;overflow-wrap:anywhere;white-space:normal}
 h2{font-size:20px;line-height:1.3;margin:0 0 8px;font-weight:800}
 h3{font-size:16px;margin:20px 0 6px}
 .card{background:var(--card);border-radius:26px;padding:18px 16px;margin:14px 0}
@@ -134,7 +135,7 @@ details[open] summary::after{transform:rotate(-135deg);margin-bottom:-4px}
 .read{font-size:14px;min-height:22px;margin:10px 0 0;background:var(--soft);border-radius:14px;padding:8px 12px}
 .b{padding:7px 0}
 .b div{display:flex;justify-content:space-between;gap:10px;font-size:15px}
-.b div span:last-child{color:var(--dim);font-variant-numeric:tabular-nums;white-space:nowrap;font-size:14px}
+.b div span:last-child{flex:none;color:var(--dim);font-variant-numeric:tabular-nums;white-space:nowrap;font-size:14px}
 .b .pb{height:12px;border-radius:6px}.b .pb i{border-radius:6px}
 .nums{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:18px 0 14px}
 .nums div{background:var(--card);border-radius:20px;padding:12px 6px;text-align:center}
@@ -493,7 +494,9 @@ const VIEW = {
             o += '<a class="lk" href="#l-' + h(g.key) + '">LINE 配對' + (g.unpaired ? '，' + g.unpaired + ' 個還沒配' : '') + '</a>';
             o += '<h2>這一團的開關</h2><div>' + sw('ma', 'AI 小幫手', g.ai, '看不懂的話會請 AI 幫忙，也會聊天') + sw('mh', '喊缺人', g.short, '有人 +1 或取消後差一位，球經就在回覆裡喊，例如「缺一就成團」') + sw('mz', '撞卡提醒', g.dupSay, '同一張卡今天在別團也排了，就在這個群組說一聲') + '</div>' +
                 '<p class="sub">在這裡改的不會在群組發訊息。</p>';
+            if (g.line) o += '<h2>球團名字</h2><p>LINE 群組現在叫「' + h(g.line) + '」，這裡用的是「' + h(g.name) + '」，所以不會自動換。</p><button class="btn" type="button" id="ln" style="width:100%">改用 LINE 的名字</button>';
             $('v').innerHTML = o;
+            if ($('ln')) $('ln').onclick = () => ask({ title: '名字換成「' + g.line + '」？', body: '後台、這團的網站和設定頁都會換，連結不變。以後 LINE 改名也會跟著換。', yes: '換', no: '先不要', run: () => post({ act: 'linename', g: g.key }) });
             onSeg('sd', i => { st.day = i; st.pick = []; draw(); });
             const each = (a, fn) => $('v').querySelectorAll('[data-' + a + ']').forEach(b => { b.onclick = () => fn(x.list[Number(b.dataset[a])]); });
             each('off', r => ask({ title: '取消 ' + r.name + ' ' + word + '的報名？', body: g.name + '，' + mdw(day) + (r.t ? '\n排好的名單上還會有這個人，要在群組打「生' + (st.day ? '明天' : '') + '通知」才會拿掉。' : ''), yes: '取消報名', no: '留著', del: true, run: () => post({ act: 'off', g: g.key, day, card: r.pair ? r.key : undefined, id: r.id }) }));
