@@ -116,6 +116,39 @@ th{color:var(--dim);font-weight:600}
 .login label{display:block;font-weight:600;margin:22px 0 6px}
 .login .btn{width:100%;margin-top:12px;background:var(--court);color:var(--onc);border:0}
 .msg{color:var(--bad);min-height:24px;margin:10px 0}
+dialog{border:0;border-radius:14px;padding:20px;width:min(420px,calc(100vw - 32px));background:var(--bg);color:var(--ink)}
+dialog::backdrop{background:#0008}
+dialog h2{margin:0 0 6px}
+dialog p{margin:0 0 4px;white-space:pre-line;overflow-wrap:anywhere}
+dialog textarea{width:100%;min-height:92px;border:1px solid var(--line);border-radius:9px;background:var(--bg);color:inherit;padding:10px 12px;font:inherit;font-size:16px;margin-top:8px}
+.act{display:flex;gap:8px;margin-top:18px}
+.act .btn{flex:1}
+.btn.go{background:var(--court);color:var(--onc);border-color:var(--court)}
+.btn.del{background:var(--bad);color:var(--bg);border-color:var(--bad)}
+.btn:disabled{opacity:.5}
+.ts{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:12px}
+.lk{display:flex;align-items:center;justify-content:space-between;min-height:48px;padding:0 14px;margin-top:10px;border:1px solid var(--line);border-radius:9px;color:inherit;text-decoration:none;font-weight:600}
+.lk::after{content:"›";color:var(--dim);font-size:20px}
+.mr{display:flex;align-items:center;gap:8px;padding:8px 0;border-top:1px solid var(--line)}
+.mr:first-child{border-top:0}
+.mr .m{flex:1;overflow-wrap:anywhere}
+.mr small{color:var(--dim);font-size:14px;display:block}
+.mr .btn{flex:none;min-height:44px;padding:0 12px;font-size:15px}
+.tg{flex:none;width:56px;height:34px;border:0;border-radius:17px;background:var(--s0);position:relative;padding:0}
+.tg::before{content:"";position:absolute;inset:-6px}
+.tg::after{content:"";position:absolute;left:3px;top:3px;width:28px;height:28px;border-radius:14px;background:#fff}
+.tg[aria-checked=true]{background:var(--good)}
+.tg[aria-checked=true]::after{left:25px}
+.ch{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}
+.ch button{border:1px solid var(--line);border-radius:22px;background:var(--bg);min-height:44px;padding:0 14px}
+.ch button small{color:var(--dim);font-size:13px;margin-left:4px}
+.ch button[aria-pressed=true]{background:var(--court);border-color:var(--court);color:var(--onc)}
+.ch button[aria-pressed=true] small{color:var(--onc2)}
+.stick{position:sticky;bottom:calc(68px + env(safe-area-inset-bottom,0px));padding:8px 0;background:var(--bg);z-index:3}
+.stick .btn{width:100%}
+#toast{position:fixed;left:12px;right:12px;bottom:calc(70px + env(safe-area-inset-bottom,0px));z-index:7;max-width:560px;margin:0 auto;background:var(--ink);color:var(--bg);border-radius:12px;padding:6px 6px 6px 16px;display:flex;align-items:center;gap:8px;white-space:pre-line;font-size:15px}
+#toast span{flex:1;padding:6px 0;overflow-wrap:anywhere}
+#toast button{border:0;background:none;min-width:44px;min-height:44px;font-weight:700;color:inherit}
 .demo{background:var(--shut);color:#3a2b00;text-align:center;font-size:14px;font-weight:600;padding:7px 12px}
 [hidden]{display:none!important}
 @media(min-width:700px){.f{grid-template-columns:1fr 1fr 1fr}.nums{grid-template-columns:repeat(6,1fr)}}
@@ -136,10 +169,12 @@ th{color:var(--dim);font-weight:600}
 <a href="#groups"><svg viewBox="0 0 24 24"><path d="M4 3h16v18H4zM4 12h16M12 3v6M12 15v6M4 9h16M4 15h16"/></svg>球團</a>
 <a href="#timeline"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/></svg>時間軸</a>
 <a href="#people"><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21c1-5 4-7 8-7s7 2 8 7"/></svg>個人</a>
-<a href="#ai"><svg viewBox="0 0 24 24"><path d="M5 20V11M12 20V4M19 20v-6"/></svg>AI 用量</a>
+<a href="#ai"><svg viewBox="0 0 24 24"><path d="M5 20V11M12 20V4M19 20v-6"/></svg>AI</a>
 <a href="#system"><svg viewBox="0 0 24 24"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg>系統</a>
 </div></nav>
+<div id="toast" role="status" hidden><span id="tm"></span><button id="tx" type="button">好</button></div>
 </div>
+<dialog id="dlg" aria-labelledby="dt"><h2 id="dt"></h2><p id="db"></p><div id="dx"></div><p class="msg" id="dm" role="alert"></p><div class="act"><button class="btn" id="dno" type="button">不要</button><button class="btn go" id="dgo" type="button"></button></div></dialog>
 <script nonce="__NONCE__">
 {
 const $ = id => document.getElementById(id);
@@ -154,7 +189,7 @@ const md = d => Number(d.slice(5, 7)) + '/' + Number(d.slice(8, 10));
 const wk = d => '日一二三四五六'[new Date(d + 'T00:00:00Z').getUTCDay()];
 const mdw = d => md(d) + '（' + wk(d) + '）';
 const add = (d, n) => { const x = new Date(d + 'T00:00:00Z'); x.setUTCDate(x.getUTCDate() + n); return x.toISOString().slice(0, 10); };
-const st = { tab: 'groups', day: 0, tl: { day: '', g: '', kind: '' }, q: '', sort: 'up', pg: '', ai: 0, col: -1 };
+const st = { tab: 'groups', day: 0, tl: { day: '', g: '', kind: '' }, q: '', sort: 'up', pg: '', ai: 0, col: -1, mg: '', mq: '', pick: [] };
 // 返回上一頁：每看一頁，瀏覽器歷史就記第幾頁（history.state.i）；離開時把那一頁的篩選、捲到哪、展開的、資料留在 snaps，回來直接還原
 const snaps = new Map();
 let cur = -1, jump = null;
@@ -172,7 +207,37 @@ async function api(name, q, fresh) {
     if (!r.ok) throw new Error((j.error || '讀取失敗') + (j.detail ? '（' + j.detail + '）' : ''));
     return j;
 }
-function showLogin() { snaps.clear(); data = null; $('v').innerHTML = ''; $('app').hidden = true; $('login').hidden = false; $('pw').focus(); }
+// 要改東西的都送到這裡。回 { ok, text }；連不上就說不確定
+async function post(b) {
+    if (demo) return demo('do', b);
+    let r;
+    try { r = await fetch('/admin/api/do', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b) }); }
+    catch (e) { return { ok: false, text: '連不上，不確定有沒有改到。按「更新」看現在的樣子' }; }
+    if (r.status === 401) { if ($('dlg').open) $('dlg').close(); showLogin(); return null; }
+    const j = await r.json().catch(() => ({}));
+    return r.ok ? j : { ok: false, text: j.error || '沒有做完，按「更新」看現在的樣子再試' };
+}
+function toast(t) { $('tm').textContent = t || ''; $('toast').hidden = !t; }
+// 改完：其他頁留著的資料都算舊的，這一頁重新讀
+async function changed(t) { toast(t); for (const s of snaps.values()) s.old = true; await load(false, true); }
+// 確認的小視窗。run 回 { ok, text }：成功就關掉並重新讀，沒成功就把原因留在視窗裡
+function ask(o) {
+    const dl = $('dlg');
+    $('dt').textContent = o.title; $('db').textContent = o.body || ''; $('dx').innerHTML = o.html || ''; $('dm').textContent = '';
+    $('dno').textContent = o.no || '不要'; $('dgo').textContent = o.yes || ''; $('dgo').hidden = !o.yes; $('dgo').disabled = false; $('dno').disabled = false;
+    $('dgo').className = 'btn ' + (o.del ? 'del' : 'go');
+    $('dno').onclick = () => dl.close();
+    $('dgo').onclick = async () => {
+        $('dgo').disabled = true; $('dno').disabled = true; $('dm').textContent = '';
+        const r = await o.run();
+        $('dgo').disabled = false; $('dno').disabled = false;
+        if (!r) return;
+        if (!r.ok) { $('dm').textContent = r.text; return; }
+        dl.close(); await changed(r.text);
+    };
+    if (!dl.open) dl.showModal();
+}
+function showLogin() { toast(''); snaps.clear(); data = null; $('v').innerHTML = ''; $('app').hidden = true; $('login').hidden = false; $('pw').focus(); }
 function head(t, s) { $('t').textContent = t; $('s').textContent = s || ''; }
 const person = (key, name, extra) => '<a class="' + (extra || '') + '" href="#p-' + h(key) + '">' + h(name) + '</a>';
 const bars = (rows, max, color) => rows.length ? rows.map(r => '<div class="b"><div><span>' + h(r[0]) + '</span><span>' + h(r[2]) + '</span></div><em style="width:' + (max ? Math.max(0.5, r[1] / max * 100) : 0) + '%' + (color ? ';background:' + color : '') + '"></em></div>').join('') : '<p class="empty">還沒有紀錄</p>';
@@ -201,11 +266,76 @@ const VIEW = {
                 } else if (x.n) o += '<p class="empty">還沒有生通知，所以還沒排時段。</p>';
                 if (miss.length && x.slots.length) o += '<p><span class="out">沒排到：</span>' + miss.map(r => h(r.name) + '（' + h(r.out) + '）').join('、') + '</p>';
                 if (x.n) o += '<details><summary>報名順序，誰幾點喊的</summary><div>' + x.list.map(r => '<a class="row" href="#p-' + h(r.key) + '"><time>' + hm(r.at) + '</time><span class="m">' + h(r.name) + (r.by ? ' <small>' + h(r.by) + (r.src === 'schedule' ? ' 貼名單' : ' 幫報') + '</small>' : r.via === 'sticker' ? ' <small>貼圖</small>' : '') + '</span>' + (dOf(r.at) !== day ? '<span class="e">' + md(dOf(r.at)) + ' 喊的</span>' : '') + '</a>').join('') + '</div></details>';
-                o += '<p class="sub">AI ' + (g.ai ? '開著' : '關著') + '，名單 ' + g.players + ' 人' + (g.unpaired ? '，' + g.unpaired + ' 個 LINE 帳號還沒配對' : '') + (g.last ? '，最後動作 ' + (dOf(g.last) === d.today ? '' : md(dOf(g.last)) + ' ') + hm(g.last) : '') + '</p></section>';
+                o += '<p class="sub">AI ' + (g.ai ? '開著' : '關著') + '，名單 ' + g.players + ' 人' + (g.unpaired ? '，' + g.unpaired + ' 個 LINE 帳號還沒配對' : '') + (g.last ? '，最後動作 ' + (dOf(g.last) === d.today ? '' : md(dOf(g.last)) + ' ') + hm(g.last) : '') + '</p><a class="lk" href="#m-' + h(g.key) + '">幫人報名、取消、改時間</a></section>';
             }
             if (d.left.length) o += '<h2>已經離開的群組</h2>' + d.left.map(g => '<div class="row"><span class="m">' + h(g.name) + '</span><span class="e">' + md(dOf(g.at)) + ' 離開</span></div>').join('');
             $('v').innerHTML = o;
             onSeg('sd', i => { st.day = i; draw(); });
+        },
+    },
+    manage: {
+        load: () => ['manage', { g: st.mg }],
+        draw() {
+            const d = data, g = d.group;
+            if (!g) { head('找不到這個球團', ''); $('v').innerHTML = '<p class="empty">球經可能已經不在那個群組了。</p>'; return; }
+            const day = st.day ? d.tmr : d.today, word = st.day ? '明天' : '今天', x = g.days[day];
+            const on = new Set(x.list.map(r => r.key)), heads = new Set(); x.slots.forEach(s => s.p.forEach(p => { if (p.h) heads.add(p.c); }));
+            const free = g.players.filter(p => !on.has(p.c));
+            st.pick = st.pick.filter(c => free.some(p => p.c === c));
+            head(g.name, word + ' ' + mdw(day) + '，' + x.n + ' 人報名');
+            let o = seg('sd', ['今天 ' + md(d.today), '明天 ' + md(d.tmr)], st.day);
+            if (x.noGame) o += '<p class="alert">' + word + '已經說不成團了，改名單不會恢復成團。</p>';
+            o += '<h2>已經報名的</h2>' + (x.list.length ? '<div>' + x.list.map((r, i) => '<div class="mr"><span class="m"><b>' + h(r.name) + '</b><small>' + (r.t ? h(r.t) : x.slots.length ? h(r.out || '還沒排時段') : hm(r.at) + ' 報名') + (heads.has(r.key) ? '，人頭卡' : '') + '</small></span>' +
+                (x.slots.length && r.pair && !heads.has(r.key) ? '<button class="btn" type="button" data-mv="' + i + '">改時間</button>' : '') + '<button class="btn" type="button" data-off="' + i + '">取消</button></div>').join('') + '</div>' : '<p class="empty">' + word + '還沒有人報名。</p>');
+            o += '<p class="sub">' + (x.slots.length ? '新報名的人還沒排時段、取消的人也還留在排好的名單上，要在群組打「生' + (st.day ? '明天' : '') + '通知」才會更新。' : '還沒生通知，所以還不能改時間。') + '</p>';
+            o += '<h2>幫人報名</h2>' + (free.length ? '<div class="f"><input class="all" id="mq" type="search" placeholder="找名字或卡號" aria-label="找名字或卡號" value="' + h(st.mq) + '"></div><div class="ch" id="mc"></div><div class="stick" id="ms"><button class="btn go" type="button" id="mu"></button></div>' : '<p class="empty">名單上的人都報名了。</p>');
+            o += '<h2>AI 小幫手</h2><div class="mr"><span class="m">' + (g.ai ? '開著' : '關著') + '<small>開著時，看不懂的話會請 AI 幫忙，也會聊天</small></span><button class="tg" type="button" role="switch" id="ma" aria-label="AI 小幫手" aria-checked="' + g.ai + '"></button></div>' +
+                '<p class="sub">在這裡改的不會在群組發訊息。</p>';
+            $('v').innerHTML = o;
+            onSeg('sd', i => { st.day = i; st.pick = []; draw(); });
+            const each = (a, fn) => $('v').querySelectorAll('[data-' + a + ']').forEach(b => { b.onclick = () => fn(x.list[Number(b.dataset[a])]); });
+            each('off', r => ask({ title: '取消 ' + r.name + ' ' + word + '的報名？', body: g.name + '，' + mdw(day) + (r.t ? '\n排好的名單上還會有這個人，要在群組打「生' + (st.day ? '明天' : '') + '通知」才會拿掉。' : ''), yes: '取消報名', no: '留著', del: true, run: () => post({ act: 'off', g: g.key, day, card: r.pair ? r.key : undefined, id: r.id }) }));
+            each('mv', r => {
+                const send = (to, dry) => post({ act: 'move', g: g.key, day, card: r.key, to, dry });
+                ask({ title: r.name + ' 改到幾點？', body: g.name + '，' + mdw(day) + (r.t ? '，現在排 ' + r.t : ''), html: '<div class="ts">' + g.times.map(t => '<button class="btn" type="button" data-t="' + h(t) + '"' + (t === r.t ? ' disabled' : '') + '>' + h(t) + '</button>').join('') + '</div>', no: '不改' });
+                $('dx').querySelectorAll('[data-t]').forEach(b => { b.onclick = async () => {
+                    const bs = $('dx').querySelectorAll('button'); bs.forEach(y => { y.disabled = true; }); $('dm').textContent = '';
+                    const p = await send(b.dataset.t, true);
+                    if (!p || !$('dlg').open) return;
+                    if (!p.ok) { bs.forEach(y => { y.disabled = y.dataset.t === r.t; }); $('dm').textContent = p.text; return; }
+                    ask({ title: '這樣改可以嗎？', body: p.text, yes: '確定改', no: '不改', run: () => send(b.dataset.t, false) });
+                }; });
+            });
+            $('ma').onclick = () => ask({ title: (g.ai ? '關掉' : '打開') + g.name + '的 AI？', body: g.ai ? '關掉後，球經只認固定的說法，也不聊天。' : '打開後，看不懂的話會請 AI 幫忙，也會聊天，會用到每天的 AI 額度。', yes: g.ai ? '關掉' : '打開', run: () => post({ act: 'ai', g: g.key, on: !g.ai }) });
+            if (!free.length) return;
+            const btn = () => { const n = st.pick.length; $('mu').textContent = n ? '幫 ' + n + ' 人報名' + word : '先點要報名的人'; $('mu').disabled = !n; };
+            const chips = () => {
+                const q = st.mq.trim().toLowerCase(), l = free.filter(p => !q || p.q.toLowerCase().includes(q) || p.c.toLowerCase().includes(q) || st.pick.includes(p.c)).sort((a, b) => (a.h - b.h));
+                $('mc').innerHTML = l.map(p => '<button type="button" data-c="' + h(p.c) + '" aria-pressed="' + st.pick.includes(p.c) + '">' + h(p.n) + (p.h ? '<small>人頭卡</small>' : p.b ? '<small>禁用中</small>' : '') + '</button>').join('') || '<p class="empty">找不到這個人。</p>';
+                $('mc').querySelectorAll('button').forEach(b => { b.onclick = () => { const c = b.dataset.c, has = st.pick.includes(c); st.pick = has ? st.pick.filter(y => y !== c) : st.pick.concat(c).slice(0, 20); b.setAttribute('aria-pressed', st.pick.includes(c)); btn(); }; });
+                btn();
+            };
+            chips();
+            $('mq').oninput = e => { st.mq = e.target.value; chips(); };
+            $('mu').onclick = () => {
+                const ps = st.pick.map(c => free.find(p => p.c === c)), hs = ps.filter(p => p.h), bs = ps.filter(p => p.b && p.b > day && !p.h);
+                ask({ title: '幫 ' + ps.length + ' 人報名' + word + '？', body: g.name + '，' + mdw(day) + '\n' + ps.map(p => p.n).join('、') + (hs.length ? '\n' + hs.map(p => p.n).join('、') + ' 是人頭卡，幫忙報的不會排進時段。' : '') + (bs.length ? '\n' + bs.map(p => p.n).join('、') + ' 的卡還在禁用中，不會排進時段。' : ''), yes: '報名', run: async () => { const r = await post({ act: 'up', g: g.key, day, cards: st.pick }); if (r && r.ok) st.pick = []; return r; } });
+            };
+        },
+    },
+    memory: {
+        load: () => ['memory'],
+        draw() {
+            const d = data, by = new Map();
+            for (const e of d.list) by.set(e.where, (by.get(e.where) || []).concat(e));
+            head(d.list.length ? '球經記住 ' + d.list.length + ' 件事' : '球經沒有記住任何事', '聊天時會照這些回，不影響報名和排名單');
+            $('v').innerHTML = (d.list.length ? [...by].map(x => '<h2>' + h(x[0]) + '</h2><div>' + x[1].map(e => { const i = d.list.indexOf(e); return '<div class="mr"><span class="m">' + h(e.text) + '<small>' + (e.kind === 'note' ? '備註' : '叫法') + (e.at ? '，' + md(dOf(e.at)) + ' 教的' : '') + '</small></span><button class="btn" type="button" data-e="' + i + '">改</button><button class="btn" type="button" data-x="' + i + '">刪</button></div>'; }).join('') + '</div>').join('') : '') +
+                '<p class="sub" style="margin-top:20px">要教新的，私訊球經「記住：…」或「以後叫我…」。</p>';
+            $('v').querySelectorAll('[data-x]').forEach(b => { const e = d.list[Number(b.dataset.x)]; b.onclick = () => ask({ title: '刪掉這條？', body: e.where + '\n' + e.text, yes: '刪掉', no: '留著', del: true, run: () => post({ act: 'memDel', id: e.id }) }); });
+            $('v').querySelectorAll('[data-e]').forEach(b => { const e = d.list[Number(b.dataset.e)], call = e.kind !== 'note'; b.onclick = () => {
+                ask({ title: call ? (e.kind === 'call' ? '要叫什麼？' : '不要叫什麼？') : '改這條備註', body: e.where + (call ? '，最多 10 個字' : '，最多 60 個字'), html: '<textarea id="mt" aria-label="內容" maxlength="' + (call ? 10 : 60) + '"></textarea>', yes: '存起來', no: '不改', run: () => post({ act: 'memEdit', id: e.id, text: $('mt').value }) });
+                $('mt').value = e.raw;
+            }; });
         },
     },
     timeline: {
@@ -218,7 +348,7 @@ const VIEW = {
             const days = d.days.map(x => x.day);
             let o = '<div class="f"><div class="dayn all"><button type="button" id="dp" aria-label="前一天">‹</button><input type="date" id="dd" aria-label="日期" value="' + h(d.day) + '" max="' + today + '"><button type="button" id="dn" aria-label="後一天"' + (d.day >= today ? ' disabled' : '') + '>›</button></div>' +
                 '<select id="fg" aria-label="球團"><option value="">全部球團</option>' + d.groups.map(g => '<option value="' + h(g.key) + '"' + (g.key === st.tl.g ? ' selected' : '') + '>' + h(g.name) + '</option>').join('') + '</select>' +
-                '<select id="fk" aria-label="動作">' + [['', '全部動作'], ['up', '報名'], ['off', '取消'], ['move', '改時間'], ['notice', '生通知、貼名單'], ['ban', '記點'], ['game', '成團、清空']].map(x => '<option value="' + x[0] + '"' + (x[0] === st.tl.kind ? ' selected' : '') + '>' + x[1] + '</option>').join('') + '</select></div>';
+                '<select id="fk" aria-label="動作">' + [['', '全部動作'], ['up', '報名'], ['off', '取消'], ['move', '改時間'], ['notice', '生通知、貼名單'], ['ban', '記點'], ['game', '成團、清空'], ['set', 'AI 開關、記憶']].map(x => '<option value="' + x[0] + '"' + (x[0] === st.tl.kind ? ' selected' : '') + '>' + x[1] + '</option>').join('') + '</select></div>';
             if (dOf(d.born) >= d.day) o += '<p class="sub">後台 ' + md(dOf(d.born)) + ' ' + hm(d.born) + ' 才開始記。更早的只看得到還留著的報名，取消、改時間那些查不到。</p>';
             o += ev.length ? '<div>' + ev.map(e => evRow(e, true)).join('') + '</div>' : '<p class="empty">這天沒有' + (st.tl.kind || st.tl.g ? '符合的' : '') + '紀錄。' + (days.length ? '有紀錄的日子：' + days.slice(0, 6).map(md).join('、') : '') + '</p>';
             $('v').innerHTML = o;
@@ -276,7 +406,7 @@ const VIEW = {
             const color = m => { const i = d.models.indexOf(m); return i < 0 || i > 6 ? 'var(--s0)' : 'var(--s' + (i + 1) + ')'; };
             const short = m => String(m).split('/').pop();
             let o = '<div class="hero" style="margin-top:18px"><b>' + num(t.neu) + '</b><span class="sub">/ ' + num(d.free) + ' neurons，用了 ' + num(t.calls) + ' 次</span></div>' +
-                '<div class="meter"><i' + (t.neu >= d.stop * 0.8 ? ' class="hot"' : '') + ' style="width:' + Math.min(100, t.neu / d.free * 100) + '%"></i><u style="left:' + d.stop / d.free * 100 + '%"></u><span style="left:' + d.stop / d.free * 100 + '%">自動停</span></div><p class="sub">neurons 是 Cloudflare 計算 AI 用量的單位。</p>';
+                '<div class="meter"><i' + (t.neu >= d.stop * 0.8 ? ' class="hot"' : '') + ' style="width:' + Math.min(100, t.neu / d.free * 100) + '%"></i><u style="left:' + d.stop / d.free * 100 + '%"></u><span style="left:' + d.stop / d.free * 100 + '%">自動停</span></div><p class="sub">neurons 是 Cloudflare 計算 AI 用量的單位。</p><a class="lk" href="#memory">球經記住的叫法和備註</a>';
             // 每天分模型
             const days = []; for (let i = 13; i >= 0; i--) days.push(add(d.today, -i));
             const by = days.map(u => { const m = {}; let s = 0; for (const r of d.rows) if (r.uday === u) { m[r.model] = (m[r.model] || 0) + r.neu; s += r.neu; } const all = d.total[u] ? d.total[u].neu : 0; const rest = all - s > 1 ? all - s : 0; return { u, m, rest, sum: s + rest }; });
@@ -319,7 +449,7 @@ const VIEW = {
             if (ds.length > 1) o += '<details><summary>最近幾天</summary><div class="scroll"><table><thead><tr><th>日期</th><th>寫入</th><th>刪除</th><th>列清單</th><th>讀取</th></tr></thead><tbody>' + ds.map(u => { const s = f => num(d.kvu.filter(x => x.uday === u).reduce((a, x) => a + x[f], 0)); return '<tr><td>' + mdw(u) + '</td><td>' + s('w') + '</td><td>' + s('d') + '</td><td>' + s('l') + '</td><td>' + s('r') + '</td></tr>'; }).join('') + '</tbody></table></div></details>';
             o += '<h2>還沒配對的 LINE 帳號</h2>' + (d.unpaired.some(g => g.list.length) ? d.unpaired.filter(g => g.list.length).map(g => '<div class="row"><span class="m"><b>' + h(g.name) + '</b><br>' + g.list.map(h).join('、') + '</span><span class="e">' + g.list.length + ' 個</span></div>').join('') : '<p class="empty">大家都配對好了。</p>');
             o += '<h2>出錯紀錄</h2>' + (d.err.length ? d.err.map(e => '<div class="row"><time>' + hm(e.at) + '</time><span class="m">' + h(PLACE[e.place] || e.place) + (e.g ? ' <small>' + h(gname(e.g)) + '</small>' : '') + '<br><small>' + h(e.msg) + '</small></span><span class="e">' + md(dOf(e.at)) + '</span></div>').join('') : '<p class="empty">最近 30 天沒有出錯。</p>');
-            o += '<h2>這個後台</h2><p class="sub">只能看，不能改。不記聊天內容。報名和 AI 紀錄留一年，出錯紀錄留 30 天。' + (d.synced ? '上次跟球經對帳：' + md(dOf(d.synced)) + ' ' + hm(d.synced) + '。' : '') + '</p><p><button class="btn" type="button" id="lo">登出</button></p>';
+            o += '<h2>這個後台</h2><p class="sub">在這裡改的都會記在時間軸。不記聊天內容。報名和 AI 紀錄留一年，出錯紀錄留 30 天。' + (d.synced ? '上次跟球經對帳：' + md(dOf(d.synced)) + ' ' + hm(d.synced) + '。' : '') + '</p><p><button class="btn" type="button" id="lo">登出</button></p>';
             $('v').innerHTML = o;
             $('lo').onclick = async () => { if (demo) return; await fetch('/admin/logout', { method: 'POST', credentials: 'same-origin' }).catch(() => {}); showLogin(); };
         },
@@ -327,7 +457,7 @@ const VIEW = {
 };
 const USES = { intent: '看懂 +1 之類的話', chat: '跟球經聊天', chime: '沒叫它、自己回的', heads: '看懂人頭卡怎麼排' };
 const PLACE = { line: '處理 LINE 訊息', reply: '回覆 LINE', web: '網站', ai: 'AI', login: '後台登入', monitor: '後台紀錄' };
-const KINDS = { up: ['plus', 'proxy'], off: ['minus', 'pminus', 'gone'], move: ['move'], notice: ['notice', 'renotice', 'sched'], ban: ['ban', 'unban'], game: ['nogame', 'regame', 'clear', 'restore', 'addp'] };
+const KINDS = { up: ['plus', 'proxy'], off: ['minus', 'pminus', 'gone'], move: ['move'], notice: ['notice', 'renotice', 'sched'], ban: ['ban', 'unban'], game: ['nogame', 'regame', 'clear', 'restore', 'addp'], set: ['aion', 'aioff', 'memedit', 'memdel'] };
 function evRow(e, showG) {
     const x = e.d || {}, day = dOf(e.at), names = l => (l || []).map(v => typeof v === 'string' ? h(v) : h(v.n || v.c)).join('、');
     const w = e.who ? h(e.who) : e.src === 'web' ? '網站上有人' : 'LINE 用戶', me = e.name ? h(e.name) : '';
@@ -337,9 +467,9 @@ function evRow(e, showG) {
         plus: ['ok', '報名', me || w], proxy: ['ok', '報名', w + ' 幫 ' + me + ' 報'], minus: ['no', '取消', me || w], pminus: ['no', '取消', x.src === 'schedule' ? me + '，' + w + ' 貼的新名單沒有他' : w + ' 幫 ' + me + ' 取消'],
         gone: ['no', '取消', me + '，幾點取消的不確定'], move: ['mid', '改時間', w + '：' + mv], notice: ['', '生通知', w + '，排了 ' + x.n + ' 位' + (mv ? '。' + mv : '')], renotice: ['', '重新生', w + '，重排 ' + x.n + ' 位'],
         sched: ['', '貼名單', w + '，' + (x.n || (x.list || []).length) + ' 位'], nogame: ['no', '不成團', w + ' 說的'], regame: ['ok', '恢復成團', w + ' 說的'], clear: ['no', '清空', w + ' 清掉 ' + names(x.list)], restore: ['ok', '復原', w + ' 放回 ' + names(x.list)],
-        ban: ['mid', '記點', names(x.list) + (x.list && x.list[0] ? '，' + md(x.list[0].avail) + ' 可再用' : '') + (x.auto ? '（自動）' : '')], unban: ['', '取消記點', names(x.list)], addp: ['', '加球員', w + ' 加了 ' + me],
+        ban: ['mid', '記點', names(x.list) + (x.list && x.list[0] ? '，' + md(x.list[0].avail) + ' 可再用' : '') + (x.auto ? '（自動）' : '')], unban: ['', '取消記點', names(x.list)], addp: ['', '加球員', w + ' 加了 ' + me], aion: ['ok', '開 AI', w], aioff: ['no', '關 AI', w], memedit: ['mid', '改記憶', w + '，' + h(x.where)], memdel: ['no', '刪記憶', w + '，' + h(x.where)],
     }[e.act] || ['', e.act, w];
-    const tags = [e.tday && e.tday !== day ? (e.tday === add(day, 1) ? '打明天的' : '打 ' + md(e.tday) + ' 的') : '', x.via === 'sticker' ? '貼圖' : '', x.src === 'ai' ? 'AI 看懂的' : '', e.src === 'dm' ? '私訊' : ''].filter(Boolean).join('，');
+    const tags = [e.tday && e.tday !== day ? (e.tday === add(day, 1) ? '打明天的' : '打 ' + md(e.tday) + ' 的') : '', x.via === 'sticker' ? '貼圖' : '', x.src === 'ai' ? 'AI 看懂的' : '', e.src === 'dm' ? '私訊' : e.src === 'admin' ? '在後台改的' : ''].filter(Boolean).join('，');
     const key = e.card || e.wcard;
     return '<' + (showG && key ? 'a href="#p-' + h(key) + '"' : 'div') + ' class="row"><time>' + (showG ? hm(e.at) : md(day)) + '</time><span class="m"><span class="k ' + T[0] + '">' + h(T[1]) + '</span> ' + T[2] + (tags ? ' <small>' + tags + '</small>' : '') + '</span><span class="e">' + (showG ? h(gname(e.g)) : hm(e.at)) + '</span></' + (showG && key ? 'a' : 'div') + '>';
 }
@@ -361,6 +491,7 @@ async function load(fresh, quiet) {
         if (!data) { head('讀不到資料', ''); $('v').innerHTML = '<p class="alert">' + h(e.message) + '。按「更新」再試一次。</p>'; }
     }
 }
+const PARENT = { person: 'people', manage: 'groups', memory: 'ai' }, UPTEXT = { person: '‹ 所有人', manage: '‹ 所有球團', memory: '‹ AI' };
 const opened = () => [...document.querySelectorAll('#v details')].map(x => x.open);
 function route() {
     if (cur >= 0 && data) snaps.set(cur, { st: JSON.parse(JSON.stringify(st)), y: window.scrollY, open: opened(), data });
@@ -370,16 +501,19 @@ function route() {
     if (!old) { try { history.replaceState({ i: cur }, ''); } catch (e) {} for (const k of [...snaps.keys()]) if (k >= cur) snaps.delete(k); }
     let x = location.hash.slice(1);
     try { x = decodeURIComponent(x); } catch (e) {}
-    const tab = x.startsWith('p-') ? 'person' : VIEW[x] && x !== 'person' ? x : 'groups';
+    const tab = x.startsWith('p-') ? 'person' : x.startsWith('m-') ? 'manage' : VIEW[x] && x !== 'person' && x !== 'manage' ? x : 'groups';
+    toast('');
+    if ($('dlg').open) $('dlg').close();
     const back = old ? snaps.get(cur) : null;
     data = null; $('v').innerHTML = '';
     if (back) Object.assign(st, back.st);
     if (tab === 'person') st.key = x.slice(2);
+    if (tab === 'manage' && !back) { st.mg = x.slice(2); st.mq = ''; st.pick = []; }
     st.tab = tab;
-    document.querySelectorAll('nav a').forEach(a => { if (a.hash === '#' + (tab === 'person' ? 'people' : tab)) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
-    // 前面沒有頁可以回：個人頁給「所有人」，五個分頁就不放返回鍵
-    $('bk').textContent = cur ? '‹ 返回上一頁' : '‹ 所有人';
-    $('bk').hidden = !cur && tab !== 'person'; $('nm').hidden = !$('bk').hidden;
+    document.querySelectorAll('nav a').forEach(a => { if (a.hash === '#' + (PARENT[tab] || tab)) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
+    // 前面沒有頁可以回：裡面的頁給上一層（「所有人」），五個分頁就不放返回鍵
+    $('bk').textContent = cur ? '‹ 返回上一頁' : UPTEXT[tab] || '';
+    $('bk').hidden = !cur && !PARENT[tab]; $('nm').hidden = !$('bk').hidden;
     if (!back) { window.scrollTo(0, 0); load(); return; }
     seq++;
     data = back.data;
@@ -387,9 +521,10 @@ function route() {
     document.querySelectorAll('#v details').forEach((d, i) => { d.open = !!back.open[i]; });
     $('at').textContent = hm(data.now) + ' 的資料';
     window.scrollTo(0, back.y);
-    if (!demo && Date.now() - data.now > 60e3) load(false, true); // 超過一分鐘的才在背後更新
+    if (back.old || (!demo && Date.now() - data.now > 60e3)) load(false, true); // 超過一分鐘的、剛剛改過東西的才在背後更新
 }
-$('bk').onclick = () => { if (cur) history.back(); else { jump = 0; location.replace('#people'); } };
+$('bk').onclick = () => { if (cur) history.back(); else { jump = 0; location.replace('#' + PARENT[st.tab]); } };
+$('tx').onclick = () => toast('');
 $('re').onclick = () => load(true);
 $('loginForm').onsubmit = async e => {
     e.preventDefault();

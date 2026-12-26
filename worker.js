@@ -1,12 +1,12 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { DurableObject } from 'cloudflare:workers';
-import { Monitor, handleAdmin, adminReady, ADMIN_PW_RULE, monitorStub, signupRow, slimNotice } from './monitor.js';
+import { Monitor, handleAdmin, adminReady, ADMIN_PW_RULE, monitorStub, signupRow, slimNotice, uidKey } from './monitor.js';
 export { Monitor };
 
 /**
  * Cloudflare Worker - 台元健身中心會員查詢代理
  * 部署：main 有新的 worker.js，Cloudflare Workers Builds 會自動部署（設定在 wrangler.toml；這個檔會載入 monitor.js、monitor_page.js）
- * 後台版本：2026-12-26 返回上一頁（Cloudflare 可能只看這個檔有沒有動，改 monitor*.js 時這行也要改）
+ * 後台版本：2026-12-26 返回上一頁、直接操作、AI 記憶（Cloudflare 可能只看這個檔有沒有動，改 monitor*.js 時這行也要改）
  * 
  * 部署：Cloudflare Worker → Edit code → 貼上 → Deploy
  */
@@ -537,7 +537,7 @@ const ADMIN_HELP_RE = /^(?:可愛)?(?:球經)?(?:管理|管理員|管理員功�
 const ADMIN_HELP_TEXT = '🔑 管理員咒語（只有你私訊我有用）\n\n' +
     '【球團】\n' +
     '• 球團清單：看全部球團、AI 開關、連結，還有已經離開的群組\n' +
-    '• 後台：給你監控後台的網址（看全部球團的報名、每個人、AI 用量）\n' +
+    '• 後台：給你後台的網址（看全部球團的報名、每個人、AI 用量，也可以幫人報名、取消、改時間、開關 AI、改 AI 記憶）\n' +
     '• 重複的卡：看今天哪張卡在兩團以上都排了、是哪幾團哪個時段\n' +
     '• 團名 名單：看那團今天和明天誰報名（例如「UC 名單」「丹尼斯 名單」）\n' +
     '• 團名 通知：看那團今天排好的通知；「團名 狀況」兩個一起看（只看不改，群組裡看不到）\n' +
@@ -1527,7 +1527,7 @@ async function handleLineWebhook(request, env, ctx) {
 const auditStore = new AsyncLocalStorage();
 const AUDIT_KEY_RE = /^(?:g:([^:]+):)?(line_signup:|line_signup_journal:|line_notice:|line_nogame:|line_clear_undo$|ban_records$|line_extra_players$|roster$)/;
 function newAudit(event) {
-    return { event, at: Date.now(), gid: null, act: null, kv: { r: 0, w: 0, d: 0, l: 0 }, first: new Map(), last: new Map(), meta: new Map(), ops: [], ai: [], err: [] };
+    return { event, at: Date.now(), gid: null, act: null, kv: { r: 0, w: 0, d: 0, l: 0 }, first: new Map(), last: new Map(), meta: new Map(), ops: [], ai: [], err: [], admin: null, extra: [] };
 }
 function auditAct(act) { const a = auditStore.getStore(); if (a) a.act = act; }
 function auditErr(place, e) {
@@ -1589,15 +1589,17 @@ async function auditFlush(rawEnv, a) {
 
 // 前後比對：哪些報名新增、取消，誰換了時段，記點加了誰
 async function auditDiff(rawEnv, a, pack) {
+    // 後台按的、沒有動到報名資料的事（開關 AI、改記憶）
+    for (const x of a.extra) pack.ev.push({ at: a.at, src: 'admin', uid: a.admin.uid, who: a.admin.name, wcard: a.admin.card, ...x });
     if (!a.ops.length && !a.ai.length) return;
     const J = s => { try { return s ? JSON.parse(s) : null; } catch (e) { return null; } };
-    const uid = a.event && a.event.source && a.event.source.userId;
+    const uid = a.admin ? a.admin.uid : a.event && a.event.source && a.event.source.userId;
     const names = await kvGetJson(rawEnv, KV_NAMES, {});
-    const src = !a.event ? 'web' : a.gid === 'dm' ? 'dm' : null;
+    const src = a.admin ? 'admin' : !a.event ? 'web' : a.gid === 'dm' ? 'dm' : null;
     const gids = [...new Set(a.ops.map(o => (o.k.match(AUDIT_KEY_RE) || [])[1] || 'main'))];
     const d = { cardOf, shortName };
     const membersOf = async gid => (await kvGetJson(rawEnv, (gid === 'main' ? '' : `g:${gid}:`) + KV_MEMBERS, null)) || {};
-    const who = members => { const m = uid && members[uid]; return { uid, who: m ? shortName(m.label) : (uid && names[uid]) || null, wcard: m ? cardOf(m.playerId) : null }; };
+    const who = members => { if (a.admin) return { uid, who: a.admin.name, wcard: a.admin.card }; const m = uid && members[uid]; return { uid, who: m ? shortName(m.label) : (uid && names[uid]) || null, wcard: m ? cardOf(m.playerId) : null }; };
     if (a.ai.length) {
         const by = who(await membersOf(!a.gid || a.gid === 'dm' ? 'main' : a.gid));
         pack.ai = a.ai.map(x => ({ ...x, gid: a.gid, uid, who: by.who }));
@@ -1622,6 +1624,7 @@ async function auditDiff(rawEnv, a, pack) {
             const meta = (!gone && (a.meta.get(pre + k) || (j.added || {})[k])) || null;
             if (o.op === 'put') {
                 const row = signupRow(k, o.m || {}, members, names, d);
+                if (a.admin) row.who = by.who; // 別團沒有韋伶的配對，寫她的名字才看得懂
                 pack.su.push({ op: 'put', gid, ...row });
                 if (!meta) added.push({ ...row, back: gone });
             } else {
@@ -1689,15 +1692,129 @@ async function auditDiff(rawEnv, a, pack) {
     }
 }
 
-// 後台要用到的讀取函式（只給 monitor.js 讀）
+// 後台要用到的函式（給 monitor.js 用）：讀的在這裡，要改資料的只有 act（adminAct）
 function adminDeps() {
     return {
+        act: adminAct, memory: aiMemoryEntries, loadTimes: playerTimes,
         kvGetJson, allClubs, clubEnv, buildScope, inScope, cardOf, shortName, mainName: DEFAULT_GROUP_CONFIG.groupName, aiFree: AI_FREE_NEURONS, aiStop: AI_STOP_NEURONS,
         loadPlayers: async (rawEnv, env) => {
             if (!env.CLUB) EXTRA_PLAYERS = await kvGetJson(rawEnv, KV_EXTRA_PLAYERS, []).catch(() => []);
             return loadSitePlayers();
         },
     };
+}
+
+// === 後台直接操作（韋伶 12-26）===
+// 後台登入後按的按鈕：開關各團 AI、幫人報名或取消、改時間、改或刪 AI 記憶。
+// 全部用 LINE 打字那一套函式，結果跟在群組打「名字+1」「名字-1」「名字 改 20:00」一樣；不在群組發訊息，紀錄寫「韋伶在後台改的」。
+// 登入、同源檢查在 monitor.js 的 handleAdmin 做完才會到這裡。回 { ok, text }，text 直接給韋伶看。
+async function adminAct(env, b) {
+    const audit = newAudit(null);
+    const raw = { ...env, BALL_KV: watchKV(env.BALL_KV, audit) };
+    const mine = Object.entries(await kvGetJson(raw, KV_MEMBERS, {})).find(([, m]) => m && DEFAULT_GROUP_CONFIG.adminCards.includes(cardOf(m.playerId)));
+    audit.admin = mine ? { uid: mine[0], name: shortName(mine[1].label), card: cardOf(mine[1].playerId) } : { uid: 'admin', name: SUPER_ADMIN_NAME, card: null };
+    try {
+        return await auditStore.run(audit, () => adminDo(raw, b || {}, audit));
+    } finally {
+        await auditFlush(env, audit); // 等它寫完，後台重新讀才看得到
+    }
+}
+const playerTimes = async () => { const t = (await loadSiteData()).times; return (t.length ? t : cfg().times).filter(x => x >= cfg().firstPlayerSlot); };
+async function adminDo(raw, b, audit) {
+    const no = text => ({ ok: false, text });
+    const me = audit.admin;
+    if (b.act === 'memEdit' || b.act === 'memDel') {
+        audit.gid = 'dm';
+        const all = await aiMemoryEntries(raw);
+        const n = all.findIndex(e => e.id === b.id);
+        if (n < 0) return no('這條剛剛被改過或刪掉了，按「更新」再看一次');
+        const text = String(b.text || '').trim().slice(0, 200);
+        const said = b.act === 'memDel' ? await aiMemoryForget(raw, String(n + 1), all) : await aiMemoryEdit(raw, me.uid, n + 1, text, all);
+        if (!said.startsWith('好，')) return no(said.replace(/，例如「改 .*$/, ''));
+        audit.extra.push({ gid: 'dm', act: b.act === 'memDel' ? 'memdel' : 'memedit', d: { where: all[n].where } });
+        return { ok: true, text: b.act === 'memDel' ? '刪掉了，球經之後聊天不會再照這條' : '改好了，球經下次聊天就照新的' };
+    }
+    // 哪一團：main＝丹尼斯，其他是球團代碼
+    let env = raw, gid = 'main';
+    if (b.g !== 'main') {
+        const code = String(b.g || '');
+        const club = /^[a-z0-9]{6,20}$/.test(code) ? await kvGetJson(raw, CLUB_KEY_PREFIX + code, null) : null;
+        if (!club || club.leftAt) return no('找不到這個球團，或球經已經不在那個群組了');
+        env = clubEnv(raw, { code, ...club });
+        gid = club.gid;
+    }
+    audit.gid = gid;
+    if (b.act === 'ai') {
+        const id = gid === 'main' ? await raw.BALL_KV.get(KV_MAIN_GROUP) : gid;
+        if (!id) return no('還沒記住丹尼斯群組的 ID，群組裡有人說話就會記住');
+        const on = b.on === true;
+        if (on && !raw.AI) return no('AI 還沒接上，先不能開');
+        const chats = await kvGetJson(raw, KV_AI_CHATS, {});
+        if (!!chats[id] !== on) {
+            if (on) chats[id] = true; else delete chats[id];
+            await kvPutJson(raw, KV_AI_CHATS, chats);
+            audit.extra.push({ gid, act: on ? 'aion' : 'aioff' });
+        }
+        return { ok: true, text: `AI ${on ? '開了' : '關了'}，群組最慢一分鐘後生效` };
+    }
+    return await inScope(await buildScope(raw, env), async () => {
+        const today = taipeiToday(), tmr = addDays(today, 1);
+        if (b.day !== today && b.day !== tmr) return no('日期已經換了，按「更新」再試一次');
+        const word = b.day === today ? '今天' : '明天';
+        if (gid === 'main') EXTRA_PLAYERS = await kvGetJson(raw, KV_EXTRA_PLAYERS, []).catch(() => []);
+        const isCard = c => /^[A-Z]{2}[0-9A-Z]{5}$/.test(String(c));
+        if (b.act === 'off') {
+            let n = 0;
+            if (isCard(b.card)) n = await removePlayerSignups(env, { id: b.card }, b.day);
+            else {
+                const list = await loadSignups(env, b.day, false);
+                const target = list.find(s => s.id === String(b.id || ''));
+                const keys = target ? list.filter(s => signupKey(s) === signupKey(target)).map(s => s.key) : [];
+                await deleteSignupKeys(env, b.day, keys);
+                n = keys.length;
+            }
+            if (!n) return no('這個人' + word + '已經沒有報名了，按「更新」看現在的名單');
+            return { ok: true, text: `取消好了，${word}剩 ${(await loadSignups(env, b.day)).length} 人` };
+        }
+        const players = await loadSitePlayers();
+        if (!players.length) return no('讀不到球員名單，等一下再試');
+        if (b.act === 'up') {
+            const cards = [...new Set(Array.isArray(b.cards) ? b.cards : [])].filter(isCard).slice(0, 20);
+            const picked = cards.map(c => players.find(p => cardOf(p.id) === c)).filter(Boolean);
+            if (!picked.length) return no('沒有選到人');
+            const members = await kvGetJson(env, KV_MEMBERS, {});
+            const at = Date.now(), done = [], dup = [];
+            let self = null;
+            for (const [i, p] of picked.entries()) {
+                // 幫自己按＝自己 +1；幫別人按＝「名字+1」
+                const own = !!members[me.uid] && cardOf(members[me.uid].playerId) === cardOf(p.id);
+                const res = await addSignup(env, { userId: me.uid, msgId: `admin${at}_${i}`, via: own ? 'text' : 'proxy', player: p, date: b.day, src: 'admin' });
+                if (res) (res.status === 'added' ? done : dup).push(res);
+                if (own && res && b.day === today) self = await unbanSelfHead(env, me.uid);
+            }
+            const list = await loadSignups(env, b.day);
+            const lines = [];
+            if (done.length) lines.push(`幫 ${done.map(x => x.name).join('、')} 報名${word}了，現在 ${list.length} 人`);
+            if (dup.length) lines.push(`${dup.map(x => x.name).join('、')} 本來就報名了`);
+            if (self) lines.push(self);
+            return { ok: done.length > 0, text: lines.join('\n') || '沒有報名成功' };
+        }
+        if (b.act === 'move') {
+            const player = players.find(p => cardOf(p.id) === b.card);
+            const site = await loadSiteData(), times = await playerTimes();
+            if (!player || !times.includes(b.to)) return no('找不到這個人或這個時段，按「更新」再試一次');
+            // KV 在別的地方剛改過，這裡最慢一分鐘才看得到：群組剛有人動過排好的名單就先等一下，免得蓋掉
+            const stub = monitorStub(raw);
+            if (stub && await stub.busy(gid, b.day, Date.now() - 65e3)) return no('群組剛剛有人動過這天的名單，等一分鐘再改，免得蓋掉');
+            const e = b.dry ? { ...env, BALL_KV: dryKV(env.BALL_KV) } : env;
+            const run = () => inScope({ ...scope(), preview: !!b.dry }, () => rescheduleMoves(e, site, times, [{ player, target: b.to }], { userId: me.uid }));
+            const said = await (b.day === today ? run() : inTomorrow(run));
+            const clean = String(Array.isArray(said) ? said[0] : said || '沒有改').replace(/（打「[^）]*）/g, '').replace('，先打「生通知」再幫人改時間', '，要先在群組打「生通知」');
+            if (!Array.isArray(said)) return no(b.day === today ? clean : clean.replace(/今天/g, '明天'));
+            return { ok: true, text: b.dry ? clean.replace(/^已/gm, '會').replace(/，順便幫他報名了/g, '，會順便幫他報名') : clean };
+        }
+        return no('沒有這個動作');
+    });
 }
 
 // === 分群組的資料 ===
@@ -2892,7 +3009,8 @@ async function aiMemoryEntries(rawEnv) {
             where = (club && club.name) || '別的群組';
         }
         const list = await kvGetJson(rawEnv, key, []);
-        list.forEach((m, i) => out.push({ key, i, where, text: m.kind === 'call' ? `要叫「${m.v}」` : m.kind === 'nocall' ? `不要叫「${m.v}」` : noteText(m, owner) }));
+        list.forEach((m, i) => out.push({ key, i, where, text: m.kind === 'call' ? `要叫「${m.v}」` : m.kind === 'nocall' ? `不要叫「${m.v}」` : noteText(m, owner),
+            kind: m.kind || 'note', raw: m.v || (m.w ? m.t : firstPersonToName(m.t, owner)), at: m.at, id: uidKey([key, i, m.at, m.v || m.t].join('#')) })); // id 給後台用：內容一變就對不上，不會改錯條
     }
     return out;
 }
@@ -2907,8 +3025,8 @@ async function aiMemoryListText(rawEnv) {
     });
     return `🧠 我記住的事（${all.length} 條）\n${lines.join('\n')}\n\n改內容打「改 編號：新的內容」，例如「改 1：…」\n刪掉打「忘記 編號」，例如「忘記 1」；「忘記 全部」全刪`;
 }
-async function aiMemoryForget(rawEnv, what) {
-    const all = await aiMemoryEntries(rawEnv);
+async function aiMemoryForget(rawEnv, what, all = null) {
+    all = all || await aiMemoryEntries(rawEnv);
     if (!all.length) return '我現在沒有記住任何事';
     let pick;
     if (/^(全部|所有|全都|all)$/i.test(what)) pick = all;
@@ -2935,8 +3053,8 @@ function aiMemoryEditMatch(t) {
     if (!m[2] && /^\d{2}(?!\d)/.test(text)) return null; // 7:30、20:00
     return { n: Number(m[1]), text };
 }
-async function aiMemoryEdit(rawEnv, userId, n, text) {
-    const all = await aiMemoryEntries(rawEnv);
+async function aiMemoryEdit(rawEnv, userId, n, text, all = null) {
+    all = all || await aiMemoryEntries(rawEnv);
     if (!all.length) return '我現在沒有記住任何事，沒有可以改的';
     const e = all[n - 1];
     if (!e) return `沒有第 ${n} 條喔，現在有 ${all.length > 1 ? `1 到 ${all.length}` : '1'} 條，打「AI記憶」看編號`;
@@ -3785,7 +3903,7 @@ async function lineDisplayName(env, groupId, userId) {
     }
 }
 
-async function addSignup(env, { userId, groupId, msgId, via, player = null, rawName = null, date = null }) {
+async function addSignup(env, { userId, groupId, msgId, via, player = null, rawName = null, date = null, src = null }) {
     const today = date || taipeiToday();
     if (via !== 'proxy' && (await kvGetJson(env, KV_IGNORED, {}))[userId]) return null; // 不是球員的人不算
     if (!player && !rawName) {
@@ -3795,6 +3913,7 @@ async function addSignup(env, { userId, groupId, msgId, via, player = null, rawN
     const entry = { id: String(msgId || Date.now()), userId, via, at: new Date().toISOString() };
     if (player) { entry.playerId = player.id; entry.label = player.label; }
     if (rawName) entry.rawName = rawName;
+    if (src) entry.src = src;
     const existing = await loadSignups(env, today);
     // 已經報名過就不重複；但別人幫他 +1 過、現在他本人 +1，還是要記（人頭卡本人 +1 才算真的來打）
     const pos = () => existing.findIndex(s => signupKey(s) === signupKey(entry)) + 1;
@@ -5109,6 +5228,11 @@ async function maybeProxyReschedule(env, text, userId = null) {
         }
     }
     if (!moves.length) return errors.length ? errors.join('\n') : null;
+    return await rescheduleMoves(env, site, times, moves, { errors, sounds, userId });
+}
+
+// 把這些人移到指定的時段、補位、存起來（群組打「名字 改 20:00」和後台按「改時間」都走這裡）
+async function rescheduleMoves(env, site, times, moves, { errors = [], sounds = [], userId = null } = {}) {
     const today = taipeiToday();
     const state = await kvGetJson(env, noticeKey(today), null);
     if (!state) return '今天還沒生通知，先打「生通知」再幫人改時間';
