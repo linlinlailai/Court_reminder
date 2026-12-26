@@ -100,6 +100,7 @@ const DEFAULT_GROUP_CONFIG = {
     headCount: 2,                       // 每天排幾張人頭卡（2 張＝原本丹尼斯的排法；別的球團可以多張，從 headCardSlot 起每個時段 headPerSlot 張）
     headPerSlot: 2,                     // 別的球團：人頭卡一個時段排幾張（1 到 4）
     headAuto: true,                     // 別的球團：每天自動排人頭卡（關掉＝只有在群組跟球經說才排）
+    shortCall: false,                   // 報名差一個人時，球經在 +1／-1 的回覆後面喊「缺一」（韋伶 12-26：後台每團各自開關，預設關）
     siteUrl: 'https://linlinlailai.github.io/Court_reminder/', // 網站網址（讀名單、pinyin.txt、產生連結）
     clubQuestion: '',                   // 網站寫入前的驗證題目（空白＝網站內建的）
     clubChoices: [],                    // 題目選項（空白＝網站內建的；別的球團沒填就改成打字輸入密碼）
@@ -158,6 +159,7 @@ function normalizeGroupConfig(raw, base) {
     const hc = Number(src.headCount);
     if (Number.isInteger(hc) && hc >= 0 && hc <= 20) c.headCount = hc;
     if (typeof src.headAuto === 'boolean') c.headAuto = src.headAuto;
+    if (typeof src.shortCall === 'boolean') c.shortCall = src.shortCall;
     const hp = Number(src.headPerSlot);
     if (Number.isInteger(hp) && hp >= 1 && hp <= 4) c.headPerSlot = hp;
     // 禁用天數每團都一樣（場館規定 8 天），不給改
@@ -1495,6 +1497,11 @@ async function handleLineWebhook(request, env, ctx) {
                     const dupWatch = await dupWatchStart(env, scoped, event);
                     const reply = (await maybeAiMemory(env, event)) || (await maybeClubCommand(env, scoped, event)) || (await maybeMainGroupCommand(env, event)) || await handleLineEvent(scoped, event);
                     const out = reply ? (Array.isArray(reply) ? reply : [reply]) : [];
+                    // 有人 +1／-1 而且球經有回話：後面接「缺一就成團」這類喊人的話（同一則回覆，不另外推播）
+                    if (out.length) {
+                        const calls = await shortCallLines(scoped);
+                        if (calls.length) { const i = out.length - 1; if (typeof out[i] === 'string') out[i] += '\n' + calls.join('\n'); else if (out.length < 5) out.push(calls.join('\n')); }
+                    }
                     const dupLine = await dupWatchEnd(env, scoped, dupWatch);
                     if (dupLine) { if (out.length < 5) out.push(dupLine); else out[out.length - 1] += '\n\n' + dupLine; }
                     // 團主下指令（或私訊 bot）時，順便告訴她還有誰不認得
@@ -3923,6 +3930,7 @@ async function addSignup(env, { userId, groupId, msgId, via, player = null, rawN
     }
     if (!player && !rawName) entry.displayName = await lineDisplayName(env, groupId, userId);
     await saveSignup(env, today, entry);
+    markSignupTouched(today);
     const after = await loadSignups(env, today);
     const p = after.findIndex(s => signupKey(s) === signupKey(entry)) + 1;
     return { status: 'added', name: name || entry.displayName || '你', pos: p || after.length, total: after.length, date: today };
@@ -4111,6 +4119,7 @@ async function removeSignup(env, userId, date = null) {
         return !!(myCard && s.playerId && cardOf(s.playerId) === myCard);
     }).map(s => s.key);
     await deleteSignupKeys(env, day, keys);
+    if (keys.length) markSignupTouched(day);
     return keys.length;
 }
 
@@ -4124,6 +4133,7 @@ async function removePlayerSignups(env, player, date = null) {
         return pid && cardOf(pid) === card;
     }).map(s => s.key);
     await deleteSignupKeys(env, day, keys);
+    if (keys.length) markSignupTouched(day);
     return keys.length;
 }
 
@@ -5104,11 +5114,73 @@ const GAME_ON_Q_RE = /^(今天|今晚)?(有|會|能)?成團(了)?(嗎|沒|了嗎
 async function gameOnAnswer(env) {
     const day = taipeiToday();
     if (await kvGetJson(env, noGameKey(day), null)) return '今天有人說不成團了 🥲 人頭卡也不會記點。要打的話打「恢復成團」就好～';
-    const list = await loadSignups(env, day);
+    const list = await playingSignups(env, day); // 別人幫人頭卡喊的 +1 不算（人頭卡本人 +1 才算）
     const names = list.map(s => s.label ? shortName(s.label) : (s.rawName || s.displayName || '未知')).join('、');
     if (list.length === 0) return '今天還沒有人 +1 耶 👀 想打的快喊 +1～';
     if (list.length >= 4) return tidy(`有喔！今天已經 ${list.length} 位 +1 了（${names}），成團啦 🏸🎉`);
     return tidy(`目前 ${list.length} 位 +1（${names}），還差 ${4 - list.length} 位才夠開一場雙打～ 快來 +1 💪`);
+}
+
+// === 球經自己喊缺人（韋伶 12-26）===
+// 4 人成團。+1／-1 之後（今天、明天分開算）：剛好 3 人 → 喊缺一就成團；5、7… 奇數 → 喊缺一可以湊滿一個時段。
+// 1 人不喊；不成團的日子不喊；人頭卡不算人（別人幫人頭卡 +1 的不算，人頭卡本人自己 +1 的算）。
+// 接在同一則回覆後面，不另外推播（推播會用掉 LINE 的免費則數）。設定頁可以關（cfg().shortCall）。
+function markSignupTouched(day) {
+    const sc = scopeStore.getStore();
+    if (!sc || !day) return;
+    (sc.signupTouched || (sc.signupTouched = new Set())).add(day);
+}
+async function playingSignups(env, day) {
+    const list = await loadSignups(env, day);
+    const heads = new Set((await loadSitePlayers()).filter(p => p.headCard).map(p => cardOf(p.id)));
+    return list.filter(s => !(s.via === 'proxy' && s.playerId && heads.has(cardOf(s.playerId))));
+}
+// 後台的「喊缺人」開關（後台網頁那邊呼叫）：target 是 'main'（丹尼斯）或球團代碼。
+// 存在那團的 group_config.shortCall：丹尼斯是 KV「group_config」，球團是「g:<群組ID>:group_config」（設定頁也是存這裡）
+async function shortCallConfigKey(rawEnv, target) {
+    if (target === 'main') return { key: GROUP_CONFIG_KV_KEY, base: DEFAULT_GROUP_CONFIG, name: DEFAULT_GROUP_CONFIG.groupName || '丹尼斯羽球團' };
+    const club = /^[a-z0-9]{6,20}$/.test(String(target || '')) ? await kvGetJson(rawEnv, CLUB_KEY_PREFIX + target, null) : null;
+    if (!club) return null;
+    return { key: `g:${club.gid}:${GROUP_CONFIG_KV_KEY}`, base: CLUB_DEFAULT_CONFIG, name: club.name || target, left: !!club.leftAt };
+}
+export async function setShortCall(rawEnv, target, on) {
+    const k = await shortCallConfigKey(rawEnv, target);
+    if (!k) return { ok: false, error: '找不到這個球團' };
+    const saved = (await kvGetJson(rawEnv, k.key, null)) || {};
+    saved.shortCall = !!on;
+    await kvPutJson(rawEnv, k.key, saved);
+    return { ok: true, target, name: k.name, on: !!on };
+}
+// 每團現在開了沒：[{ target: 'main' | 球團代碼, name, on, left }]
+export async function shortCallList(rawEnv) {
+    const out = [];
+    for (const target of ['main', ...(await allClubs(rawEnv)).map(c => c.code)]) {
+        const k = await shortCallConfigKey(rawEnv, target);
+        if (!k) continue;
+        const c = normalizeGroupConfig(await kvGetJson(rawEnv, k.key, null), k.base);
+        out.push({ target, name: k.name, on: c.shortCall === true, left: !!k.left });
+    }
+    return out;
+}
+async function shortCallLine(env, day) {
+    if (cfg().shortCall !== true) return null;
+    if (await kvGetJson(env, noGameKey(day), null)) return null;
+    const n = (await playingSignups(env, day)).length;
+    const word = day === taipeiToday() ? '今天' : '明天';
+    // 名單裡有別人幫人頭卡 +1 的：人數會比「第幾位」少，說一下人頭卡不算
+    const note = n < (await loadSignups(env, day)).length ? '（人頭卡不算）' : '';
+    if (n === 3) return `📣 ${word}目前 3 人${note}，缺一就成團！想打的快 +1`;
+    if (n >= 5 && n % 2 === 1) return `📣 ${word}目前 ${n} 人${note}，缺一可以再湊滿一個時段！想打的快 +1`;
+    return null;
+}
+// 這則訊息有人 +1／-1：回覆後面接上喊缺人的話
+async function shortCallLines(env) {
+    const sc = scopeStore.getStore();
+    const days = sc && sc.signupTouched ? [...sc.signupTouched].sort() : [];
+    if (!days.length || sc.preview) return [];
+    const out = [];
+    for (const d of days) { const l = await shortCallLine(env, d).catch(() => null); if (l) out.push(l); }
+    return out;
 }
 
 function isNoGameMessage(compact) {
