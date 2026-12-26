@@ -2731,7 +2731,8 @@ async function handleLineEvent(env, event) {
         const r = (await handleLineEventCore(env, event)) || await aiFallback(env, event, text);
         if (r) return r;
         // 沒有 @，但叫了「球經」（例如「球經你在嗎」）：開了 AI 的群組就可愛地回一句
-        return /球經/.test(text) ? await aiChat(env, event, text) : await aiChimeIn(env, event, text);
+        // 標了別人（「@CC 來跟球經聊天」）只是提到球經，不算在叫她：照插話的規則（標別人的不插話）
+        return /球經/.test(text) && !mentionsOthers(msg) ? await aiChat(env, event, text) : await aiChimeIn(env, event, text);
     }
     const stripped = String(msg.text || '').replace(new RegExp('@' + BOT_NAME + '\\s*', 'g'), '').trim()
         .replace(/^(可愛)?球經[\s,，:：~～!！、]*/, '').trim();
@@ -2762,6 +2763,8 @@ const AI_PROMPT = `你是羽球團 LINE 群組的小幫手。把一則群組訊�
 - move：把 names 的人改到 time（24 小時制 HH:MM；晚上的 7 點是 19:00、八點半是 20:30）；改自己的時間 names 放 []
 - day：講「明天」才是 tomorrow，其他都是 today
 - 聊天、問別的事、不確定，一律 none
+- 開頭的「@名字」是在叫那個人：叫別人來聊天、進群、看訊息，或問別人要不要來，都是 none（不是說話的人要來）；只有明確說那個人會來（「@CC 今天會來」）才是 proxy_plus，names 放那個人；說話的人明確講自己（「@CC 我今天會到」）才是 plus
+- 叫大家或別人來聊天、跟球經聊天、聊一下，都是 none
 - 要很明確說自己會來打球才是 plus；附和別人的話（我也是、我也要、我可以、同上、+0）、說想打（好想打、想打球）都是 none
 例子：
 「今晚我ok喔」→{"action":"plus","names":[],"time":"","day":"today"}
@@ -2772,6 +2775,12 @@ const AI_PROMPT = `你是羽球團 LINE 群組的小幫手。把一則群組訊�
 「富翔跟顯德今天不行」→{"action":"proxy_minus","names":["富翔","顯德"],"time":"","day":"today"}
 「我7點到不了 改8點好了」→{"action":"move","names":[],"time":"20:00","day":"today"}
 「有人要吃宵夜嗎」→{"action":"none","names":[],"time":"","day":"today"}
+「@CC 來跟球經聊天」→{"action":"none","names":[],"time":"","day":"today"}
+「大家來跟球經聊天」→{"action":"none","names":[],"time":"","day":"today"}
+「@CC 你要來嗎」→{"action":"none","names":[],"time":"","day":"today"}
+「@CC 快看群組訊息」→{"action":"none","names":[],"time":"","day":"today"}
+「@CC 今天會來」→{"action":"proxy_plus","names":["CC"],"time":"","day":"today"}
+「@CC 我今天會到」→{"action":"plus","names":[],"time":"","day":"today"}
 只輸出 JSON。`;
 
 // 有人叫球經、但不是指令時的聊天回覆（只回一句話，不做任何事）
@@ -3394,6 +3403,27 @@ async function maybeToggleAi(env, event) {
 }
 
 const VAGUE_AGREE_RE = /^(我也是|我也要|我也|我可以|我也可以|同上|一樣|\+0|好想打.*|想打球?|好啊|好喔|好呀|可以啊?|真的|對啊)[!！~～。.]*$/;
+// 標到別人（@CC）的話是在跟那個人說話：不算說話的人自己 +1／-1，除非明確講到自己（「@CC 我今天會到」）。
+// 叫人來聊天、進群、看訊息的話，不管有沒有標人，都不算報名或取消。標了別人又是在問（「@CC 你要來嗎」）也不算。
+function mentionsOthers(msg) {
+    const ms = (msg && msg.mention && msg.mention.mentionees) || [];
+    return ms.some(m => !m.isSelf);
+}
+const AI_NOT_SIGNUP_RE = /聊天|聊聊|聊一下|聊個|進群|加群|入群|加入群組|看(一下)?(訊息|群|上面|這)|回(一下)?訊息|已讀/;
+const AI_SIGNUP_WORD_RE = /打球|來打|要打|\+\s*\d|報名|取消|不打|不去|不來/;
+const AI_ASK_OTHER_RE = /[?？]|嗎|呢$|要不要|來不來|去不去|打不打|會不會|能不能|可不可以/;
+function aiIntentBlocked(msg, text, intent) {
+    const act = intent && intent.action;
+    if (!['plus', 'minus', 'proxy_plus', 'proxy_minus'].includes(act)) return false;
+    const t = String(text || '');
+    const others = mentionsOthers(msg) || /@(?!可愛球經)\S/.test(t);
+    const rest = t.replace(/@\S+/g, ' ');
+    if (AI_NOT_SIGNUP_RE.test(t) && !AI_SIGNUP_WORD_RE.test(rest)) return true; // 叫人來聊天、看訊息
+    if (!others) return false;
+    if (AI_ASK_OTHER_RE.test(rest)) return true;                                  // 問別人要不要來
+    if ((act === 'plus' || act === 'minus') && !/我|本人|自己/.test(rest)) return true; // 在跟別人說話，不是自己要來
+    return false;
+}
 async function aiFallback(env, event, text) {
     if (!env.AI || !text || text.length < 2 || text.length > 60 || /https?:\/\//.test(text)) return null;
     if (!/[A-Za-z\u4e00-\u9fff]/.test(text)) return null;
@@ -3414,6 +3444,8 @@ async function aiFallback(env, event, text) {
         console.log('ai failed', e && e.message);
         return null;
     }
+    // 程式再擋一次（韋伶 12-27：「@CC 來跟球經聊天」被小模型當成 +1）
+    if (aiIntentBlocked(event.message, text, intent)) return null;
     const canon = intentToCommand(intent);
     if (!canon) return null;
     const isDm = !(event.source && (event.source.groupId || event.source.roomId));
