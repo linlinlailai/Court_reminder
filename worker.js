@@ -1520,12 +1520,16 @@ async function handleLineWebhook(request, env, ctx) {
     // LINE 等 webhook 回應只等一兩秒，等太久就斷線，Cloudflare 會把還沒做完的工作砍掉（回覆就送不出去）。
     // 所以先回 200，事情放到 waitUntil 裡慢慢做（回覆用 replyToken，一分鐘內有效）。
     const plainEnv = env;
+    const t0 = Date.now();
     const work = (async () => {
         const flushes = [];
         for (const event of body.events || []) {
             // 後台的紀錄：看著這則訊息改了 KV 的什麼；回覆完才送出去，記不到也不影響
             const audit = newAudit(event);
-            const env = { ...plainEnv, BALL_KV: watchKV(plainEnv.BALL_KV, audit) };
+            // AI 全部加起來最多用到這個時間，留時間把回覆送出去（waitUntil 大約只能多跑 30 秒）
+            audit.aiUntil = t0 + AI_BUDGET_MS;
+            // 不影響回覆的寫入（訊息紀錄、名字快取、用量、插話次數）存不了就略過，照樣回話
+            const env = { ...plainEnv, BALL_KV: watchKV(softKV(plainEnv.BALL_KV), audit) };
             await auditStore.run(audit, async () => { try {
                 normalizeBotMention(event);
                 // 只有丹尼斯羽球團動真的資料；登記過的球團用自己那份（名單、配對、設定都分開）；
@@ -1561,6 +1565,9 @@ async function handleLineWebhook(request, env, ctx) {
             } catch (e) {
                 console.log('line event failed', event && event.type, e && e.stack || e);
                 auditErr('line', e);
+                // 在叫球經或下指令時出錯：回一句，不要整個不出聲（真正的資料沒存到，不會說「報名好了」）
+                const said = failReplyText(event, e);
+                if (said && event.replyToken) { try { await lineReply(plainEnv, event.replyToken, said); } catch (e2) { /* 送不出去就算了 */ } }
             } });
             flushes.push(auditFlush(plainEnv, audit));
         }
@@ -2212,6 +2219,32 @@ async function verifyLineSignature(bodyText, signature, secret) {
 }
 
 // 回覆：字串＝一般文字；物件＝直接送（例如 textV2 可以 @ 人）。一次最多 5 則。
+// KV 一天能寫 1,000 次（免費方案，台北早上 8 點重算）。寫滿了 put 會丟錯：
+// 這些只是紀錄或快取，存不了就略過；報名、名單、記點這些真正的資料照常丟錯，讓外層老實說存不了
+const SOFT_KV_RE = /^(?:(?:g|dm):[^:]+:)?(?:line_msg:|line_names$|line_pics$|line_prof_seen:|line_ai_usage:|line_ai_chime:|line_ai_recent:|line_unknown$|line_elsewhere$|line_here$)/;
+function softKV(kv) {
+    return new Proxy(kv, { get(t, prop) {
+        const f = t[prop];
+        if (typeof f !== 'function') return f;
+        if (prop === 'put' || prop === 'delete') return async (key, ...rest) => {
+            try { return await f.call(t, key, ...rest); }
+            catch (e) { if (SOFT_KV_RE.test(String(key))) { console.log('kv soft write skipped', key, e && e.message); auditErr('kv-soft', e); return; } throw e; }
+        };
+        return f.bind(t);
+    } });
+}
+const KV_FULL_RE = /limit|exceed|quota|429|too many/i;
+// 這則訊息出錯時要不要回一句：叫了球經，或看起來是指令才回；聊天就安靜
+const FAIL_CMD_RE = /^(?:可愛)?球經|@可愛球經|[+＋][1-9１-９]|[-－][1１]|\+\+|名單|通知|記點|禁用|報名|取消|成團|人頭|改\s*\d|加入球員|我是/;
+function failReplyText(event, e) {
+    const msg = (event && event.message) || {};
+    if (event.type !== 'message' || msg.type !== 'text') return null;
+    const t = String(msg.text || '');
+    if (!FAIL_CMD_RE.test(t) && !(msg.mention && (msg.mention.mentionees || []).some(m => m.isSelf))) return null;
+    if (KV_FULL_RE.test(String((e && e.message) || e))) return '今天能存的次數用完了，這則我沒有存到 🙏 早上 8 點後再打一次';
+    return '我剛剛當機了一下 😵 這則沒有做到，再打一次試試';
+}
+
 async function lineReply(env, replyToken, textOrList) {
     const texts = (Array.isArray(textOrList) ? textOrList : [textOrList]).filter(Boolean).slice(0, 5);
     const resp = await fetch('https://api.line.me/v2/bot/message/reply', {
@@ -2802,6 +2835,13 @@ async function handleLineEvent(env, event) {
         const text = String(msg.text || '').trim();
         const r = (await handleLineEventCore(env, event)) || await aiFallback(env, event, text);
         if (r) return r;
+        // 「回覆」球經說的話又有內容（問題、要求、糾正、吐槽、道謝）：當成在叫球經，一定回（韋伶 12-27）
+        // 不受插話的 1 分鐘、一天 20 次限制，也不佔插話次數；只有「哈哈」「好」、表情這種不用回的就安靜
+        if (await quotesBot(env, event)) {
+            if (QUOTE_NO_REPLY_RE.test(quoteCore(text))) return null;
+            if (THANKS_WORDS_RE.test(text.replace(/\s+/g, ''))) return cuteThanks(text.replace(/\s+/g, ''));
+            return (await aiChat(env, event, text)) || (aiTimedOut() ? AI_STUCK_TEXT : null);
+        }
         // 沒有 @，但叫了「球經」（例如「球經你在嗎」）：開了 AI 的群組就可愛地回一句
         // 標了別人（「@CC 來跟球經聊天」）只是提到球經，不算在叫她：照插話的規則（標別人的不插話）
         return /球經/.test(text) && !mentionsOthers(msg) ? await aiChat(env, event, text) : await aiChimeIn(env, event, text);
@@ -2812,6 +2852,7 @@ async function handleLineEvent(env, event) {
     const reply = stripped ? ((await handleLineEventCore(env, { ...event, message: { ...msg, text: stripped } })) || await aiFallback(env, event, stripped)) : null;
     // 只是 @ 我、或講的話我聽不懂：開了 AI 的群組讓 AI 用可愛的個性回一句；沒開就回固定的可愛句子
     return reply || (await aiChat(env, event, stripped || '（只叫了你的名字）'))
+        || (aiTimedOut() ? AI_STUCK_TEXT : null)
         || (pickOne(CUTE_HELLO) + (scope().club ? '\n（想看我會什麼，打「功能」）' : '\n（想看我會什麼，打「@可愛球經 功能」）'));
 }
 
@@ -3085,6 +3126,23 @@ const CHIME_GAP_MS = 10 * 60 * 1000;
 const CHIME_MAX_PER_DAY = 20;
 const CHIME_TO_BOT_GAP_MS = 60 * 1000; // 有人回覆球經說的話：1 分鐘內最多回一次
 const chimeKey = id => `line_ai_chime:${id}`;
+function aiTimedOut() { const a = auditStore.getStore(); return !!(a && a.aiTimedOut); }
+// 這則是在「回覆」球經自己說的話嗎（開了 AI 的群組才看；標了別人的不算）
+async function quotesBot(env, event) {
+    const msg = (event && event.message) || {};
+    if (!msg.quotedMessageId || mentionsOthers(msg) || /@\S/.test(String(msg.text || ''))) return false;
+    const id = chatIdOf(event);
+    if (!id || !(await kvGetJson(env, KV_AI_CHATS, {}))[id]) return false;
+    const hit = await chatLogFind(env, id, msg.quotedMessageId);
+    if (hit) return !!hit.bot;
+    // 大家的訊息都有存（line_msg），查不到的多半是球經自己說的話
+    return !(await kvGetJson(env, `line_msg:${msg.quotedMessageId}`, null));
+}
+// 拿掉表情、標點後剩下的字；剩下的是「哈哈」「好」「嗯嗯」這種，就不用回
+function quoteCore(text) {
+    return String(text || '').normalize('NFKC').replace(/[\p{Extended_Pictographic}\uFE0F\u200D]/gu, '').replace(/[\s\p{P}\p{S}～~]+/gu, '').toLowerCase();
+}
+const QUOTE_NO_REPLY_RE = /^(?:|(?:哈|呵|嘿|嘻|ㄏ|ㄎ|笑|lol|xd|h)+|好+|好的|好喔|好哦|好啊|好唷|好der|嗯+|恩+|喔+|哦+|噢+|ok|okay|okok|kk|了解|瞭解|收到|知道了|懂了|讚+|是|是的|對|對啊|對阿|沒事|沒關係|酷|哇+|欸+|耶+|嗚+)$/i;
 async function aiChimeIn(env, event, text) {
     try {
         const msg = event.message || {};
@@ -3155,6 +3213,7 @@ async function aiChat(env, event, text, opts = {}) {
         if (typeof c !== 'string') return null;
         c = stripWrapQuotes(c.replace(/<think>[\s\S]*?<\/think>/g, '').trim());
         if (opts.uninvited && (!c || /^skip\b/i.test(c) || /\bSKIP\b/.test(c))) return null;
+        if (/^skip[.。!！]?$/i.test(c)) return null;
         // AI 不能真的改資料：回覆裡說「記下了」「幫你加了」這類就換掉，免得大家以為真的做了
         if (c && AI_FAKE_ACTION_RE.test(c)) c = AI_CANT_ACT_TEXT;
         else if (c && AI_FAKE_MEMORY_RE.test(c)) c = AI_CANT_REMEMBER_TEXT;
@@ -3417,10 +3476,26 @@ async function aiCapped(env) {
     return (Number(cur.neurons) || 0) >= AI_STOP_NEURONS;
 }
 // purpose：給後台分用途（intent 看懂 +1、chat 聊天、chime 插話、heads 人頭卡）
+// 每次叫 AI 最多等多久；一則訊息裡所有 AI 加起來最多到 aiUntil（webhook 開始後 AI_BUDGET_MS）
+const AI_CALL_MS = { '@cf/openai/gpt-oss-120b': 15000 };
+const AI_CALL_DEFAULT_MS = 9000;
+const AI_BUDGET_MS = 20000;
+const AI_STUCK_TEXT = '我剛剛腦袋卡住了 😵 再問我一次好嗎？';
 async function aiRun(env, input, model = AI_MODEL, purpose = 'other') {
     if (await aiCapped(env)) throw new Error('AI daily cap reached');
-    let out;
-    try { out = await env.AI.run(model, input); } catch (e) { auditAi(model, purpose, null, 0, e); throw e; }
+    const a = auditStore.getStore();
+    const left = a && a.aiUntil ? a.aiUntil - Date.now() : Infinity;
+    const ms = Math.min(AI_CALL_MS[model] || AI_CALL_DEFAULT_MS, left);
+    if (ms < 1500) { if (a) a.aiTimedOut = true; const e = new Error('AI time budget used up'); auditAi(model, purpose, null, 0, e); throw e; }
+    let out, timer;
+    try {
+        const run = Promise.resolve(env.AI.run(model, input));
+        run.catch(() => {}); // 逾時後才回來的錯不要變成沒人接的錯
+        out = await Promise.race([run, new Promise((_, rej) => { timer = setTimeout(() => rej(new Error(`AI timeout ${ms}ms`)), ms); })]);
+    } catch (e) {
+        if (/AI timeout/.test(e && e.message) && a) a.aiTimedOut = true;
+        auditAi(model, purpose, null, 0, e); throw e;
+    } finally { clearTimeout(timer); }
     try {
         const u = (out && out.usage) || {};
         const key = aiUsageKey();
