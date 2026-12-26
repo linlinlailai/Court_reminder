@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { DurableObject } from 'cloudflare:workers';
-import { Monitor, handleAdmin, adminReady, ADMIN_PW_MIN, monitorStub, signupRow, slimNotice } from './monitor.js';
+import { Monitor, handleAdmin, adminReady, ADMIN_PW_RULE, monitorStub, signupRow, slimNotice } from './monitor.js';
 export { Monitor };
 
 /**
@@ -564,8 +564,8 @@ const WORKER_URL = 'https://gym-query.linlinlailai.workers.dev';
 function adminLinkText(env) {
     const r = adminReady(env);
     if (r === 'ok') return `球經後台在這裡，用你設的後台密碼登入：\n${WORKER_URL}/admin`;
-    return (r === 'weak' ? `後台還不能進：密碼至少要 ${ADMIN_PW_MIN} 個字，而且不能跟網站的一樣` : '後台還沒開，要先設密碼') +
-        `\n到 Cloudflare 打開 gym-query → Settings → Variables and Secrets，${r === 'weak' ? '把' : '新增一個'} Secret「ADMIN_PASSWORD」${r === 'weak' ? '換掉' : `，至少 ${ADMIN_PW_MIN} 個字`}，按 Deploy，再跟我說一次「後台」（密碼不要傳給我喔）`;
+    return (r === 'weak' ? `後台還不能進：密碼要${ADMIN_PW_RULE}` : '後台還沒開，要先設密碼') +
+        `\n到 Cloudflare 打開 gym-query → Settings → Variables and Secrets，${r === 'weak' ? '把' : '新增一個'} Secret「ADMIN_PASSWORD」${r === 'weak' ? '換掉' : `，${ADMIN_PW_RULE}`}，按 Deploy，再跟我說一次「後台」（密碼不要傳給我喔）`;
 }
 
 // === 同一張卡今天在兩個團都排了 ===

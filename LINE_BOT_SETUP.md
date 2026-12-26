@@ -169,7 +169,7 @@ repo 裡的 `wrangler.toml` 讓 Cloudflare 直接從 GitHub 更新 bot。設定�
 ## 監控後台（只有韋伶）
 
 1. Cloudflare → Workers & Pages → **gym-query** → **Settings** → **Variables and Secrets** → **Add**
-2. Type 選 **Secret**，名稱填 `ADMIN_PASSWORD`，值自己想一個至少 12 個字的密碼（不要跟別的網站共用，也不要寫在這裡或傳給別人）
+2. Type 選 **Secret**，名稱填 `ADMIN_PASSWORD`，值自己想一個至少 8 個字的密碼（英文、數字混著用，不能全是數字或太好猜，例如生日、電話、badminton；不要跟別的網站共用，也不要寫在這裡或傳給別人）
 3. 按 **Deploy**，再打開 `https://gym-query.linlinlailai.workers.dev/admin`
 
 沒設這個 Secret，後台就不會開，但紀錄照樣會累積。想把所有裝置登出，換一個新的 `ADMIN_PASSWORD` 就好。

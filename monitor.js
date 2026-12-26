@@ -3,7 +3,7 @@ import { MONITOR_PAGE } from './monitor_page.js';
 
 /**
  * 球經監控後台（韋伶 12-26）：/admin
- * - 只有韋伶進得去：Cloudflare Secret「ADMIN_PASSWORD」（至少 12 個字）。沒設這個 Secret 時 /admin 跟不存在的網址一樣。
+ * - 只有韋伶進得去：Cloudflare Secret「ADMIN_PASSWORD」（至少 8 個字，太好猜的不收，見 adminReady）。沒設這個 Secret 時 /admin 跟不存在的網址一樣。
  * - 只能看：這裡沒有任何會改 KV 的程式，寫入只寫自己的紀錄（Durable Object Monitor，SQLite）。
  * - 不記聊天內容：只記「誰、幾點、做了什麼報名動作」、AI 用量的數字、KV 次數、出錯訊息。
  * 紀錄怎麼來：worker.js 的 watchKV() 在每則 LINE 訊息、每個網站請求旁邊看著 KV 的變化，做完、回覆完才送到這裡（auditFlush）；
@@ -17,7 +17,15 @@ const SYNC_EVERY_MS = 30 * 60e3; // KV 的 list 免費一天只有 1,000 次（�
 const FAIL_WINDOW_MS = 15 * 60e3, FAIL_MAX = 5;            // 同一個來源 15 分鐘內猜錯 5 次就先擋
 const FAIL_ALL_WINDOW_MS = 60 * 60e3, FAIL_ALL_MAX = 100;  // 全部加起來一小時 100 次
 const SESSION_DAYS = 30;
-export const ADMIN_PW_MIN = 12;
+export const ADMIN_PW_MIN = 8;
+// 8 到 11 個字的密碼不能太好猜：全是數字（生日、電話）、只用三種以內的字、常見的字加數字。12 個字以上不挑
+const PW_COMMON_RE = /^(?:password|passw0rd|qwerty\w*|asdf\w*|admin|administrator|badminton|taiwan|iloveyou|letmein|welcome|linlin\w*|court|reminder|courtreminder|abc|abcd|abcdefgh?i?j?k?)$/i;
+function easyToGuess(pw) {
+    if ([...pw].length >= 12) return false;
+    return /^[\d\s\-\/.]+$/.test(pw) || new Set(pw.toLowerCase()).size <= 3 || PW_COMMON_RE.test(pw.replace(/^[\d\W_]+|[\d\W_]+$/g, ''));
+}
+// 「至少 8 個字…」：後台頁和球經私訊用同一句
+export const ADMIN_PW_RULE = `至少 ${ADMIN_PW_MIN} 個字，不能全是數字或太好猜，也不能跟網站的密碼一樣`;
 
 const dayOf = ms => new Date(ms + 8 * 3600e3).toISOString().slice(0, 10);   // 台北日期
 const utcDay = ms => new Date(ms).toISOString().slice(0, 10);               // Cloudflare 額度照 UTC（台北早上 8 點換日）
@@ -233,11 +241,11 @@ function ipBucket(request) {
 }
 const cookieOf = request => { const m = (request.headers.get('Cookie') || '').match(new RegExp('(?:^|;\\s*)' + COOKIE + '=([a-f0-9]{64})(?:;|$)')); return m ? m[1] : null; };
 
-// 後台開了沒：none 沒設密碼（整個關著）、weak 密碼太短或跟網站的一樣（也不給進）、ok
+// 後台開了沒：none 沒設密碼（整個關著）、weak 密碼太短、太好猜或跟網站的一樣（也不給進）、ok
 export function adminReady(env) {
     const pw = String((env && env.ADMIN_PASSWORD) || '').trim();
     if (!pw || !monitorStub(env)) return 'none';
-    return [...pw].length < ADMIN_PW_MIN || pw === String(env.CLUB_PASSWORD || '').trim() ? 'weak' : 'ok';
+    return [...pw].length < ADMIN_PW_MIN || easyToGuess(pw) || pw === String(env.CLUB_PASSWORD || '').trim() ? 'weak' : 'ok';
 }
 
 // 不是 /admin、或 Secret 沒設：回 null，照原本的路走（看起來跟不存在的網址一樣）
@@ -252,7 +260,7 @@ export async function handleAdmin(request, env, ctx, d) {
     let authed = false;
     try {
         if (ready === 'weak') {
-            return new Response(`後台還沒開：ADMIN_PASSWORD 至少要 ${ADMIN_PW_MIN} 個字，而且不能跟網站的密碼一樣。`, { status: 503, headers: { 'Content-Type': 'text/plain; charset=utf-8', ...SEC_HEADERS } });
+            return new Response(`後台還沒開：ADMIN_PASSWORD 要${ADMIN_PW_RULE}。`, { status: 503, headers: { 'Content-Type': 'text/plain; charset=utf-8', ...SEC_HEADERS } });
         }
         if (path === '/admin' && request.method === 'GET') {
             const nonce = [...crypto.getRandomValues(new Uint8Array(16))].map(b => b.toString(16).padStart(2, '0')).join('');
