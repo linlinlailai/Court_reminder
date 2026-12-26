@@ -80,6 +80,7 @@ export class Monitor extends DurableObject {
                 this.sql.exec('INSERT OR REPLACE INTO touch VALUES (?, ?)', k, Date.now());
                 if (b.out) this.sql.exec('INSERT OR REPLACE INTO touch VALUES (?, ?)', 'out ' + k, Date.now()); // 不是後台動的
             }
+            this.setHashes(b.hash || [], b.at);
             if (b.stk && b.gid && b.gid !== 'dm') this.sql.exec('INSERT OR REPLACE INTO stk VALUES (?,?,?,?)', b.gid, b.stk.p, b.stk.s, b.at);
             for (const n of b.nt || []) this.putNt(n, b.at);
             for (const e of b.ev || []) this.putEv(e);
@@ -106,6 +107,9 @@ export class Monitor extends DurableObject {
         return id;
     }
     async alarm() { this.undoClean(); }
+    // 名單剛剛寫成什麼樣子（雜湊）。KV 兩分鐘後各地就都一樣了，更早的不用看
+    setHashes(l, at) { for (const [k, h] of l) { const o = this.meta('h ' + k); if (!o || JSON.parse(o).at <= at) this.setMeta('h ' + k, JSON.stringify({ h, at })); } }
+    async hashes(ks) { const r = {}; for (const k of ks) { const o = JSON.parse(this.meta('h ' + k) || 'null'); if (o && o.at > Date.now() - 120e3) r[k] = o.h; } return r; }
     async touchedOut(k, since) { return this.all('SELECT 1 FROM touch WHERE k = ? AND at > ?', 'out ' + k, since).length > 0; }
     // 最近傳過的貼圖（只有哪一張、哪一團）
     async stickersSeen() { return this.all('SELECT * FROM stk WHERE at > ? ORDER BY at DESC LIMIT 60', Date.now() - STK_MS); }

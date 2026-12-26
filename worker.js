@@ -6,7 +6,7 @@ export { Monitor };
 /**
  * Cloudflare Worker - 台元健身中心會員查詢代理
  * 部署：main 有新的 worker.js，Cloudflare Workers Builds 會自動部署（設定在 wrangler.toml；這個檔會載入 monitor.js、monitor_page.js）
- * 後台版本：2026-12-27 小學妹會動、管名單、球團名字跟著 LINE、刪時間軸紀錄、貼圖頁、復原、配對頁標出不在群組的人、取消配對按鈕、丹尼斯配對清單只列群組裡的人、備份、球團連結、可愛風、返回上一頁、直接操作、AI 記憶、各種開關、預覽、LINE 配對（Cloudflare 可能只看這個檔有沒有動，改 monitor*.js 時這行也要改）
+ * 後台版本：2026-12-27 設定頁不蓋掉新名單、小學妹會動、管名單、球團名字跟著 LINE、刪時間軸紀錄、貼圖頁、復原、配對頁標出不在群組的人、取消配對按鈕、丹尼斯配對清單只列群組裡的人、備份、球團連結、可愛風、返回上一頁、直接操作、AI 記憶、各種開關、預覽、LINE 配對（Cloudflare 可能只看這個檔有沒有動，改 monitor*.js 時這行也要改）
  * 
  * 部署：Cloudflare Worker → Edit code → 貼上 → Deploy
  */
@@ -243,7 +243,14 @@ async function getGroupConfig(env, request, origin) {
 
 async function saveGroupConfig(env, body, origin) {
     if (!env.CLUB) return jsonResp({ success: false, error: '丹尼斯羽球團的設定寫在程式裡，這裡只能改別的球團' }, origin, 400);
-    const c = normalizeGroupConfig(body && body.config, CLUB_DEFAULT_CONFIG);
+    let c = normalizeGroupConfig(body && body.config, CLUB_DEFAULT_CONFIG);
+    // base：這一頁打開時的樣子。沒動過的欄位照現在存的，免得把後台剛改的（開關、團名、固定時段）蓋回去
+    if (body && body.base && typeof body.base === 'object') {
+        const was = normalizeGroupConfig(body.base, CLUB_DEFAULT_CONFIG), now = normalizeGroupConfig(await kvGetJson(env, GROUP_CONFIG_KV_KEY, null), CLUB_DEFAULT_CONFIG);
+        const same = k => JSON.stringify(c[k]) === JSON.stringify(was[k]), T = ['times', 'slotOrder', 'slotCourts'];
+        for (const k of Object.keys(c)) if (T.includes(k) ? T.every(same) : same(k)) c[k] = now[k];
+        for (const k of Object.keys(c.fixedSlots)) if (!c.times.includes(c.fixedSlots[k])) delete c.fixedSlots[k];
+    }
     // 撞卡提醒只有韋伶能在後台開關：設定頁存檔時照舊的留著
     c.dupSay = ((await kvGetJson(env, GROUP_CONFIG_KV_KEY, null)) || {}).dupSay !== false;
     delete c.dupPush;
@@ -259,13 +266,28 @@ async function saveGroupConfig(env, body, origin) {
 
 async function getRoster(env, origin) {
     if (!env.CLUB) return jsonResp({ success: true, players: [], inline: true }, origin);
-    return jsonResp({ success: true, players: scope().roster || [] }, origin);
+    // extras：群組貼名單時球經自動加的人（/extra-players 本來就公開同樣的內容）
+    return jsonResp({ success: true, players: scope().roster || [], extras: rosterExtras().map(({ id, label, nick }) => ({ id, label, nick })), ver: await rosterVer() }, origin);
+}
+const rosterExtras = () => { const have = new Set((scope().roster || []).map(p => cardOf(p.id))); return (scope().extras || []).filter(p => p && p.id && !p.nickOnly && !have.has(cardOf(p.id))); };
+// 名單的版本：兩份資料的雜湊。設定頁存檔時帶回來，中間有人改過就不給存
+const listHash = async s => (await sha256Hex(s || '[]')).slice(0, 12);
+async function rosterVer(strong) {
+    const s = scope(), out = [];
+    for (const [k, v] of [[ROSTER_KV_KEY, s.roster], [KV_EXTRA_PLAYERS, s.extras]]) out.push((strong && strong[k]) || await listHash(JSON.stringify(v || [])));
+    return out.join('.');
 }
 
 async function saveRoster(env, body, origin) {
     if (!env.CLUB) return jsonResp({ success: false, error: '丹尼斯羽球團的名單在網站程式裡，這裡只能改別的球團' }, origin, 400);
     const list = Array.isArray(body && body.players) ? body.players : null;
     if (!list) return jsonResp({ success: false, error: '缺少 players' }, origin, 400);
+    if (!body.ver) return jsonResp({ success: false, old: true, error: '這一頁開太久了，直接存會蓋掉別人改的，所以沒有存。先把剛填的截圖，重新整理後再填一次' }, origin, 409);
+    // KV 最慢一分鐘才看得到別的地方剛改的，所以剛改過的用 Monitor 記的雜湊比
+    const stub = monitorStub(env), pre = `g:${env.CLUB.gid}:`;
+    const strong = stub ? await stub.hashes([pre + ROSTER_KV_KEY, pre + KV_EXTRA_PLAYERS]).catch(() => ({})) : {};
+    const now = await rosterVer({ [ROSTER_KV_KEY]: strong[pre + ROSTER_KV_KEY], [KV_EXTRA_PLAYERS]: strong[pre + KV_EXTRA_PLAYERS] });
+    if (body.ver !== now) return jsonResp({ success: false, stale: true, ver: now, error: '剛剛有人改過名單，所以沒有存' }, origin, 409);
     const out = [], seen = new Set(), bad = [];
     list.slice(0, 200).forEach((p, i) => {
         const e = normalizeRosterEntry(p);
@@ -275,7 +297,13 @@ async function saveRoster(env, body, origin) {
     });
     if (bad.length) return jsonResp({ success: false, error: `第 ${bad.join('、')} 筆格式不對或卡號重複` }, origin, 400);
     await kvPutJson(env, ROSTER_KV_KEY, out);
-    return jsonResp({ success: true, count: out.length }, origin);
+    // 自動加的人這一頁也看得到，存檔時就併進名單，不留兩份
+    const extras = (scope().extras || []).filter(p => p && p.nickOnly), clear = extras.length !== (scope().extras || []).length;
+    if (clear) await kvPutJson(env, KV_EXTRA_PLAYERS, extras);
+    scope().roster = out; scope().extras = extras;
+    const ver = await rosterVer();
+    if (stub) await stub.setHashes([[pre + ROSTER_KV_KEY, ver.split('.')[0]], ...(clear ? [[pre + KV_EXTRA_PLAYERS, ver.split('.')[1]]] : [])], Date.now()).catch(() => {});
+    return jsonResp({ success: true, count: out.length, ver }, origin);
 }
 
 // POST /club-password { password }：設定或改這團的密碼（要先用韋伶的密碼或這團原本的密碼）
@@ -1711,6 +1739,8 @@ async function auditFlush(rawEnv, a) {
         const stub = monitorStub(rawEnv);
         if (!stub || !(a.kv.w || a.kv.d || a.kv.l || a.ai.length || a.err.length || a.ops.length)) return;
         const pack = { at: a.at, gid: a.gid, kv: a.kv, err: a.err, su: [], nt: [], ev: [], ai: [], touch: [...a.wrote].filter(k => UNDO_KEY_RE.test(k)), out: !a.admin, stk: a.stk };
+        // 球員名單剛寫成什麼樣子（只存雜湊）：設定頁存檔時用來看有沒有人剛改過
+        pack.hash = await Promise.all([...a.last].filter(([k]) => /^g:[^:]+:(?:roster|line_extra_players)$/.test(k)).map(async ([k, v]) => [k, await listHash(v)]));
         try { await auditDiff(rawEnv, a, pack); } catch (e) { pack.err.push({ place: 'monitor', msg: String(e && e.message).slice(0, 160) }); }
         await stub.log(pack);
     } catch (e) { console.log('monitor log failed', e && e.message); }
@@ -5639,6 +5669,15 @@ async function maybeSetEnglishName(env, userId, text) {
     if (!item) return null;
     const extras = await kvGetJson(env, KV_EXTRA_PLAYERS, []);
     const p = extras.find(x => !x.nickOnly && (item.card && cardOf(x.id) === item.card) || (!x.nickOnly && x.label.split(/\s+/)[0] === item.short));
+    const roster = !p && item.card && scope().club ? await kvGetJson(env, ROSTER_KV_KEY, []) : null;
+    const q = roster && roster.find(x => cardOf(x.id) === item.card);
+    if (q) {
+        const eng = none ? '' : (explicit ? explicit[2] : t).trim().replace(/^./, c => c.toUpperCase()), name = q.label.split(/\s+/)[0];
+        q.label = eng ? `${name} ${eng}` : name;
+        await kvPutJson(env, ROSTER_KV_KEY, roster);
+        await kvPutJson(env, KV_ENG_PENDING, pending.filter(x => x !== item && x.card !== item.card));
+        return eng ? `好，${name}的英文名是 ${eng}，網站和 bot 都會顯示「${q.label}」` : `好，${name}沒有英文名，就顯示「${name}」`;
+    }
     if (!p) return explicit ? `「${item.short}」不是 bot 自動加的新球員，網站上原本的名字要改網站名單` : null;
     const short = p.label.split(/\s+/)[0];
     let reply;

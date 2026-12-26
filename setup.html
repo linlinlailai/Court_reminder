@@ -171,6 +171,7 @@
         .player .flags label { display: inline-flex; align-items: center; gap: 7px; min-height: 44px; white-space: nowrap; }
         .player .flags .spacer { flex: 1; }
         .player .nth { grid-column: 1 / -1; font-weight: 800; padding-left: 4px; }
+        .player .nth small { display: inline-block; margin-left: 8px; padding: 1px 10px; border-radius: 12px; background: var(--card); font-size: 13px; font-weight: 700; }
         .btn.danger { min-height: 44px; padding: 0 16px; font-size: 15px; background: var(--card); color: var(--bad); }
         code { background: var(--soft); border-radius: 8px; padding: 1px 7px; font: inherit; font-size: 14px; overflow-wrap: anywhere; }
         #siteLink { display: block; padding: 12px 14px; border-radius: 18px; font-size: 15px; user-select: all; -webkit-user-select: all; }
@@ -517,18 +518,46 @@
     // playerId = 卡號 + 全名 + 末三碼；label = 中文名 英文名
     function fromEntry(p) {
         const id = String(p.id || '');
-        const rest = id.slice(7);
+        const rest = id.slice(7).trim();
         const m = rest.match(/^(.*?)(\d{3})$/);
         const words = String(p.label || '').split(/\s+/);
-        return { card: id.slice(0, 7), fullName: m ? m[1] : rest, last3: m ? m[2] : '', zh: words[0] || '', en: words.slice(1).join(' '), nick: p.nick || '', headCard: !!p.headCard, bench: !!p.bench };
+        return { card: id.slice(0, 7), fullName: m ? m[1].trim() : rest, last3: m ? m[2] : '', zh: words[0] || '', en: words.slice(1).join(' '), nick: p.nick || '', headCard: !!p.headCard, bench: !!p.bench };
     }
 
     function toEntry(p) {
-        const e = { id: p.card.toUpperCase() + p.fullName + p.last3, label: [p.zh, p.en].filter(Boolean).join(' ') };
+        const e = { id: p.card.toUpperCase() + p.fullName.replace(/\s+/g, '') + p.last3, label: [p.zh, p.en].filter(Boolean).join(' ') };
         if (p.nick) e.nick = p.nick;
         if (p.headCard) e.headCard = true;
         if (p.bench) e.bench = true;
         return e;
+    }
+
+    // 名單的版本，和打開時每個人的樣子：存檔時別人改過的話，用來認出哪些是這一頁改的
+    let rosterVer, base = new Map(), cfgBase;
+    const sig = p => JSON.stringify(toEntry(p));
+    function takeRoster(d) {
+        const l = [...(d.players || []).map(fromEntry), ...(d.extras || []).map(p => ({ ...fromEntry(p), extra: true }))];
+        l.forEach(p => { p.was = p.card; p.j = sig(p); });
+        return l;
+    }
+    function setBase(l, ver) { base = new Map(l.map(p => [p.was, p.j])); rosterVer = ver; }
+    // 換成最新的名單，再把這一頁加的、改的、刪的放回去。回傳放回去幾位
+    function mergeRoster(d) {
+        const l = takeRoster(d), kept = new Set(players.map(p => p.was).filter(Boolean)), baseBefore = base;
+        setBase(l, d.ver);
+        const out = l.filter(p => !(baseBefore.has(p.card) && !kept.has(p.card) && baseBefore.get(p.card) === p.j));
+        let n = l.length - out.length;
+        players.forEach(p => {
+            if (p.was && sig(p) === p.j) return;
+            n++;
+            let at = out.findIndex(x => p.was && x.was === p.was);
+            if (at < 0) at = out.findIndex(x => x.was && x.was === (p.card || '').toUpperCase());
+            const to = at < 0 ? null : out[at], q = { ...p, mine: true, extra: false, was: to ? to.was : undefined, j: to ? to.j : undefined };
+            if (to) out[at] = q; else out.push(q);
+        });
+        players = out;
+        renderPlayers();
+        return n;
     }
 
     function renderPlayers() {
@@ -541,6 +570,8 @@
             const nth = document.createElement('div');
             nth.className = 'nth';
             nth.textContent = `第 ${i + 1} 位`;
+            const tag = p.mine ? '你剛改的' : p.extra ? '球經從貼的名單加的' : '';
+            if (tag) { const s = document.createElement('small'); s.textContent = tag; nth.appendChild(s); }
             box.appendChild(nth);
             const field = (key, ph, cls) => {
                 const inp = document.createElement('input');
@@ -650,9 +681,11 @@
             if (!d.setup) { try { localStorage.setItem(PW_STORE, $('clubPw').value.trim()); } catch (e) { } }
             fillConfig(d.config, d.hasPassword);
             const rr = await (await fetch(api('/roster'))).json();
-            players = (rr.players || []).map(fromEntry);
+            players = takeRoster(rr);
+            setBase(players, rr.ver);
             renderPlayers();
             showFixed();
+            keepCfg(d.config);
             const site = location.origin + location.pathname.replace(/[^/]*$/, '') + '?g=' + CLUB_CODE;
             $('siteLink').textContent = site;
             $('siteAnchor').href = 'index.html?g=' + CLUB_CODE;
@@ -670,18 +703,24 @@
     async function post(path, body) {
         const r = await fetch(api(path), { method: 'POST', headers: pwHeader(), body: JSON.stringify(body) });
         const d = await r.json().catch(() => ({}));
-        if (!r.ok || !d.success) throw new Error(d.error || ('HTTP ' + r.status));
+        if (!r.ok || !d.success) throw Object.assign(new Error(d.error || ('HTTP ' + r.status)), { data: d });
         return d;
     }
 
+    // 球團資料打開時的樣子：只有真的改過的欄位才會存，沒動到的照別人剛改的
+    function keepCfg(from) {
+        const c = readConfig();
+        cfgBase = checkConfig(c).length ? undefined : JSON.parse(JSON.stringify({ ...c, venuePhone: from.venuePhone || '', clubQuestion: from.clubQuestion || '' })); // 這兩格空的時候會先幫忙填，要算成改過
+    }
     $('loginBtn').onclick = connect;
     $('saveCfgBtn').onclick = async () => {
         const c = readConfig();
         const errs = checkConfig(c);
         if (errs.length) { setMsg('cfgMsg', errs.join('\n')); return; }
         try {
-            const d = await post('/group-config', { config: c });
+            const d = await post('/group-config', { config: c, base: cfgBase });
             fillConfig(d.config, d.hasPassword);
+            keepCfg(d.config);
             setMsg('cfgMsg', '已儲存', true);
         } catch (e) { setMsg('cfgMsg', '沒存成功：' + e.message); }
     };
@@ -717,9 +756,19 @@
         const errs = checkPlayers();
         if (errs.length) { setMsg('rosterMsg', errs.join('\n')); return; }
         try {
-            const d = await post('/roster', { players: players.map(toEntry) });
+            const d = await post('/roster', { players: players.map(toEntry), ver: rosterVer });
+            players.forEach(p => { p.was = p.card; p.j = sig(p); p.mine = p.extra = false; });
+            setBase(players, d.ver);
+            renderPlayers();
             setMsg('rosterMsg', `已儲存 ${d.count} 位球員，網站重新整理就會看到`, true);
-        } catch (e) { setMsg('rosterMsg', '沒存成功：' + e.message); }
+        } catch (e) {
+            if (!e.data || !e.data.stale) { setMsg('rosterMsg', '沒存成功：' + e.message); return; }
+            // 別人剛改過：拿最新的，把這一頁填的放上去，讓人看過再存
+            const now = await fetch(api('/roster'), { cache: 'no-store' }).then(r => r.json()).catch(() => null);
+            if (!now || !now.success || now.ver !== e.data.ver) { setMsg('rosterMsg', '剛剛有人改過名單，所以還沒存。你填的都還在，等一分鐘再按一次「儲存球員名單」。'); return; }
+            const n = mergeRoster(now);
+            setMsg('rosterMsg', '剛剛有人改過名單，所以還沒存。' + (n ? '上面換成最新的了，你改的也放回去了，標著「你剛改的」。看一下對不對，再按一次「儲存球員名單」。' : '上面換成最新的了，你這邊沒有改到東西，不用再存。'));
+        }
     };
 
     $('savePwBtn').onclick = async () => {
