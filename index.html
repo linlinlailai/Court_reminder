@@ -55,7 +55,7 @@
         .top .tx { align-self: center; padding: 14px 0 16px; }
         h1 { font-size: clamp(30px, 8.6vw, 40px); line-height: 1.15; margin: 0; font-weight: 800; }
         .team { display: inline-block; margin: 8px 0 0; background: var(--card); color: var(--ink); border-radius: 16px; padding: 4px 13px; font-size: 15px; font-weight: 700; line-height: 1.45; overflow-wrap: anywhere; }
-        #mas { height: 116px; margin-bottom: -12px; }
+        #mas { height: 116px; margin-bottom: -12px; cursor: pointer; touch-action: manipulation; -webkit-tap-highlight-color: transparent; -webkit-user-select: none; user-select: none; }
         #mas svg { width: 108px; height: 126px; display: block; }
 
         h2 { font-size: 20px; line-height: 1.3; margin: 0 0 12px; font-weight: 800; }
@@ -114,8 +114,14 @@
         #sayMsg { font-size: 17px; font-weight: 700; margin: 0; white-space: pre-line; overflow-wrap: anywhere; }
         #sayMas svg { display: block; width: 76px; height: 88px; margin: -6px auto 4px; }
         @media (prefers-reduced-motion: no-preference) {
-            #mas svg { animation: hop .5s ease-out; transform-origin: 50% 100%; }
+            #mas svg { animation: hop .5s ease-out, sway 6s ease-in-out .5s infinite; transform-origin: 50% 100%; }
+            #mas .ey { animation: wink 5.4s step-end infinite; }
+            #mas .eb { animation: lid 5.4s step-end infinite; }
+            #mas.still svg, #mas.still svg *, body.fs-open #mas svg, body.fs-open #mas svg * { animation-play-state: paused; }
             @keyframes hop { 0% { transform: translateY(0) scale(1.06, .92) } 45% { transform: translateY(-9px) scale(.97, 1.04) } 100% { transform: none } }
+            @keyframes sway { 0%, 100% { transform: none } 25% { transform: rotate(-2.6deg) } 75% { transform: rotate(2.6deg) } }
+            @keyframes wink { 0%, 100% { opacity: 1 } 96.5% { opacity: 0 } }
+            @keyframes lid { 0%, 100% { opacity: 0 } 96.5% { opacity: 1 } }
         }
         body { padding-bottom: calc(76px + env(safe-area-inset-bottom, 0px)); }
         .ask-choices { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
@@ -1032,7 +1038,7 @@
                 '<path d="M50 124v8M70 124v8" stroke-width="5"/><path d="M34 106q-10 3-13 11" stroke-width="5"/>' + (thing && prop !== 'zz' ? '<path d="M86 106q8 1 11 5" stroke-width="5"/>' : '<path d="M86 106q10 3 13 11" stroke-width="5"/>') +
                 '<path d="M28 82c0-9 6-14 14-14h36c8 0 14 5 14 14v12c0 19-14 32-32 32S28 113 28 94z" fill="#fff3d6"/><path d="M89 84c1 20-10 36-30 39 21 3 33-11 33-29 0-5-1-8-3-10z" fill="#f7dcae" stroke="none"/><path d="M28 82c0-9 6-14 14-14h36c8 0 14 5 14 14v12c0 19-14 32-32 32S28 113 28 94z"/>' +
                 '<path d="M33 66h54a5 5 0 0 1 0 11H33a5 5 0 0 1 0-11z" fill="#ee6a94"/><g fill="#ffd0de"><path d="M82 71l-10-8c-3 5-3 11 0 16zM82 71l10-8c3 5 3 11 0 16z"/><circle cx="82" cy="71" r="4" fill="#ee6a94"/></g>' +
-                '<g fill="#ffb1c4" stroke="none"><ellipse cx="40" cy="99" rx="5.5" ry="3.6"/><ellipse cx="80" cy="99" rx="5.5" ry="3.6"/></g>' + eye + mouth + thing + '</svg>';
+                '<g fill="#ffb1c4" stroke="none"><ellipse cx="40" cy="99" rx="5.5" ry="3.6"/><ellipse cx="80" cy="99" rx="5.5" ry="3.6"/></g>' + (mood === 'nap' || mood === 'oops' ? eye : '<g class="ey">' + eye + '</g><path class="eb" d="M43 90h10M67 90h10" opacity="0"/>') + mouth + thing + '</svg>';
         };
         const ico = name => `<svg class="i" aria-hidden="true"><use href="#i-${name}"/></svg>`;
         const EMPTY = text => `<div class="empty">${mascot('nap', '')}<span>${text}</span></div>`;
@@ -4005,6 +4011,24 @@
         // 分頁切換
         // 頁首的小學妹，每個分頁拿不一樣的東西
         const TAB_MASCOT = { generator: ['happy', 'list'], membership: ['', 'glass'], tactical: ['', 'racket'], scoreboard: ['happy', 'flag'], splitcalc: ['', 'coin'], publicaccount: ['happy', 'coin'], linepair: ['happy', 'racket'] };
+        // 小學妹：點一下跳起來，連點就接著跳。眨眼、輕輕晃是 CSS（看不到她的時候停下來）
+        function liven(box) {
+            const calm = matchMedia('(prefers-reduced-motion: reduce)');
+            let on = false, again = false;
+            const jump = () => {
+                if (calm.matches || !box.animate) return;
+                if (on) { again = true; return; }
+                on = true;
+                const a = box.animate([
+                    { transform: 'none', easing: 'ease-out' }, { transform: 'scale(1.07, .9)', offset: .16, easing: 'ease-out' },
+                    { transform: 'translateY(-20px) scale(.96, 1.05)', offset: .5, easing: 'ease-in' }, { transform: 'scale(1.05, .93)', offset: .82, easing: 'ease-out' }, { transform: 'none' },
+                ], { duration: 560 });
+                a.onfinish = a.oncancel = () => { on = false; if (again) { again = false; jump(); } };
+            };
+            box.addEventListener('click', jump);
+            if (window.IntersectionObserver) new IntersectionObserver(l => box.classList.toggle('still', !l[l.length - 1].isIntersecting)).observe(box);
+        }
+        liven(document.getElementById('mas'));
         function drawMascot(tabName) {
             document.getElementById('mas').innerHTML = mascot(...TAB_MASCOT[tabName]);
         }

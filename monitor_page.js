@@ -36,7 +36,7 @@ button{cursor:pointer}
 header{background:var(--top);color:var(--ont);border-radius:0 0 34px 34px}
 header .w{display:grid;grid-template-columns:minmax(0,1fr) 112px;align-items:end;gap:6px;min-height:126px}
 header .tx{align-self:center;padding:4px 0 22px}
-#mas{height:120px;margin-bottom:-12px}
+#mas{height:120px;margin-bottom:-12px}#mas,#lm{cursor:pointer;touch-action:manipulation;-webkit-tap-highlight-color:transparent;-webkit-user-select:none;user-select:none}#lm{width:176px;margin:0 auto}#v{position:relative;z-index:1}
 #mas svg{width:112px;height:132px;display:block;margin-top:-2px}
 h1{font-size:clamp(25px,7vw,38px);line-height:1.2;margin:0 0 6px;font-weight:800;text-wrap:balance;word-break:keep-all;overflow-wrap:anywhere}
 header p{margin:0;color:var(--ont2);font-size:15px;line-height:1.45}
@@ -228,7 +228,7 @@ dialog .nt{font-size:15px;line-height:1.5;white-space:pre-line;overflow-wrap:any
 [hidden]{display:none!important}
 @media(max-width:350px){.gh{grid-template-columns:78px minmax(0,1fr)}.hero{grid-template-columns:116px minmax(0,1fr)}.dial{grid-template-columns:repeat(2,minmax(0,1fr))}.dial .ring{max-width:96px;margin:0 auto}}
 @media(min-width:700px){.f{grid-template-columns:1fr 1fr 1fr}.nums{grid-template-columns:repeat(6,minmax(0,1fr))}.dial .ring{max-width:110px;margin:0 auto}}
-@media(prefers-reduced-motion:no-preference){#mas svg,.login svg{animation:hop .5s ease-out;transform-origin:50% 100%}@keyframes hop{0%{transform:translateY(0) scale(1.06,.92)}45%{transform:translateY(-9px) scale(.97,1.04)}100%{transform:none}}}
+@media(prefers-reduced-motion:no-preference){#mas svg,#lm svg{animation:sway 6s ease-in-out .5s infinite;transform-origin:50% 100%}#mas.hi svg,#lm svg{animation:hop .5s ease-out,sway 6s ease-in-out .5s infinite}#mas .ey,#lm .ey{animation:wink 5.4s step-end infinite}#mas .eb,#lm .eb{animation:lid 5.4s step-end infinite}.still svg,.still svg *{animation-play-state:paused!important}@keyframes hop{0%{transform:translateY(0) scale(1.06,.92)}45%{transform:translateY(-9px) scale(.97,1.04)}100%{transform:none}}@keyframes sway{0%,100%{transform:none}25%{transform:rotate(-2.6deg)}75%{transform:rotate(2.6deg)}}@keyframes wink{0%,100%{opacity:1}96.5%{opacity:0}}@keyframes lid{0%,100%{opacity:0}96.5%{opacity:1}}}
 </style>
 </head>
 <body>
@@ -347,7 +347,7 @@ const mascot = (mood, prop) => {
         '<path d="M50 124v8M70 124v8" stroke-width="5"/><path d="M34 106q-10 3-13 11" stroke-width="5"/>' + (thing && prop !== 'zz' ? '<path d="M86 106q8 1 11 5" stroke-width="5"/>' : '<path d="M86 106q10 3 13 11" stroke-width="5"/>') +
         '<path d="M28 82c0-9 6-14 14-14h36c8 0 14 5 14 14v12c0 19-14 32-32 32S28 113 28 94z" fill="#fff3d6"/><path d="M89 84c1 20-10 36-30 39 21 3 33-11 33-29 0-5-1-8-3-10z" fill="#f7dcae" stroke="none"/><path d="M28 82c0-9 6-14 14-14h36c8 0 14 5 14 14v12c0 19-14 32-32 32S28 113 28 94z"/>' +
         '<path d="M33 66h54a5 5 0 0 1 0 11H33a5 5 0 0 1 0-11z" fill="#ee6a94"/><g fill="#ffd0de"><path d="M82 71l-10-8c-3 5-3 11 0 16zM82 71l10-8c3 5 3 11 0 16z"/><circle cx="82" cy="71" r="4" fill="#ee6a94"/></g>' +
-        '<g fill="#ffb1c4" stroke="none"><ellipse cx="40" cy="99" rx="5.5" ry="3.6"/><ellipse cx="80" cy="99" rx="5.5" ry="3.6"/></g>' + eye + mouth + thing + '</svg>';
+        '<g fill="#ffb1c4" stroke="none"><ellipse cx="40" cy="99" rx="5.5" ry="3.6"/><ellipse cx="80" cy="99" rx="5.5" ry="3.6"/></g>' + (mood === 'nap' || mood === 'oops' ? eye : '<g class="ey">' + eye + '</g><path class="eb" d="M43 90h10M67 90h10" opacity="0"/>') + mouth + thing + '</svg>';
 };
 const ICON = { ok: '<path d="M4 12l5 6L20 6"/>', no: '<path d="M6 6l12 12M18 6L6 18"/>', mid: '<path d="M12 6v6l4 3M12 3a9 9 0 1 0 .1 0"/>', plus: '<path d="M12 5v14M5 12h14"/>', minus: '<path d="M5 12h14"/>', move: '<path d="M4 9h15l-4-4M20 15H5l4 4"/>', list: '<path d="M8 6h12M8 12h12M8 18h12M4 6h.1M4 12h.1M4 18h.1"/>', dot: '<path d="M12 7v6M12 17h.1"/>', set: '<path d="M4 8h9M19 8h1M4 16h1M11 16h9M16 5v6M8 13v6"/>', nap: '<path d="M6 6h12L6 18h12"/>', open: '<path d="M13 5h6v6M19 5l-9 9M10 6H6v12h12v-4"/>' };
 const ico = k => '<svg viewBox="0 0 24 24" aria-hidden="true">' + (ICON[k] || ICON.dot) + '</svg>';
@@ -361,10 +361,11 @@ const ring = (v, big, small, o) => {
     if (c.tick) { const a = c.tick * 2 * Math.PI, p = r => (50 + r * Math.sin(a)).toFixed(1) + ' ' + (50 - r * Math.cos(a)).toFixed(1); s += '<path d="M' + p(R - c.w / 2 - 2) + 'L' + p(R + c.w / 2 + 1) + '" stroke="var(--ink)" stroke-width="2.4" stroke-linecap="round"/>'; }
     return '<span class="ring"><svg viewBox="0 0 100 100" aria-hidden="true">' + s + '</svg><span><b>' + h(big) + '</b>' + (small ? h(small) : '') + '</span></span>';
 };
-let face = '';
+let face = '', hi = false; // hi：剛換頁，跳一下；更新資料不跳
 function head(t, s, mood, prop) {
     $('t').textContent = String(t).replace(/(\d) /g, '$1\u00a0'); $('s').textContent = s || '';
-    const k = (mood || 'work') + (prop || ''); if (k !== face) { face = k; $('mas').innerHTML = mascot(mood || 'work', prop); }
+    const k = (mood || 'work') + (prop || ''); if (k !== face) { face = k; $('mas').className = hi ? 'hi' : ''; $('mas').innerHTML = mascot(mood || 'work', prop); }
+    hi = false;
 }
 // 複製：iPhone 要在點下去的當下做。瀏覽器不讓用就換舊方法，再不行就把連結顯示出來給人長按
 function copyOld(t) {
@@ -860,7 +861,7 @@ function route() {
     if (back) Object.assign(st, back.st);
     if (tab === 'person') st.key = x.slice(2);
     if ((tab === 'manage' || tab === 'pair' || tab === 'roster') && !back) { st.mg = x.slice(2); st.mq = ''; st.pick = []; }
-    st.tab = tab;
+    st.tab = tab; hi = true;
     document.querySelectorAll('nav a').forEach(a => { if (a.hash === '#' + (PARENT[tab] || tab)) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
     // 前面沒有頁可以回：裡面的頁給上一層（「所有人」），五個分頁就不放返回鍵
     $('bk').textContent = cur ? '‹ 返回上一頁' : UPTEXT[tab] || '';
@@ -898,6 +899,24 @@ for (const t of ['pointerdown', 'keydown']) addEventListener(t, () => { touched 
 // 開著的時候每分鐘自己更新；切走，或半小時沒碰就停，不浪費額度
 document.addEventListener('visibilitychange', () => { if (!demo && !document.hidden && data && !busy() && Date.now() - data.now > 30e3) load(false, true); });
 setInterval(() => { if (!demo && !document.hidden && data && !busy() && Date.now() - touched < 30 * 60e3 && (st.tab === 'groups' || (st.tab === 'timeline' && data.day === dOf(Date.now())))) load(false, true); }, 60e3);
+// 小學妹：點一下跳起來，連點就接著跳。眨眼、輕輕晃是 CSS（看不到她的時候停下來）
+function liven(box) {
+    const calm = matchMedia('(prefers-reduced-motion: reduce)');
+    let on = false, again = false;
+    const jump = () => {
+        if (calm.matches || !box.animate) return;
+        if (on) { again = true; return; }
+        on = true;
+        const a = box.animate([
+            { transform: 'none', easing: 'ease-out' }, { transform: 'scale(1.07, .9)', offset: .16, easing: 'ease-out' },
+            { transform: 'translateY(-20px) scale(.96, 1.05)', offset: .5, easing: 'ease-in' }, { transform: 'scale(1.05, .93)', offset: .82, easing: 'ease-out' }, { transform: 'none' },
+        ], { duration: 560 });
+        a.onfinish = a.oncancel = () => { on = false; if (again) { again = false; jump(); } };
+    };
+    box.addEventListener('click', jump);
+    if (window.IntersectionObserver) new IntersectionObserver(l => box.classList.toggle('still', !l[l.length - 1].isIntersecting)).observe(box);
+}
+liven($('mas')); liven($('lm'));
 if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
 addEventListener('hashchange', route);
 if (demo) { $('demo').hidden = false; $('pw').placeholder = '預覽：隨便打一個字就能進'; }
