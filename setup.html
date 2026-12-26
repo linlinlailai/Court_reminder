@@ -82,6 +82,7 @@
             <label class="full">時段 <small>（用逗號隔開。照打電話訂場的順序寫，通知就照這個順序排；後面可以加場地，例如 20:00C, 19:30C, 20:30C, 19:00C）</small><input type="text" id="times" placeholder="19:00, 19:30, 20:00, 20:30"></label>
             <label class="full">每人固定時段 <small>（一行一個時段，時間後面寫固定的人，名字或卡號都可以，例如「20:00 簡永達 韓嘉祺」。寫在這裡的人 +1 就排到自己的時段；沒寫的人照上面時段的順序補空位；固定的人沒 +1 就不排。不用就留空）</small><textarea id="fixedSlots" style="min-height:90px" placeholder="20:00 簡永達 韓嘉祺&#10;19:30 吳如瓊 嚴友志"></textarea></label>
             <label class="full check"><input type="checkbox" id="headAuto"> 每天自動排人頭卡 <small>（不勾＝平常不排，要排的時候在群組跟球經說，例如「排8個人頭 從19:00開始 一個時段排3個」）</small></label>
+            <label class="full check"><input type="checkbox" id="shortCall"> 報名差一個人時，球經自己喊「缺一」 <small>（3 人時喊缺一就成團；5、7 這種單數喊缺一可以湊滿一個時段。人頭卡不算人）</small></label>
             <label>每天人頭卡幾張 <small>（勾了每天自動排才會用到；哪天要不一樣在群組說就好）</small><input type="number" id="headCount" min="0" max="20"></label>
             <label>人頭卡一個時段排幾張 <small>（1 到 4）</small><input type="number" id="headPerSlot" min="1" max="4"></label>
             <label>人頭卡從幾點開始排 <small>（沒說的時候用）</small><input type="text" id="headCardSlot" placeholder="18:30"></label>
@@ -236,6 +237,7 @@
         ['groupName', 'organizerName', 'venuePhone', 'bookingTime', 'courtOrder', 'headCardSlot', 'firstPlayerSlot', 'noticeHeader', 'clubQuestion'].forEach(k => set(k, c[k]));
         set('headPerSlot', c.headPerSlot || 2);
         $('headAuto').checked = c.headAuto !== false;
+        $('shortCall').checked = c.shortCall === true;
         $('headCount').disabled = !$('headAuto').checked;
         set('headCount', c.headCount);
         const order = (c.slotOrder && c.slotOrder.length) ? c.slotOrder : (c.times || []);
@@ -291,6 +293,7 @@
             venuePhone: v('venuePhone'), bookingTime: v('bookingTime'), courtOrder: v('courtOrder'),
             headPerSlot: Number(v('headPerSlot')) || undefined,
             headAuto: $('headAuto').checked,
+            shortCall: $('shortCall').checked,
             times: String(v('times')).split(/[,，、\n]+/).map(x => x.trim()).filter(Boolean), slotOrder: [], slotCourts: {}, headCardSlot: v('headCardSlot'), firstPlayerSlot: v('firstPlayerSlot'),
             noticeHeader: $('noticeHeader').value.trim() === autoHeader().trim() ? '' : $('noticeHeader').value.trim(),
             clubQuestion: choiceMode() ? v('clubQuestion') : '', clubChoices: choiceList(),
