@@ -113,15 +113,16 @@
         .ask-actions .btn { flex: 1; min-height: 50px; }
         #sayMsg { font-size: 17px; font-weight: 700; margin: 0; white-space: pre-line; overflow-wrap: anywhere; }
         #sayMas svg { display: block; width: 76px; height: 88px; margin: -6px auto 4px; }
+        .bob { animation: soft 5s ease-in-out infinite; transform-origin: 50% 100%; }
+        .bob .ey { animation: wink 5.5s step-end infinite; }
+        .bob .eb { animation: lid 5.5s step-end infinite; }
+        .still .bob, .still .bob * { animation-play-state: paused; }
+        @keyframes soft { 0%, 50%, 100% { transform: rotate(0) } 25% { transform: rotate(-2.5deg) } 75% { transform: rotate(2.5deg) } }
+        @keyframes bob { 0%, 32%, 64%, 90%, 100% { transform: translateY(0) rotate(0) scale(1, 1) } 8%, 40% { transform: translateY(-4px) rotate(-6deg) scale(1, 1) } 24%, 56% { transform: translateY(-4px) rotate(6deg) scale(1, 1) } 16%, 48% { transform: translateY(1px) rotate(0) scale(1.02, .97) } 71% { transform: translateY(0) rotate(0) scale(1.08, .88) } 78% { transform: translateY(-17px) rotate(0) scale(.96, 1.06) } 85% { transform: translateY(0) rotate(0) scale(1.06, .92) } }
+        @keyframes wink { 0%, 100% { opacity: 1 } 40%, 90% { opacity: 0 } 48%, 98% { opacity: 1 } }
+        @keyframes lid { 0%, 100% { opacity: 0 } 40%, 90% { opacity: 1 } 48%, 98% { opacity: 0 } }
         @media (prefers-reduced-motion: no-preference) {
-            #mas svg { animation: hop .5s ease-out, sway 6s ease-in-out .5s infinite; transform-origin: 50% 100%; }
-            #mas .ey { animation: wink 5.4s step-end infinite; }
-            #mas .eb { animation: lid 5.4s step-end infinite; }
-            #mas.still svg, #mas.still svg * { animation-play-state: paused; }
-            @keyframes hop { 0% { transform: translateY(0) scale(1.06, .92) } 45% { transform: translateY(-9px) scale(.97, 1.04) } 100% { transform: none } }
-            @keyframes sway { 0%, 100% { transform: none } 25% { transform: rotate(-2.6deg) } 75% { transform: rotate(2.6deg) } }
-            @keyframes wink { 0%, 100% { opacity: 1 } 96.5% { opacity: 0 } }
-            @keyframes lid { 0%, 100% { opacity: 0 } 96.5% { opacity: 1 } }
+            .bob { animation: bob 9s ease-in-out .5s infinite; }
         }
 
         /* 設定頁 */
@@ -330,23 +331,21 @@
             '<path d="M33 66h54a5 5 0 0 1 0 11H33a5 5 0 0 1 0-11z" fill="#ee6a94"/><g fill="#ffd0de"><path d="M82 71l-10-8c-3 5-3 11 0 16zM82 71l10-8c3 5 3 11 0 16z"/><circle cx="82" cy="71" r="4" fill="#ee6a94"/></g>' +
             '<g fill="#ffb1c4" stroke="none"><ellipse cx="40" cy="99" rx="5.5" ry="3.6"/><ellipse cx="80" cy="99" rx="5.5" ry="3.6"/></g>' + (mood === 'nap' || mood === 'oops' ? eye : '<g class="ey">' + eye + '</g><path class="eb" d="M43 90h10M67 90h10" opacity="0"/>') + mouth + thing + '</svg>';
     };
-    $('mas').innerHTML = mascot('happy', 'flag');
-    // 小學妹：點一下跳起來，連點就接著跳。眨眼、輕輕晃是 CSS（看不到她的時候停下來）
+    $('mas').innerHTML = '<div class="bob">' + mascot('happy', 'flag') + '</div>';
+    // 小學妹：點一下跳起來，連點就接著跳。平常的眨眼、晃、小跳是 CSS，捲走了就停。手機開了「減少動態效果」是溫和版
     function liven(box) {
         const calm = matchMedia('(prefers-reduced-motion: reduce)');
         let on = false, again = false;
         const jump = () => {
-            if (calm.matches || !box.animate) return;
+            if (!box.animate) return;
             if (on) { again = true; return; }
             on = true;
-            const a = box.animate([
-                { transform: 'none', easing: 'ease-out' }, { transform: 'scale(1.07, .9)', offset: .16, easing: 'ease-out' },
-                { transform: 'translateY(-20px) scale(.96, 1.05)', offset: .5, easing: 'ease-in' }, { transform: 'scale(1.05, .93)', offset: .82, easing: 'ease-out' }, { transform: 'none' },
-            ], { duration: 560 });
+            const y = calm.matches ? 8 : 26, s = calm.matches ? .03 : .09, f = (t, a) => 'translateY(' + t + 'px) scale(' + (1 + a) + ', ' + (1 - a) + ')';
+            const a = box.animate([{ transform: f(0, 0) }, { transform: f(0, s), offset: .16 }, { transform: f(-y, -s / 2), offset: .48 }, { transform: f(0, s * .8), offset: .8 }, { transform: f(0, 0) }], { duration: calm.matches ? 420 : 620, easing: 'ease-in-out' });
             a.onfinish = a.oncancel = () => { on = false; if (again) { again = false; jump(); } };
         };
         box.addEventListener('click', jump);
-        if (window.IntersectionObserver) new IntersectionObserver(l => box.classList.toggle('still', !l[l.length - 1].isIntersecting)).observe(box);
+        addEventListener('scroll', () => box.classList.toggle('still', scrollY > 260), { passive: true });
     }
     liven($('mas'));
     let workerUrl = '';

@@ -228,7 +228,7 @@ dialog .nt{font-size:15px;line-height:1.5;white-space:pre-line;overflow-wrap:any
 [hidden]{display:none!important}
 @media(max-width:350px){.gh{grid-template-columns:78px minmax(0,1fr)}.hero{grid-template-columns:116px minmax(0,1fr)}.dial{grid-template-columns:repeat(2,minmax(0,1fr))}.dial .ring{max-width:96px;margin:0 auto}}
 @media(min-width:700px){.f{grid-template-columns:1fr 1fr 1fr}.nums{grid-template-columns:repeat(6,minmax(0,1fr))}.dial .ring{max-width:110px;margin:0 auto}}
-@media(prefers-reduced-motion:no-preference){#mas svg,#lm svg{animation:sway 6s ease-in-out .5s infinite;transform-origin:50% 100%}#mas.hi svg,#lm svg{animation:hop .5s ease-out,sway 6s ease-in-out .5s infinite}#mas .ey,#lm .ey{animation:wink 5.4s step-end infinite}#mas .eb,#lm .eb{animation:lid 5.4s step-end infinite}.still svg,.still svg *{animation-play-state:paused!important}@keyframes hop{0%{transform:translateY(0) scale(1.06,.92)}45%{transform:translateY(-9px) scale(.97,1.04)}100%{transform:none}}@keyframes sway{0%,100%{transform:none}25%{transform:rotate(-2.6deg)}75%{transform:rotate(2.6deg)}}@keyframes wink{0%,100%{opacity:1}96.5%{opacity:0}}@keyframes lid{0%,100%{opacity:0}96.5%{opacity:1}}}
+.bob{animation:bob 9s ease-in-out .5s infinite;transform-origin:50% 100%}.bob .ey{animation:wink 5.5s step-end infinite}.bob .eb{animation:lid 5.5s step-end infinite}.still .bob,.still .bob *{animation-play-state:paused}@keyframes bob{0%, 32%, 64%, 90%, 100%{transform:translateY(0) rotate(0) scale(1, 1)}8%, 40%{transform:translateY(-4px) rotate(-6deg) scale(1, 1)}24%, 56%{transform:translateY(-4px) rotate(6deg) scale(1, 1)}16%, 48%{transform:translateY(1px) rotate(0) scale(1.02, .97)}71%{transform:translateY(0) rotate(0) scale(1.08, .88)}78%{transform:translateY(-17px) rotate(0) scale(.96, 1.06)}85%{transform:translateY(0) rotate(0) scale(1.06, .92)}} @keyframes wink{0%, 100%{opacity:1}40%, 90%{opacity:0}48%, 98%{opacity:1}} @keyframes lid{0%, 100%{opacity:0}40%, 90%{opacity:1}48%, 98%{opacity:0}}
 </style>
 </head>
 <body>
@@ -330,7 +330,7 @@ function ask(o) {
     };
     if (!dl.open) dl.showModal();
 }
-function showLogin() { toast(''); snaps.clear(); data = null; $('v').innerHTML = ''; $('app').hidden = true; $('login').hidden = false; $('lm').innerHTML = mascot('happy', 'racket'); $('pw').focus(); }
+function showLogin() { toast(''); snaps.clear(); data = null; $('v').innerHTML = ''; $('app').hidden = true; $('login').hidden = false; $('lm').innerHTML = '<div class="bob">' + mascot('happy', 'racket') + '</div>'; $('pw').focus(); }
 // 球經的小角色：一顆原創的羽球小學妹（羽毛是頭髮、球頭是臉）。mood：happy 開心、wait 等人、nap 睡著、oops 糟糕、work 做事
 const mascot = (mood, prop) => {
     const o = '#6d3556', fe = (a, c) => '<path transform="rotate(' + a + ' 60 78)" d="M52 74C46 50 47 24 60 11c13 13 14 39 8 63z" fill="' + c + '" stroke="' + o + '" stroke-width="2.4" stroke-linejoin="round"/><path transform="rotate(' + a + ' 60 78)" d="M60 24v44" stroke="#e9b9ca" stroke-width="2" stroke-linecap="round"/>';
@@ -361,11 +361,10 @@ const ring = (v, big, small, o) => {
     if (c.tick) { const a = c.tick * 2 * Math.PI, p = r => (50 + r * Math.sin(a)).toFixed(1) + ' ' + (50 - r * Math.cos(a)).toFixed(1); s += '<path d="M' + p(R - c.w / 2 - 2) + 'L' + p(R + c.w / 2 + 1) + '" stroke="var(--ink)" stroke-width="2.4" stroke-linecap="round"/>'; }
     return '<span class="ring"><svg viewBox="0 0 100 100" aria-hidden="true">' + s + '</svg><span><b>' + h(big) + '</b>' + (small ? h(small) : '') + '</span></span>';
 };
-let face = '', hi = false; // hi：剛換頁，跳一下；更新資料不跳
+let face = '';
 function head(t, s, mood, prop) {
     $('t').textContent = String(t).replace(/(\d) /g, '$1\u00a0'); $('s').textContent = s || '';
-    const k = (mood || 'work') + (prop || ''); if (k !== face) { face = k; $('mas').className = hi ? 'hi' : ''; $('mas').innerHTML = mascot(mood || 'work', prop); }
-    hi = false;
+    const k = (mood || 'work') + (prop || ''); if (k !== face) { face = k; $('mas').innerHTML = '<div class="bob">' + mascot(mood || 'work', prop) + '</div>'; }
 }
 // 複製：iPhone 要在點下去的當下做。瀏覽器不讓用就換舊方法，再不行就把連結顯示出來給人長按
 function copyOld(t) {
@@ -861,7 +860,7 @@ function route() {
     if (back) Object.assign(st, back.st);
     if (tab === 'person') st.key = x.slice(2);
     if ((tab === 'manage' || tab === 'pair' || tab === 'roster') && !back) { st.mg = x.slice(2); st.mq = ''; st.pick = []; }
-    st.tab = tab; hi = true;
+    st.tab = tab;
     document.querySelectorAll('nav a').forEach(a => { if (a.hash === '#' + (PARENT[tab] || tab)) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
     // 前面沒有頁可以回：裡面的頁給上一層（「所有人」），五個分頁就不放返回鍵
     $('bk').textContent = cur ? '‹ 返回上一頁' : UPTEXT[tab] || '';
@@ -899,27 +898,25 @@ for (const t of ['pointerdown', 'keydown']) addEventListener(t, () => { touched 
 // 開著的時候每分鐘自己更新；切走，或半小時沒碰就停，不浪費額度
 document.addEventListener('visibilitychange', () => { if (!demo && !document.hidden && data && !busy() && Date.now() - data.now > 30e3) load(false, true); });
 setInterval(() => { if (!demo && !document.hidden && data && !busy() && Date.now() - touched < 30 * 60e3 && (st.tab === 'groups' || (st.tab === 'timeline' && data.day === dOf(Date.now())))) load(false, true); }, 60e3);
-// 小學妹：點一下跳起來，連點就接著跳。眨眼、輕輕晃是 CSS（看不到她的時候停下來）
+// 小學妹：點一下跳起來，連點就接著跳。平常的眨眼、晃、小跳是 CSS，捲走了就停。
+// 韋伶 12-27：手機開著「減少動態效果」她也要會動，所以這裡不看那個設定（只有吉祥物；網站和設定頁是溫和版）
 function liven(box) {
-    const calm = matchMedia('(prefers-reduced-motion: reduce)');
     let on = false, again = false;
     const jump = () => {
-        if (calm.matches || !box.animate) return;
+        if (!box.animate) return;
         if (on) { again = true; return; }
         on = true;
-        const a = box.animate([
-            { transform: 'none', easing: 'ease-out' }, { transform: 'scale(1.07, .9)', offset: .16, easing: 'ease-out' },
-            { transform: 'translateY(-20px) scale(.96, 1.05)', offset: .5, easing: 'ease-in' }, { transform: 'scale(1.05, .93)', offset: .82, easing: 'ease-out' }, { transform: 'none' },
-        ], { duration: 560 });
+        const y = 26, s = .09, f = (t, a) => 'translateY(' + t + 'px) scale(' + (1 + a) + ', ' + (1 - a) + ')';
+        const a = box.animate([{ transform: f(0, 0) }, { transform: f(0, s), offset: .16 }, { transform: f(-y, -s / 2), offset: .48 }, { transform: f(0, s * .8), offset: .8 }, { transform: f(0, 0) }], { duration: 620, easing: 'ease-in-out' });
         a.onfinish = a.oncancel = () => { on = false; if (again) { again = false; jump(); } };
     };
     box.addEventListener('click', jump);
-    if (window.IntersectionObserver) new IntersectionObserver(l => box.classList.toggle('still', !l[l.length - 1].isIntersecting)).observe(box);
+    addEventListener('scroll', () => box.classList.toggle('still', scrollY > 260), { passive: true });
 }
 liven($('mas')); liven($('lm'));
 if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
 addEventListener('hashchange', route);
-if (demo) { $('demo').hidden = false; $('pw').placeholder = '預覽：隨便打一個字就能進'; }
+if (demo) { $('demo').hidden = false; if (window.QJ_DEMO.note) $('demo').textContent = window.QJ_DEMO.note; $('pw').placeholder = '預覽：隨便打一個字就能進'; }
 route();
 }
 </script>
