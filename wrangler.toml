@@ -25,3 +25,13 @@ invocation_logs = true
 
 [ai]
 binding = "AI"
+
+# 開了 AI 的聊天室的最近對話（強一致，連續快打也不漏句）：每個聊天室一個 ChatLog（worker.js）
+# Workers Free 方案可以用（只能用 SQLite 版的 Durable Object）
+[[durable_objects.bindings]]
+name = "CHAT_LOG"
+class_name = "ChatLog"
+
+[[migrations]]
+tag = "v1-chatlog"
+new_sqlite_classes = ["ChatLog"]

@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { DurableObject } from 'cloudflare:workers';
 
 /**
  * Cloudflare Worker - 台元健身中心會員查詢代理
@@ -450,6 +451,7 @@ async function clubOnLeave(rawEnv, event) {
 // 這團的資料全部刪掉（g:<群組ID>: 開頭的、球團登記、AI 最近訊息）
 async function purgeClub(rawEnv, club) {
     const prefixes = [`g:${club.gid}:`, `line_ai_recent:${club.gid}`, `line_ai_chime:${club.gid}`, `line_ai_mem:c:${club.gid}`];
+    try { const st = chatLog(rawEnv, club.gid); if (st) await st.clear(); } catch (e) { /* 清不到就算了，12 小時後也不會再給 AI 看 */ }
     for (const prefix of prefixes) {
         let cursor;
         do {
@@ -1461,7 +1463,11 @@ async function handleLineWebhook(request, env, ctx) {
                     if (unknownNote) out.push(unknownNote);
                     return out;
                 });
-                if (list.length && event.replyToken) await lineReply(env, event.replyToken, list);
+                if (list.length && event.replyToken) {
+                    const sent = await lineReply(env, event.replyToken, list);
+                    // 開了 AI 的聊天室：球經回的話（規則的、AI 的都算）也記進最近對話，連 LINE 的訊息 id 一起記
+                    if (sent && event.type === 'message') await rememberBotSent(env, event, list, sent);
+                }
             } catch (e) {
                 console.log('line event failed', event && event.type, e && e.stack || e);
             }
@@ -1583,7 +1589,9 @@ async function lineReply(env, replyToken, textOrList) {
         },
         body: JSON.stringify({ replyToken, messages: texts.map(t => typeof t === 'string' ? { type: 'text', text: t.slice(0, 4900) } : t) }),
     });
-    if (!resp.ok) console.log('line reply failed', resp.status, (await resp.text()).slice(0, 300));
+    if (!resp.ok) { console.log('line reply failed', resp.status, (await resp.text()).slice(0, 300)); return null; }
+    // 回傳 LINE 給的 sentMessages（每則的 id）：別人「回覆」球經的話時，quotedMessageId 就是這個 id
+    try { const j = await resp.json(); return (j && j.sentMessages) || []; } catch (e) { return []; }
 }
 
 // 回傳要回覆的文字；不是指令就回 null（bot 不出聲）。
@@ -2215,13 +2223,14 @@ const AI_CANT_REMEMBER_TEXT = `我自己記不住事情喔 🙈 要${SUPER_ADMIN
 const AI_CHAT_PROMPT = `你是「可愛球經」，{WHO}，個性可愛、活潑、有點撒嬌，像團裡的小學妹。
 有人叫你或跟你聊天時，用繁體中文（台灣用字）回答，簡短自然，一般 1～2 句、60 個字以內，可以加一個 emoji。
 規則：
-- 問今天誰報名、幾個人、幾點打、誰被禁用、天氣，就用【今天的資料】直接回答，要把人數、名字、時間、溫度講出來；資料裡沒有的不要編。
+- 前面的訊息是這個聊天室真的對話（舊到新，你說過的話是 assistant）。一定要接著前文回答：例如你剛請他把句子貼上來、他就貼了，就照剛剛在做的事（翻譯、看文法…）處理那一句，不要把它當成新問題，也不要拿【今天的資料】回答。
+- 他在問今天誰報名、幾個人、幾點打、誰被禁用、天氣時，才用【今天的資料】直接回答，要把人數、名字、時間、溫度講出來；資料裡沒有的不要編。
 - 跟羽球無關的問題（吃什麼、閒聊、常識、生活、推薦）也要像朋友一樣認真給具體的回答，例如問晚餐就直接推薦 2～3 樣（打完球可以補充蛋白質，像雞胸便當、牛肉麵、火鍋）；不要說「我只懂羽球」「不知道」來推掉。你查不到即時的店家、營業時間、新聞，就給一般的建議，不要編店名、地址、價格。
 - 對方像是要報名、取消、改時間，或問怎麼用，就照下面的指令簡單教他，想看全部打「功能」：
   報名打「+1」、幫別人報「名字+1」、明天的「明天+1」；取消打「-1」、幫別人「名字-1」；看誰報名打「名單」；
   排搶場地名單打「生通知」；改時間打「改 20:00」、幫別人「名字 改 20:00」；記點打「記點 名字」、看禁用打「禁用名單」；
   人不夠打「今天不成團」。不要說出這裡沒有的指令。
-- 問「這句話什麼意思」「他在說什麼」這類，就看【群組對話】裡他回覆的那一句或最近的對話來解釋，不要拿【今天的資料】亂套；看不出是哪一句就直接說。
+- 他的訊息前面如果有「（他在「回覆」…這一句：…）」，他說的「這句」「這個」「他說的」就是那一句，直接針對那一句回答（翻譯、看文法、解釋都可以），不要再叫他貼一次；只有寫找不到原文、前面對話也看不出來時，才請他把那句打出來。
 - 羽球的術語、招式、球員或你沒聽過的詞，不確定意思就說不確定、可以請大家解釋，不要自己編解釋或編人名。
 - 你自己沒辦法改任何資料：不能幫人報名、取消、加球員、改名單、記點、改時間。有人要你做這些，絕對不要說「記下了」「幫你加了」「好了」「改好了」，要老實說你這樣做不到，再教他用上面的指令（加新球員要到網站或設定頁的名單加）。
 - 不要說「團長」「團主」；管理球經的人用【今天的資料】裡的名字稱呼。
@@ -2291,48 +2300,138 @@ async function weatherSummary() {
     }
 }
 
-// 開了 AI 的聊天室：記最近 8 句（誰說了什麼），AI 回答時才知道大家在聊什麼。
-// 只有開 AI 的聊天室會記（每則訊息多一次寫入），沒開的不記。
-const RECENT_MAX = 8;
+// 開了 AI 的聊天室：記最近的對話（誰說了什麼、球經回了什麼），AI 回答時接得上前文。
+// 只有開 AI 的聊天室會記，12 小時內的才給 AI 看。
+// 12-26：改存在 Durable Object（ChatLog，每個聊天室一個，強一致）：連續快打也不會讀到舊的、不會互相蓋掉。
+// 沒有綁 CHAT_LOG（或它出錯）時才退回舊的 KV（line_ai_recent:<聊天室>）。
+const RECENT_MAX = 8;          // 給 AI 看的句數
+const CHAT_LOG_KEEP = 16;      // ChatLog 裡留的句數
+const CHAT_LOG_BOT_KEEP = 40;  // 球經說過的話：留最近 40 則（有人回覆時查得到是哪一句）
+const CHAT_TEXT_MAX = 200;     // 每句最多記幾個字
+const CHAT_WINDOW_MS = 12 * 3600e3;
 const recentKey = id => `line_ai_recent:${id}`;
+
+export class ChatLog extends DurableObject {
+    // 一則（人說的或球經說的）加到最後面；12 小時以前的、超過的丟掉
+    async add(entry) {
+        const cut = Date.now() - CHAT_WINDOW_MS;
+        const log = ((await this.ctx.storage.get('log')) || []).filter(e => (e.at || 0) > cut);
+        log.push(entry);
+        await this.ctx.storage.put('log', log.slice(-CHAT_LOG_KEEP));
+        if (entry.bot && Array.isArray(entry.ids) && entry.ids.length) {
+            const bot = ((await this.ctx.storage.get('bot')) || []).filter(b => (b.at || 0) > Date.now() - 3 * 86400e3);
+            bot.push({ ids: entry.ids, t: entry.t, at: entry.at });
+            await this.ctx.storage.put('bot', bot.slice(-CHAT_LOG_BOT_KEEP));
+        }
+        return true;
+    }
+    async recent() {
+        return (await this.ctx.storage.get('log')) || [];
+    }
+    // 有人「回覆」某則訊息：先找最近對話，再找球經說過的話
+    async find(id) {
+        const log = (await this.ctx.storage.get('log')) || [];
+        const hit = log.find(e => e.id === id || (e.ids || []).includes(id));
+        if (hit) return hit;
+        const b = ((await this.ctx.storage.get('bot')) || []).find(x => (x.ids || []).includes(id));
+        return b ? { bot: true, t: b.t, at: b.at, ids: b.ids } : null;
+    }
+    async clear() {
+        await this.ctx.storage.deleteAll();
+        return true;
+    }
+}
+function chatLog(env, id) {
+    const ns = env && env.CHAT_LOG;
+    if (!ns || !id) return null;
+    try { return ns.get(ns.idFromName(String(id))); } catch (e) { return null; }
+}
+async function chatLogAdd(env, id, entry) {
+    const stub = chatLog(env, id);
+    if (stub) {
+        try { await stub.add(entry); return; } catch (e) { console.log('chat log add failed', e && e.message); }
+    }
+    // 退回 KV（舊做法）
+    try {
+        const list = await kvGetJson(env, recentKey(id), []);
+        list.push(entry);
+        await env.BALL_KV.put(recentKey(id), JSON.stringify(list.slice(-RECENT_MAX)), { expirationTtl: 86400 });
+    } catch (e) { /* 記不到不影響回覆 */ }
+}
+async function chatLogRecent(env, id) {
+    const stub = chatLog(env, id);
+    if (stub) {
+        try { return await stub.recent(); } catch (e) { console.log('chat log read failed', e && e.message); }
+    }
+    return await kvGetJson(env, recentKey(id), []);
+}
+async function chatLogFind(env, id, msgId) {
+    const stub = chatLog(env, id);
+    if (stub) {
+        try { return await stub.find(msgId); } catch (e) { console.log('chat log find failed', e && e.message); }
+    }
+    return (await kvGetJson(env, recentKey(id), [])).find(e => e.id === msgId || (e.ids || []).includes(msgId)) || null;
+}
+
 async function rememberRecentChat(env, event) {
     try {
         const msg = event.message;
         const id = chatIdOf(event);
         if (!id || !msg || !msg.id || /_/.test(String(msg.id)) || !(await kvGetJson(env, KV_AI_CHATS, {}))[id]) return;
         const src = event.source || {};
-        const list = await kvGetJson(env, recentKey(id), []);
-        list.push({ id: msg.id, n: await nameOfUser(env, src.userId, src.groupId || src.roomId), t: String(msg.text || '').slice(0, 80), at: Date.now() });
-        await env.BALL_KV.put(recentKey(id), JSON.stringify(list.slice(-RECENT_MAX)), { expirationTtl: 86400 });
+        await chatLogAdd(env, id, { id: msg.id, n: await nameOfUser(env, src.userId, src.groupId || src.roomId), t: String(msg.text || '').replace(new RegExp('@' + BOT_NAME + '\\s*', 'g'), '').trim().slice(0, CHAT_TEXT_MAX), q: msg.quotedMessageId || undefined, at: Date.now() });
     } catch (e) { /* 記不到不影響回覆 */ }
 }
 
-// 球經自己的 AI 回話也記進最近 8 句（下一句才知道自己剛剛說過什麼、答應過什麼）；只有開 AI 的聊天室才會走到這裡
-async function rememberBotReply(env, event, text) {
+// 球經回出去的話（規則的回覆、AI 的回覆都算）也記進最近對話，連 LINE 給的訊息 id（sentMessages）一起記：
+// 下一句才知道自己剛剛說過什麼；有人「回覆」球經的某一句時，也查得到是哪一句。只有開 AI 的聊天室才記。
+async function rememberBotSent(env, event, list, sent) {
     try {
         const id = chatIdOf(event);
-        if (!id) return;
-        const list = await kvGetJson(env, recentKey(id), []);
-        list.push({ id: 'bot:' + Date.now(), n: '你（球經）', t: String(text || '').slice(0, 80), at: Date.now() });
-        await env.BALL_KV.put(recentKey(id), JSON.stringify(list.slice(-RECENT_MAX)), { expirationTtl: 86400 });
+        if (!id || !(await kvGetJson(env, KV_AI_CHATS, {}))[id]) return;
+        const texts = list.map(x => (typeof x === 'string' ? x : (x && x.text) || '')).filter(Boolean);
+        if (!texts.length) return;
+        const ids = (sent || []).map(m => m && m.id).filter(Boolean).map(String);
+        await chatLogAdd(env, id, { bot: true, n: '你（球經）', t: texts.join('\n').slice(0, CHAT_TEXT_MAX), ids, at: Date.now() });
     } catch (e) { /* 記不到不影響回覆 */ }
 }
 
-// 給 AI 的對話脈絡：被「回覆」的那一句，加上最近幾句（12 小時內）
+// 給 AI 的對話：最近幾句（12 小時內，舊到新）和被「回覆」的那一句
 async function aiChatContext(env, event) {
     const src = event.source || {};
     const gid = src.groupId || src.roomId;
-    const out = [];
-    const recent = (await kvGetJson(env, recentKey(chatIdOf(event)), [])).filter(r => r.id !== event.message.id && Date.now() - (r.at || 0) < 12 * 3600e3);
-    if (recent.length) out.push('最近的對話（舊到新）：\n' + recent.map(r => `${r.n}：${r.t}`).join('\n'));
+    const id = chatIdOf(event);
+    const curId = event.message && event.message.id;
+    const recent = (await chatLogRecent(env, id)).filter(r => r.id !== curId && Date.now() - (r.at || 0) < CHAT_WINDOW_MS).slice(-RECENT_MAX);
+    let quote = null;
     const q = event.message && event.message.quotedMessageId;
     if (q) {
-        const rec = await kvGetJson(env, `line_msg:${q}`, null);
-        if (rec && rec.text) out.push(`他這則是「回覆」${await nameOfUser(env, rec.userId, gid)} 說的：「${rec.text}」（問「這句」「他說的」就是指這一句）`);
-        else if (rec && rec.type === 'sticker') out.push(`他這則是「回覆」${await nameOfUser(env, rec.userId, gid)} 傳的一張貼圖`);
-        else out.push('他這則多半是在「回覆」你（球經）之前說的話：上面最近的對話裡「你（球經）」那幾句就是你說過的（只記得最近幾句）；找不到是哪一句的話，就請他把那句打出來');
+        const hit = await chatLogFind(env, id, q);
+        if (hit && hit.bot) quote = `（他在「回覆」你之前說的這一句：「${hit.t}」。他問「這句」就是指這一句）`;
+        else if (hit && hit.t) quote = `（他在「回覆」${hit.n || '別人'} 說的：「${hit.t}」。他問「這句」「他說的」就是指這一句）`;
+        else {
+            const rec = await kvGetJson(env, `line_msg:${q}`, null);
+            if (rec && rec.text) quote = `（他在「回覆」${await nameOfUser(env, rec.userId, gid)} 說的：「${rec.text}」。他問「這句」「他說的」就是指這一句）`;
+            else if (rec && rec.type === 'sticker') quote = `（他在「回覆」${await nameOfUser(env, rec.userId, gid)} 傳的一張貼圖）`;
+            else quote = '（他在「回覆」一則比較早的訊息，多半是你說過的話，但找不到原文；前面對話裡看不出是哪一句的話，就請他把那句打出來）';
+        }
     }
-    return out.join('\n');
+    return { recent, quote, group: !!gid };
+}
+// 把最近對話排成一來一往的訊息：人說的是 user（群組前面加名字），球經說的是 assistant
+function chatTurns(ctx) {
+    const turns = [];
+    for (const r of ctx.recent) {
+        if (!r.t) continue;
+        if (r.bot) turns.push({ role: 'assistant', content: r.t });
+        else turns.push({ role: 'user', content: ctx.group ? `${r.n || '某人'}：${r.t}` : r.t });
+    }
+    return turns;
+}
+// AI 回話開頭結尾成對的引號拿掉（「"Are we…?" 😊」→「Are we…? 😊」）；只有一邊的不動
+function stripWrapQuotes(c) {
+    const m = String(c || '').match(/^\s*["“「『]([\s\S]+?)["”」』]\s*((?:[\p{Extended_Pictographic}\u200d\ufe0f]|\s)*)$/u);
+    return m ? (m[1].trim() + (m[2].trim() ? ' ' + m[2].trim() : '')) : String(c || '').trim();
 }
 
 // 沒叫球經的訊息，開了 AI 的群組也可以自己判斷要不要插話，但不能吵：
@@ -2355,7 +2454,8 @@ async function aiChimeIn(env, event, text) {
         // 回覆（引用）某則訊息：大家的訊息都有存，查不到的多半是球經自己說的話 → 當成在跟球經說話
         let toBot = false;
         if (msg.quotedMessageId) {
-            if (await kvGetJson(env, `line_msg:${msg.quotedMessageId}`, null)) return null; // 在回覆別人說的話
+            const hit = await chatLogFind(env, id, msg.quotedMessageId);
+            if (!(hit && hit.bot) && await kvGetJson(env, `line_msg:${msg.quotedMessageId}`, null)) return null; // 在回覆別人說的話
             toBot = true;
         }
         if (!toBot && (t.length < 4 || !CHIME_Q_RE.test(t))) return null;
@@ -2387,13 +2487,20 @@ function aiWho(event) {
     return `${cfg().groupName || '丹尼斯羽球團'} LINE 群組裡的小幫手`;
 }
 async function aiChat(env, event, text, opts = {}) {
-    if (!env.AI || !text || text.length > 80) return null;
+    // 叫球經、私訊開了 AI：可以貼長一點的句子（請它翻譯、看文法）；沒叫它的插話維持 80 字
+    if (!env.AI || !text || text.length > (opts.uninvited ? 80 : 300)) return null;
     const id = chatIdOf(event);
     if (!id || !(await kvGetJson(env, KV_AI_CHATS, {}))[id]) return null;
     try {
-        const convo = await aiChatContext(env, event).catch(() => '');
+        const ctx = await aiChatContext(env, event).catch(() => ({ recent: [], quote: null, group: false }));
         const mem = await aiMemoryPrompt(env, event).catch(() => '');
-        const messages = [{ role: 'system', content: AI_CHAT_PROMPT.replace('{WHO}', aiWho(event)) + '\n\n【今天的資料】\n' + await aiContext(env, text, event.source && event.source.userId, !(event.source && (event.source.groupId || event.source.roomId))) + `\n跟你說話的人：${await nameOfUser(env, event.source && event.source.userId, event.source && (event.source.groupId || event.source.roomId))}` + (convo ? '\n\n【群組對話】\n' + convo : '') + mem + (opts.toBot ? CHIME_TO_BOT_RULE : opts.uninvited ? CHIME_RULE : '') }, { role: 'user', content: text }];
+        const src = event.source || {};
+        const gid = src.groupId || src.roomId;
+        const who = await nameOfUser(env, src.userId, gid);
+        const system = AI_CHAT_PROMPT.replace('{WHO}', aiWho(event)) + '\n\n【今天的資料】（只有問到報名、時段、禁用、天氣、日期時才用）\n' + await aiContext(env, text, src.userId, !gid) + `\n現在跟你說話的人：${who}` + mem + (opts.toBot ? CHIME_TO_BOT_RULE : opts.uninvited ? CHIME_RULE : '');
+        // 12-26：對話改成真正的一來一往（以前是塞在 system 裡的一段文字，AI 常常接不上）
+        const cur = (ctx.quote ? ctx.quote + '\n' : '') + (ctx.group ? `${who}：${text}` : text);
+        const messages = [{ role: 'system', content: system }, ...chatTurns(ctx), { role: 'user', content: cur }];
         // 先用大的；出錯、回空就用小的再試一次
         let c = null;
         try {
@@ -2404,14 +2511,14 @@ async function aiChat(env, event, text, opts = {}) {
         }
         if (!c) c = aiText(await aiRun(env, { messages, max_tokens: 200, chat_template_kwargs: { enable_thinking: false } }));
         if (typeof c !== 'string') return null;
-        c = c.replace(/<think>[\s\S]*?<\/think>/g, '').trim().replace(/^["「『]|["」』]$/g, '').trim();
+        c = stripWrapQuotes(c.replace(/<think>[\s\S]*?<\/think>/g, '').trim());
         if (opts.uninvited && (!c || /^skip\b/i.test(c) || /\bSKIP\b/.test(c))) return null;
         // AI 不能真的改資料：回覆裡說「記下了」「幫你加了」這類就換掉，免得大家以為真的做了
         if (c && AI_FAKE_ACTION_RE.test(c)) c = AI_CANT_ACT_TEXT;
         else if (c && AI_FAKE_MEMORY_RE.test(c)) c = AI_CANT_REMEMBER_TEXT;
         if (!c) return null;
-        c = c.slice(0, 200);
-        await rememberBotReply(env, event, c);
+        // 群組裡 AI 有時會學對話的格式在前面加「你（球經）：」，拿掉
+        c = c.replace(/^(?:你（球經）|球經|可愛球經)\s*[:：]\s*/, '').slice(0, 300);
         return c;
     } catch (e) {
         console.log('ai chat failed', e && e.message);
