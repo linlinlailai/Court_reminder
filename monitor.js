@@ -1,0 +1,527 @@
+import { DurableObject } from 'cloudflare:workers';
+import { MONITOR_PAGE } from './monitor_page.js';
+
+/**
+ * 球經監控後台（韋伶 12-26）：/admin
+ * - 只有韋伶進得去：Cloudflare Secret「ADMIN_PASSWORD」（至少 12 個字）。沒設這個 Secret 時 /admin 跟不存在的網址一樣。
+ * - 只能看：這裡沒有任何會改 KV 的程式，寫入只寫自己的紀錄（Durable Object Monitor，SQLite）。
+ * - 不記聊天內容：只記「誰、幾點、做了什麼報名動作」、AI 用量的數字、KV 次數、出錯訊息。
+ * 紀錄怎麼來：worker.js 的 watchKV() 在每則 LINE 訊息、每個網站請求旁邊看著 KV 的變化，做完、回覆完才送到這裡（auditFlush）；
+ * 送不到就算了，不影響 +1、生通知。
+ */
+
+const KEEP_DAYS = 365;        // 報名、動作、AI 用量留一年
+const ERR_KEEP_DAYS = 30;
+const SETTLE_MS = 5 * 60e3;   // 5 分鐘內剛變動的不跟 KV 對帳（KV 的 list 會慢一分鐘）
+const SYNC_EVERY_MS = 30 * 60e3; // KV 的 list 免費一天只有 1,000 次（跟 +1 共用），所以平常看自己的紀錄，半小時才跟 KV 對一次帳
+const FAIL_WINDOW_MS = 15 * 60e3, FAIL_MAX = 5;            // 同一個來源 15 分鐘內猜錯 5 次就先擋
+const FAIL_ALL_WINDOW_MS = 60 * 60e3, FAIL_ALL_MAX = 100;  // 全部加起來一小時 100 次
+const SESSION_DAYS = 30;
+export const ADMIN_PW_MIN = 12;
+
+const dayOf = ms => new Date(ms + 8 * 3600e3).toISOString().slice(0, 10);   // 台北日期
+const utcDay = ms => new Date(ms).toISOString().slice(0, 10);               // Cloudflare 額度照 UTC（台北早上 8 點換日）
+const shiftDay = (d, n) => { const x = new Date(d + 'T00:00:00Z'); x.setUTCDate(x.getUTCDate() + n); return x.toISOString().slice(0, 10); };
+
+export class Monitor extends DurableObject {
+    constructor(ctx, env) {
+        super(ctx, env);
+        this.sql = ctx.storage.sql;
+        ctx.blockConcurrencyWhile(async () => {
+            this.sql.exec(`
+                CREATE TABLE IF NOT EXISTS ev (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER, day TEXT, gid TEXT, act TEXT, tday TEXT, src TEXT, uid TEXT, who TEXT, wcard TEXT, card TEXT, name TEXT, d TEXT, k TEXT UNIQUE);
+                CREATE INDEX IF NOT EXISTS ev_day ON ev(day);
+                CREATE TABLE IF NOT EXISTS su (gid TEXT, k TEXT, day TEXT, at INTEGER, uid TEXT, who TEXT, wcard TEXT, card TEXT, name TEXT, raw TEXT, via TEXT, src TEXT, gone INTEGER, goneby TEXT, seen INTEGER, PRIMARY KEY (gid, k));
+                CREATE INDEX IF NOT EXISTS su_day ON su(day);
+                CREATE TABLE IF NOT EXISTS nt (gid TEXT, day TEXT, j TEXT, at INTEGER, ng INTEGER DEFAULT 0, PRIMARY KEY (gid, day));
+                CREATE TABLE IF NOT EXISTS ai (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER, uday TEXT, model TEXT, purpose TEXT, gid TEXT, uid TEXT, who TEXT, tin INTEGER, tout INTEGER, neu REAL, ok INTEGER, note TEXT);
+                CREATE INDEX IF NOT EXISTS ai_day ON ai(uday);
+                CREATE TABLE IF NOT EXISTS kvu (uday TEXT, gid TEXT, r INTEGER, w INTEGER, d INTEGER, l INTEGER, PRIMARY KEY (uday, gid));
+                CREATE TABLE IF NOT EXISTS err (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER, place TEXT, gid TEXT, msg TEXT);
+                CREATE TABLE IF NOT EXISTS sess (h TEXT PRIMARY KEY, exp INTEGER);
+                CREATE TABLE IF NOT EXISTS fail (b TEXT PRIMARY KEY, n INTEGER, since INTEGER);
+                CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
+            `);
+            this.sql.exec("INSERT OR IGNORE INTO meta VALUES ('born', ?)", String(Date.now()));
+        });
+    }
+    all(q, ...a) { return this.sql.exec(q, ...a).toArray(); }
+    meta(k) { const r = this.all('SELECT v FROM meta WHERE k = ?', k)[0]; return r ? r.v : null; }
+    setMeta(k, v) { this.sql.exec('INSERT INTO meta VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v', k, String(v)); }
+
+    putEv(e) {
+        this.sql.exec('INSERT OR IGNORE INTO ev (at, day, gid, act, tday, src, uid, who, wcard, card, name, d, k) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)',
+            e.at, dayOf(e.at), e.gid, e.act, e.tday || null, e.src || null, e.uid || null, e.who || null, e.wcard || null, e.card || null, e.name || null,
+            e.d ? JSON.stringify(e.d) : null, e.k || null);
+    }
+    putSu(gid, s, seen) {
+        this.sql.exec('INSERT INTO su (gid, k, day, at, uid, who, wcard, card, name, raw, via, src, seen) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(gid, k) DO UPDATE SET card = excluded.card, name = excluded.name, raw = excluded.raw, gone = NULL, goneby = NULL, seen = excluded.seen',
+            gid, s.k, s.day, s.at, s.uid || null, s.who || null, s.wcard || null, s.card || null, s.name || null, s.raw || null, s.via || null, s.src || null, seen);
+    }
+
+    // worker.js 做完一則訊息或一個請求送來的一包
+    async log(b) {
+        this.ctx.storage.transactionSync(() => {
+            for (const s of b.su || []) {
+                if (s.op === 'del') {
+                    if (!this.all('SELECT 1 FROM su WHERE gid = ? AND k = ?', s.gid, s.k).length) this.putSu(s.gid, s, b.at);
+                    this.sql.exec('UPDATE su SET gone = ?, goneby = ?, seen = ? WHERE gid = ? AND k = ?', b.at, s.by || null, b.at, s.gid, s.k);
+                } else this.putSu(s.gid, s, b.at);
+            }
+            for (const n of b.nt || []) this.putNt(n, b.at);
+            for (const e of b.ev || []) this.putEv(e);
+            for (const a of b.ai || []) this.sql.exec('INSERT INTO ai (at, uday, model, purpose, gid, uid, who, tin, tout, neu, ok, note) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
+                a.at, utcDay(a.at), a.model, a.purpose || null, a.gid || null, a.uid || null, a.who || null, a.tin || 0, a.tout || 0, a.neu || 0, a.ok ? 1 : 0, a.note || null);
+            for (const e of b.err || []) this.sql.exec('INSERT INTO err (at, place, gid, msg) VALUES (?,?,?,?)', b.at, e.place, b.gid || null, e.msg);
+            const c = b.kv;
+            if (c && (c.r || c.w || c.d || c.l)) this.sql.exec('INSERT INTO kvu VALUES (?,?,?,?,?,?) ON CONFLICT(uday, gid) DO UPDATE SET r = r + excluded.r, w = w + excluded.w, d = d + excluded.d, l = l + excluded.l',
+                utcDay(b.at), b.gid || 'web', c.r, c.w, c.d, c.l);
+            this.purge();
+        });
+        return true;
+    }
+    putNt(n, at) {
+        if ('j' in n) this.sql.exec('INSERT INTO nt (gid, day, j, at) VALUES (?,?,?,?) ON CONFLICT(gid, day) DO UPDATE SET j = excluded.j, at = excluded.at', n.gid, n.day, n.j ? JSON.stringify(n.j) : null, at);
+        if ('ng' in n) this.sql.exec('INSERT INTO nt (gid, day, j, at, ng) VALUES (?,?,NULL,?,?) ON CONFLICT(gid, day) DO UPDATE SET ng = excluded.ng', n.gid, n.day, at, n.ng ? 1 : 0);
+    }
+    purge() {
+        const today = dayOf(Date.now());
+        if (this.meta('purged') === today) return;
+        const old = shiftDay(today, -KEEP_DAYS);
+        this.sql.exec('DELETE FROM ev WHERE day < ?', old);
+        this.sql.exec('DELETE FROM su WHERE day < ?', old);
+        this.sql.exec('DELETE FROM nt WHERE day < ?', old);
+        this.sql.exec('DELETE FROM ai WHERE uday < ?', old);
+        this.sql.exec('DELETE FROM kvu WHERE uday < ?', old);
+        this.sql.exec('DELETE FROM err WHERE at < ?', Date.now() - ERR_KEEP_DAYS * 86400e3);
+        this.sql.exec('DELETE FROM sess WHERE exp < ?', Date.now());
+        this.sql.exec('DELETE FROM fail WHERE since < ?', Date.now() - FAIL_ALL_WINDOW_MS);
+        this.setMeta('purged', today);
+    }
+
+    // 跟 KV 對帳：上線前的報名補進來；漏記的補上；KV 已經沒有的標成取消（時間不明）
+    async state() {
+        return { born: Number(this.meta('born')), synced: Number(this.meta('synced') || 0), groups: JSON.parse(this.meta('groups') || '[]'), done: JSON.parse(this.meta('done') || '[]') };
+    }
+    async sync(p) {
+        this.ctx.storage.transactionSync(() => {
+            const from = shiftDay(dayOf(p.at), -12); // KV 的報名 14 天後自動刪，太舊的不比
+            for (const g of p.data) {
+                const kv = new Map(g.su.map(s => [s.k, s]));
+                const mine = new Map(this.all('SELECT k, day, gone, seen FROM su WHERE gid = ? AND day >= ?', g.gid, from).map(r => [r.k, r]));
+                for (const s of kv.values()) {
+                    const m = mine.get(s.k);
+                    if (!m && s.day >= from) {
+                        this.putSu(g.gid, s, p.at);
+                        this.putEv({ at: s.at, gid: g.gid, act: s.via === 'proxy' ? 'proxy' : 'plus', tday: s.day, uid: s.uid, who: s.who, wcard: s.wcard, card: s.card, name: s.name, d: { via: s.via, src: s.src, bf: 1 }, k: g.gid + '|' + s.k });
+                    } else if (m && m.gone && m.seen < p.at - SETTLE_MS) this.sql.exec('UPDATE su SET gone = NULL, goneby = NULL, seen = ? WHERE gid = ? AND k = ?', p.at, g.gid, s.k);
+                }
+                for (const m of mine.values()) if (!m.gone && !kv.has(m.k) && m.seen < p.at - SETTLE_MS) {
+                    this.sql.exec('UPDATE su SET gone = ?, seen = ? WHERE gid = ? AND k = ?', p.at, p.at, g.gid, m.k);
+                    const s = this.all('SELECT card, name FROM su WHERE gid = ? AND k = ?', g.gid, m.k)[0];
+                    this.putEv({ at: p.at, gid: g.gid, act: 'gone', tday: m.day, card: s.card, name: s.name });
+                }
+                for (const n of g.nt) {
+                    const cur = this.all('SELECT at, j FROM nt WHERE gid = ? AND day = ?', g.gid, n.day)[0];
+                    if (!cur || cur.at < p.at - SETTLE_MS) {
+                        // 時間：貼的名單自己有寫；內容沒變就留原本的；第一次看到又沒寫就是 0（不知道幾點排的）
+                        const js = n.j && JSON.stringify(n.j);
+                        const at = n.at || (cur ? (cur.j === js ? cur.at : p.at) : 0);
+                        if (n.j) this.sql.exec('INSERT INTO nt (gid, day, j, at, ng) VALUES (?,?,?,?,?) ON CONFLICT(gid, day) DO UPDATE SET j = excluded.j, at = excluded.at, ng = MAX(ng * ?, excluded.ng)', g.gid, n.day, js, at, n.ng ? 1 : 0, n.ngOld ? 1 : 0);
+                        else if (cur) this.sql.exec('UPDATE nt SET j = NULL, ng = MAX(ng * ?, ?) WHERE gid = ? AND day = ?', n.ngOld ? 1 : 0, n.ng ? 1 : 0, g.gid, n.day);
+                        else if (n.ng) this.sql.exec('INSERT INTO nt (gid, day, j, at, ng) VALUES (?,?,NULL,?,1)', g.gid, n.day, p.at);
+                    }
+                }
+            }
+            this.setMeta('groups', JSON.stringify(p.groups));
+            this.setMeta('done', JSON.stringify([...new Set([...JSON.parse(this.meta('done') || '[]'), ...p.data.map(g => g.gid)])]));
+            this.setMeta('synced', p.at);
+        });
+        return true;
+    }
+
+    // === 給後台頁看的 ===
+    async days(gids, days) {
+        const q = days.map(() => '?').join(',');
+        return { su: this.all(`SELECT * FROM su WHERE gone IS NULL AND day IN (${q}) ORDER BY at`, ...days), nt: this.all(`SELECT * FROM nt WHERE day IN (${q})`, ...days),
+            last: this.all('SELECT gid, MAX(at) AS at FROM ev GROUP BY gid') };
+    }
+    async timeline({ gid, day, limit = 300 }) {
+        return gid ? this.all('SELECT * FROM ev WHERE day = ? AND gid = ? ORDER BY at DESC, id DESC LIMIT ?', day, gid, limit)
+            : this.all('SELECT * FROM ev WHERE day = ? ORDER BY at DESC, id DESC LIMIT ?', day, limit);
+    }
+    // 卡號 → 最近一次報名時的名字（通知裡只有全名，換成大家平常叫的）
+    async names() { return Object.fromEntries(this.all('SELECT card, name, MAX(at) FROM su WHERE card IS NOT NULL GROUP BY card').map(r => [r.card, r.name])); }
+    async evDays() { return this.all('SELECT day, COUNT(*) AS n FROM ev GROUP BY day ORDER BY day DESC LIMIT 60'); }
+    async people() {
+        return this.all('SELECT gid, day, card, uid, name, raw, via, at, gone, seen FROM su ORDER BY at');
+    }
+    async notices() { return this.all('SELECT gid, day, j, ng FROM nt WHERE j IS NOT NULL'); }
+    async personEvents(card, uid) {
+        if (card) return this.all('SELECT * FROM ev WHERE card = ? OR wcard = ? OR d LIKE ? ORDER BY at DESC, id DESC LIMIT 60', card, card, '%"' + card + '"%');
+        return this.all('SELECT * FROM ev WHERE uid = ? ORDER BY at DESC, id DESC LIMIT 60', uid);
+    }
+    async aiRows(from) {
+        return {
+            rows: this.all('SELECT uday, model, purpose, gid, COUNT(*) AS n, SUM(1 - ok) AS bad, SUM(tin) AS tin, SUM(tout) AS tout, SUM(neu) AS neu FROM ai WHERE uday >= ? GROUP BY uday, model, purpose, gid', from),
+            people: this.all('SELECT uday, uid, MAX(who) AS who, COUNT(*) AS n, SUM(neu) AS neu FROM ai WHERE uday >= ? AND uid IS NOT NULL GROUP BY uday, uid', from),
+            models: this.all('SELECT model, MIN(id) AS f FROM ai GROUP BY model ORDER BY f').map(r => r.model),
+        };
+    }
+    async system() {
+        return { born: Number(this.meta('born')), synced: Number(this.meta('synced') || 0),
+            kvu: this.all('SELECT * FROM kvu WHERE uday >= ? ORDER BY uday', shiftDay(utcDay(Date.now()), -13)),
+            err: this.all('SELECT at, place, gid, msg FROM err ORDER BY id DESC LIMIT 40') };
+    }
+
+    // === 登入 ===
+    // 先算次數再比密碼：同時很多個請求也不能多猜
+    async tryLogin(bucket) {
+        const now = Date.now();
+        const hit = (b, win, max) => {
+            const r = this.all('SELECT n, since FROM fail WHERE b = ?', b)[0];
+            const cur = r && now - r.since < win ? r : { n: 0, since: now };
+            if (cur.n >= max) return Math.ceil((cur.since + win - now) / 60e3);
+            this.sql.exec('INSERT INTO fail VALUES (?,?,?) ON CONFLICT(b) DO UPDATE SET n = excluded.n, since = excluded.since', b, cur.n + 1, cur.since);
+            return 0;
+        };
+        return hit('ip:' + bucket, FAIL_WINDOW_MS, FAIL_MAX) || hit('all', FAIL_ALL_WINDOW_MS, FAIL_ALL_MAX);
+    }
+    async loginBad() { this.sql.exec("INSERT INTO err (at, place, msg) VALUES (?, 'login', '後台有人輸入錯的密碼')", Date.now()); }
+    async loginOk(bucket, h) {
+        this.sql.exec('DELETE FROM fail WHERE b = ?', 'ip:' + bucket);
+        this.sql.exec("UPDATE fail SET n = n - 1 WHERE b = 'all' AND n > 0");
+        this.sql.exec('INSERT OR REPLACE INTO sess VALUES (?, ?)', h, Date.now() + SESSION_DAYS * 86400e3);
+    }
+    async session(h) { return this.all('SELECT 1 FROM sess WHERE h = ? AND exp > ?', h, Date.now()).length > 0; }
+    async logout(h) { this.sql.exec('DELETE FROM sess WHERE h = ?', h); }
+}
+
+export function monitorStub(env) {
+    const ns = env && env.MONITOR;
+    if (!ns) return null;
+    try { return ns.get(ns.idFromName('monitor')); } catch (e) { return null; }
+}
+
+// === /admin ===
+const SEC_HEADERS = {
+    'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'no-referrer',
+    'X-Robots-Tag': 'noindex, nofollow', 'Strict-Transport-Security': 'max-age=31536000', 'Cross-Origin-Resource-Policy': 'same-origin',
+};
+const COOKIE = '__Host-qj';
+const json = (data, status = 200, extra = {}) => new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json; charset=utf-8', ...SEC_HEADERS, ...extra } });
+
+async function sha(text) {
+    const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+    return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join('');
+}
+async function sameText(a, b) {
+    const [x, y] = await Promise.all([sha('cmp:' + a), sha('cmp:' + b)]);
+    let diff = 0;
+    for (let i = 0; i < x.length; i++) diff |= x.charCodeAt(i) ^ y.charCodeAt(i);
+    return diff === 0;
+}
+// 同一個人用 IPv6 可以一直換尾巴，所以只看前 4 段
+function ipBucket(request) {
+    const ip = request.headers.get('CF-Connecting-IP') || 'unknown';
+    if (!ip.includes(':')) return ip;
+    const [head, tail = ''] = ip.split('::');
+    const a = head.split(':').filter(Boolean);
+    const b = tail.split(':').filter(Boolean);
+    const full = ip.includes('::') ? [...a, ...Array(Math.max(0, 8 - a.length - b.length)).fill('0'), ...b] : a;
+    return full.slice(0, 4).join(':');
+}
+const cookieOf = request => { const m = (request.headers.get('Cookie') || '').match(new RegExp('(?:^|;\\s*)' + COOKIE + '=([a-f0-9]{64})(?:;|$)')); return m ? m[1] : null; };
+
+// 不是 /admin、或 Secret 沒設：回 null，照原本的路走（看起來跟不存在的網址一樣）
+export async function handleAdmin(request, env, ctx, d) {
+    const url = new URL(request.url);
+    const path = url.pathname.replace(/\/+$/, '');
+    if (path !== '/admin' && !path.startsWith('/admin/')) return null;
+    const pw = String(env.ADMIN_PASSWORD || '').trim();
+    const stub = monitorStub(env);
+    if (!pw || !stub) return null;
+    let authed = false;
+    try {
+        if ([...pw].length < ADMIN_PW_MIN || pw === String(env.CLUB_PASSWORD || '').trim()) {
+            return new Response(`後台還沒開：ADMIN_PASSWORD 至少要 ${ADMIN_PW_MIN} 個字，而且不能跟網站的密碼一樣。`, { status: 503, headers: { 'Content-Type': 'text/plain; charset=utf-8', ...SEC_HEADERS } });
+        }
+        if (path === '/admin' && request.method === 'GET') {
+            const nonce = [...crypto.getRandomValues(new Uint8Array(16))].map(b => b.toString(16).padStart(2, '0')).join('');
+            return new Response(MONITOR_PAGE.replaceAll('__NONCE__', nonce), { headers: { 'Content-Type': 'text/html; charset=utf-8', ...SEC_HEADERS,
+                'Content-Security-Policy': `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; style-src-attr 'unsafe-inline'; connect-src 'self'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'` } });
+        }
+        if (request.method === 'POST') {
+            if (request.headers.get('Origin') !== url.origin) return json({ error: '不能從別的網站登入' }, 403);
+            if (path === '/admin/login') {
+                const bucket = ipBucket(request);
+                const wait = await stub.tryLogin(bucket);
+                if (wait) return json({ error: `試太多次了，${wait} 分鐘後再試`, wait }, 429);
+                const text = await request.text();
+                let got = '';
+                try { got = text.length < 2000 ? String(JSON.parse(text).password || '').trim() : ''; } catch (e) { /* 當作錯的 */ }
+                if (!(await sameText(got, pw))) { await stub.loginBad(); return json({ error: '密碼不對' }, 401); }
+                const token = [...crypto.getRandomValues(new Uint8Array(32))].map(b => b.toString(16).padStart(2, '0')).join('');
+                await stub.loginOk(bucket, await sha(token + '\n' + pw)); // 換了 ADMIN_PASSWORD，以前的登入就全部失效
+                return json({ ok: true }, 200, { 'Set-Cookie': `${COOKIE}=${token}; Path=/; Max-Age=${SESSION_DAYS * 86400}; HttpOnly; Secure; SameSite=Strict` });
+            }
+            if (path === '/admin/logout') {
+                const t = cookieOf(request);
+                if (t) await stub.logout(await sha(t + '\n' + pw));
+                return json({ ok: true }, 200, { 'Set-Cookie': `${COOKIE}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Strict` });
+            }
+            return json({ error: '後台只能看' }, 405);
+        }
+        if (request.method !== 'GET') return json({ error: '後台只能看' }, 405);
+        const t = cookieOf(request);
+        if (!t || !(await stub.session(await sha(t + '\n' + pw)))) return json({ error: '請先登入', login: true }, 401);
+        authed = true;
+        const view = VIEWS[path.slice('/admin/api/'.length)];
+        if (!path.startsWith('/admin/api/') || !view) return json({ error: '沒有這一頁' }, 404);
+        const st = await ensureSync(env, stub, d, url.searchParams.get('fresh') === '1');
+        return json(await view({ env, stub, d, st, q: url.searchParams }));
+    } catch (e) {
+        console.log('admin failed', e && e.stack || e);
+        return json({ error: '讀取失敗，等一下再試', detail: authed ? String(e && e.message || e).slice(0, 200) : undefined }, 500);
+    }
+}
+
+// 半小時（或按「重新整理」、至少隔 1 分鐘）跟 KV 對一次帳
+async function ensureSync(env, stub, d, fresh) {
+    const st = await stub.state();
+    const age = Date.now() - st.synced;
+    if (st.groups.length && age < (fresh ? 60e3 : SYNC_EVERY_MS)) return st;
+    try {
+        const now = Date.now(), today = dayOf(now);
+        const clubs = await d.allClubs(env);
+        const groups = [{ gid: 'main', key: 'main', name: d.mainName }, ...clubs.map(c => ({ gid: c.gid, key: c.code, name: c.name, left: c.leftAt || undefined }))];
+        const names = await d.kvGetJson(env, 'line_names', {});
+        const data = [];
+        for (const g of groups) {
+            const first = !st.done.includes(g.gid);
+            if (g.left && !first) continue;
+            const kv = g.gid === 'main' ? env.BALL_KV : d.clubEnv(env, { gid: g.gid, code: g.key }).BALL_KV;
+            const getJ = async k => { const r = await kv.get(k); return r ? JSON.parse(r) : null; };
+            const members = (await getJ('line_members')) || {};
+            const removed = new Set();
+            for (const day of [today, shiftDay(today, 1)]) for (const k of ((await getJ('line_signup_journal:' + day)) || {}).removed || []) removed.add(k);
+            const su = [];
+            let cursor;
+            do {
+                const page = await kv.list({ prefix: 'line_signup:', cursor });
+                for (const k of page.keys) if (k.metadata && !removed.has(k.name)) su.push(signupRow(k.name, k.metadata, members, names, d));
+                cursor = page.list_complete ? null : page.cursor;
+            } while (cursor);
+            const nt = [];
+            for (let i = first ? -14 : 0; i <= 1; i++) {
+                const day = shiftDay(today, i);
+                const [n, ng] = await Promise.all([getJ('line_notice:' + day), i >= -2 ? kv.get('line_nogame:' + day) : null]);
+                if (n || ng || i >= 0) nt.push({ day, j: slimNotice(n, d), at: n && n.at ? Date.parse(n.at) : 0, ng: !!ng, ngOld: i < -2 });
+            }
+            data.push({ gid: g.gid, su, nt });
+        }
+        await stub.sync({ at: now, groups, data });
+        return await stub.state();
+    } catch (e) {
+        console.log('monitor sync failed', e && e.message);
+        return { ...st, stale: true, groups: st.groups.length ? st.groups : [{ gid: 'main', key: 'main', name: d.mainName }] };
+    }
+}
+
+// KV 的一筆報名 → 後台的一筆（不留身分證末三碼：playerId 只取卡號）
+export function signupRow(key, m, members, names, d) {
+    const owner = members[m.userId];
+    const own = m.via !== 'proxy';
+    const card = m.playerId ? d.cardOf(m.playerId) : own && !m.rawName && owner ? d.cardOf(owner.playerId) : null;
+    const label = m.label || (own && !m.rawName && owner ? owner.label : '');
+    return { k: key, day: key.split(':')[1], at: Date.parse(m.at) || Date.now(), uid: m.userId, who: owner ? d.shortName(owner.label) : names[m.userId] || null, wcard: owner ? d.cardOf(owner.playerId) : null,
+        card, name: label ? d.shortName(label) : m.rawName || m.displayName || names[m.userId] || 'LINE 用戶', raw: m.rawName || null, via: m.via, src: m.src || (/_ai(?:[_-]|$)/.test(String(m.id)) ? 'ai' : null) };
+}
+// 通知只留卡號和名字（playerId 後面的身分證末三碼不存）
+export function slimNotice(n, d) {
+    if (!n) return null;
+    const p = id => [d.cardOf(id), String(id).slice(7).replace(/\d+$/, '')];
+    const slots = {};
+    for (const [t, ids] of Object.entries(n.slots || {})) if (ids && ids.length) slots[t] = ids.map(p);
+    return { slots, head: (n.head || []).map(p), mh: (n.multiHead || []).map(d.cardOf), manual: n.manual ? 1 : undefined, courts: n.courts };
+}
+
+// 跟 worker.js 的 loadSignups 同一個規則：同一個人只算一筆，本人自己 +1 的優先
+function dedupe(rows, members, d) {
+    const out = [], idx = new Map();
+    for (const r0 of rows) {
+        const r = { ...r0 };
+        if (!r.card && !r.raw && r.via !== 'proxy' && members[r.uid]) { r.card = d.cardOf(members[r.uid].playerId); r.name = d.shortName(members[r.uid].label); }
+        const k = r.card ? 'p:' + r.card : r.raw ? 'n:' + r.uid + ':' + r.raw : 'u:' + r.uid;
+        if (!idx.has(k)) { idx.set(k, out.length); out.push(r); continue; }
+        const old = out[idx.get(k)];
+        if (old.via === 'proxy' && r.via !== 'proxy') out[idx.get(k)] = { ...r, at: old.at };
+    }
+    return out;
+}
+// 沒配對的人在網頁上用的代號：不把 LINE 的 userId 送到瀏覽器
+function uidKey(uid) {
+    let a = 0xdeadbeef, b = 0x41c6ce57;
+    for (const ch of String(uid)) { const c = ch.charCodeAt(0); a = Math.imul(a ^ c, 2654435761); b = Math.imul(b ^ c, 1597334677); }
+    return 'u' + (a >>> 0).toString(36) + (b >>> 0).toString(36);
+}
+
+// 每一團現在的名單、配對、記點（讀 KV，不寫）
+async function groupInfo(env, d, g) {
+    const genv = g.gid === 'main' ? env : d.clubEnv(env, { gid: g.gid, code: g.key, name: g.name });
+    const sc = await d.buildScope(env, genv);
+    return await d.inScope(sc, async () => {
+        const [players, members, unknown, ignored, bans] = await Promise.all([d.loadPlayers(env, genv), d.kvGetJson(genv, 'line_members', {}), d.kvGetJson(genv, 'line_unknown', {}), d.kvGetJson(genv, 'line_ignored', {}), d.kvGetJson(genv, 'ban_records', [])]);
+        const c = sc.cfg;
+        const byCard = new Map(players.map(p => [d.cardOf(p.id), p]));
+        return { ...g, name: g.gid === 'main' ? g.name : c.groupName || g.name, players, byCard, members, bans, headSlot: c.headCardSlot,
+            unknown: Object.keys(unknown).filter(u => !members[u] && !ignored[u]).map(u => ({ key: uidKey(u), name: unknown[u] })) };
+    });
+}
+const labelIn = (gi, card, fallback, d) => { const p = card && gi && gi.byCard.get(card); return p ? d.shortName(p.label) : fallback || card || '？'; };
+
+const named = (d, nick) => { for (const f of ['moves', 'put', 'off']) for (const m of d[f] || []) if (nick[m.c]) m.n = nick[m.c]; return d; };
+function evOut(e, st, nick) {
+    const g = st.groups.find(x => x.gid === e.gid);
+    return { at: e.at, g: g ? g.key : 'other', act: e.act, tday: e.tday, src: e.src, who: e.who, wcard: e.wcard, name: e.name, card: e.card, self: !!(e.uid && !e.who), d: e.d ? named(JSON.parse(e.d), nick) : null };
+}
+
+const VIEWS = {
+    async overview({ env, stub, d, st }) {
+        const today = dayOf(Date.now()), tmr = shiftDay(today, 1);
+        const live = st.groups.filter(g => !g.left);
+        const [rows, infos, ai] = await Promise.all([stub.days(null, [today, tmr]), Promise.all(live.map(g => groupInfo(env, d, g))), d.kvGetJson(env, 'line_ai_chats', {})]);
+        const mainGid = await env.BALL_KV.get('line_main_group');
+        const cardDays = new Map(); // 同一張卡同一天在兩團都排了
+        const out = infos.map(gi => {
+            const days = {};
+            for (const day of [today, tmr]) {
+                const list = dedupe(rows.su.filter(r => r.gid === gi.gid && r.day === day), gi.members, d);
+                const n = rows.nt.find(r => r.gid === gi.gid && r.day === day);
+                const j = n && n.j ? JSON.parse(n.j) : null;
+                const signed = new Set(list.map(r => r.card).filter(Boolean));
+                const own = new Set(list.filter(r => r.via !== 'proxy').map(r => r.card).filter(Boolean));
+                const banned = c => gi.bans.some(b => d.cardOf(b.playerId) === c && b.availDate > day && b.banDate !== day);
+                const isHead = c => { const p = gi.byCard.get(c); return !!(p && p.headCard) && !own.has(c); };
+                const slots = [], placed = new Set();
+                if (j) {
+                    const all = {};
+                    if (j.head.length) all[gi.headSlot] = j.head.map(([c, nm]) => ({ c, n: labelIn(gi, c, nm, d), h: 1 }));
+                    for (const [t, ps] of Object.entries(j.slots)) all[t] = [...(all[t] || []), ...ps.map(([c, nm]) => ({ c, n: labelIn(gi, c, nm, d), h: j.mh.includes(c) || isHead(c) ? 1 : 0 }))];
+                    for (const t of Object.keys(all).sort()) {
+                        for (const p of all[t]) { placed.add(p.c); if (!p.h && !signed.has(p.c)) p.x = 1; if (!cardDays.has(day + p.c)) cardDays.set(day + p.c, new Set()); cardDays.get(day + p.c).add(gi.key); }
+                        slots.push({ t, court: (j.courts || {})[t] || '', p: all[t] });
+                    }
+                }
+                days[day] = {
+                    n: list.length, noGame: !!(n && n.ng), noticeAt: j ? n.at || null : null, manual: !!(j && j.manual), slots,
+                    list: list.map(r => ({ key: r.card || uidKey(r.uid), name: r.card ? labelIn(gi, r.card, r.name, d) : r.name, at: r.at, by: r.via === 'proxy' ? r.who || '網站' : null, src: r.src, via: r.via, pair: r.card ? 1 : 0,
+                        out: j && !placed.has(r.card) ? (!r.card ? (r.raw ? '名單上沒有這個名字' : '還沒配對') : banned(r.card) ? '卡片禁用中' : isHead(r.card) ? '別人幫人頭卡報的' : n.at && r.at > n.at ? '排完才報名' : '沒排到') : null })),
+                };
+            }
+            const last = rows.last.find(x => x.gid === gi.gid);
+            return { key: gi.key, name: gi.name, ai: !!ai[gi.gid === 'main' ? mainGid : gi.gid], unpaired: gi.unknown.length, last: last ? last.at : null, players: gi.players.length, days };
+        });
+        const dup = [...cardDays].filter(([, s]) => s.size > 1).map(([k, s]) => ({ day: k.slice(0, 10), card: k.slice(10), g: [...s], name: labelIn(infos.find(gi => gi.byCard.has(k.slice(10))), k.slice(10), '', d) }));
+        return { now: Date.now(), today, tmr, need: 4, groups: out, left: st.groups.filter(g => g.left).map(g => ({ key: g.key, name: g.name, at: Date.parse(g.left) })), dup, born: st.born, synced: st.synced, stale: !!st.stale };
+    },
+    async timeline({ stub, st, q }) {
+        const day = /^\d{4}-\d{2}-\d{2}$/.test(q.get('day') || '') ? q.get('day') : dayOf(Date.now());
+        const g = st.groups.find(x => x.key === q.get('g')), nick = await stub.names();
+        return { now: Date.now(), day, born: st.born, groups: st.groups.map(x => ({ key: x.key, name: x.name })), days: await stub.evDays(), ev: (await stub.timeline({ gid: g && g.gid, day })).map(e => evOut(e, st, nick)) };
+    },
+    async people({ env, stub, d, st }) {
+        const { list } = await peopleData(env, stub, d, st);
+        return { now: Date.now(), born: st.born, groups: st.groups.map(x => ({ key: x.key, name: x.name })), people: list.map(({ uid, detail, ...p }) => p) };
+    },
+    async person({ env, stub, d, st, q }) {
+        const { list, infos } = await peopleData(env, stub, d, st);
+        const p = list.find(x => x.key === q.get('key'));
+        if (!p) return { missing: true };
+        const nick = await stub.names();
+        const ev = (await stub.personEvents(p.card, p.uid)).map(e => evOut(e, st, nick));
+        const bans = infos.flatMap(gi => gi.bans.filter(b => p.card && d.cardOf(b.playerId) === p.card).map(b => ({ g: gi.key, ban: b.banDate, avail: b.availDate, auto: b.source === 'notice' }))).sort((a, b) => a.ban < b.ban ? 1 : -1).slice(0, 12);
+        const { uid, ...pub } = p;
+        return { now: Date.now(), born: st.born, groups: st.groups.map(x => ({ key: x.key, name: x.name })), person: pub, bans, ev };
+    },
+    async ai({ env, stub, d, st }) {
+        const now = Date.now(), from = shiftDay(utcDay(now), -29);
+        const r = await stub.aiRows(from);
+        const old = {}; // 上線前（和今天）的總數：KV 只留 3 天，沒有分模型
+        for (let i = 0; i < 4; i++) { const u = shiftDay(utcDay(now), -i); const x = await d.kvGetJson(env, 'line_ai_usage:' + u, null); if (x) old[u] = { calls: x.calls, neu: x.neurons, stopped: x.stopped || null }; }
+        const keyOf = gid => gid === 'dm' ? 'dm' : (st.groups.find(x => x.gid === gid) || { key: 'other' }).key;
+        return { now, born: st.born, today: utcDay(now), free: d.aiFree, stop: d.aiStop, models: r.models, rows: r.rows.map(x => ({ ...x, gid: undefined, g: keyOf(x.gid) })), people: r.people.map(x => ({ uday: x.uday, key: uidKey(x.uid), who: x.who || 'LINE 用戶', n: x.n, neu: x.neu })), total: old, groups: st.groups.map(x => ({ key: x.key, name: x.name })) };
+    },
+    async system({ env, stub, d, st }) {
+        const s = await stub.system();
+        const infos = await Promise.all(st.groups.filter(g => !g.left).map(g => groupInfo(env, d, g)));
+        const keyOf = gid => gid === 'web' || gid === 'dm' ? gid : (st.groups.find(x => x.gid === gid) || { key: 'other' }).key;
+        return { now: Date.now(), today: utcDay(Date.now()), born: s.born, synced: s.synced, stale: !!st.stale, limits: { w: 1000, d: 1000, l: 1000, r: 100000 },
+            kvu: s.kvu.map(x => ({ uday: x.uday, g: keyOf(x.gid), r: x.r, w: x.w, d: x.d, l: x.l })), err: s.err.map(e => ({ at: e.at, place: e.place, msg: e.msg, g: e.gid ? keyOf(e.gid) : null })),
+            unpaired: infos.map(gi => ({ key: gi.key, name: gi.name, list: gi.unknown.map(u => u.name) })), groups: st.groups.map(x => ({ key: x.key, name: x.name })) };
+    },
+};
+
+// 每個人：卡號就是同一個人（同一張卡在好幾團會合在一起）；沒配對的用 LINE 帳號
+async function peopleData(env, stub, d, st) {
+    const today = dayOf(Date.now());
+    const infos = await Promise.all(st.groups.filter(g => !g.left).map(g => groupInfo(env, d, g)));
+    const infoOf = new Map(infos.map(gi => [gi.gid, gi]));
+    const [rows, nts] = await Promise.all([stub.people(), stub.notices()]);
+    const map = new Map();
+    const get = (card, uid, name) => {
+        const key = card || uidKey(uid);
+        if (!map.has(key)) map.set(key, { key, card: card || null, uid: card ? null : uid, name, groups: new Set(), d: new Map(), proxy: 0, slots: {}, head: false, paired: false, ban: null });
+        return map.get(key);
+    };
+    for (const gi of infos) {
+        const linked = new Set(Object.values(gi.members).map(m => d.cardOf(m.playerId)));
+        for (const pl of gi.players) {
+            const p = get(d.cardOf(pl.id), null, pl.label);
+            p.groups.add(gi.key);
+            if (pl.headCard) p.head = true;
+            if (linked.has(p.card)) p.paired = true;
+        }
+        for (const b of gi.bans) if (b.availDate > today) { const p = map.get(d.cardOf(b.playerId)); if (p && (!p.ban || p.ban < b.availDate)) p.ban = b.availDate; }
+    }
+    for (const r of rows) {
+        const gi = infoOf.get(r.gid);
+        const m = gi && gi.members[r.uid];
+        let card = r.card;
+        if (!card && !r.raw && r.via !== 'proxy' && m) card = d.cardOf(m.playerId);
+        const g = st.groups.find(x => x.gid === r.gid);
+        if (r.via === 'proxy' && r.src !== 'schedule' && m) { const by = map.get(d.cardOf(m.playerId)); if (by && by.card !== card) by.proxy++; }
+        if (r.raw && !card) continue; // 名單上沒有的名字
+        const p = get(card, r.uid, r.name);
+        if (g) p.groups.add(g.key);
+        const k = (g ? g.key : 'other') + '|' + r.day;
+        const x = p.d.get(k) || { live: 0, gone: 0 };
+        if (r.gone) x.gone = Math.max(x.gone, r.gone); else x.live++;
+        p.d.set(k, x);
+    }
+    for (const n of nts) {
+        if (n.day > today || n.ng) continue;
+        const j = JSON.parse(n.j);
+        for (const [t, ps] of Object.entries(j.slots)) for (const [c] of ps) {
+            const p = map.get(c);
+            if (!p || j.mh.includes(c)) continue;
+            const g = st.groups.find(x => x.gid === n.gid);
+            const x = p.d.get((g ? g.key : 'other') + '|' + n.day);
+            if (x && x.live) p.slots[t] = (p.slots[t] || 0) + 1;
+        }
+    }
+    const list = [...map.values()].map(p => {
+        const per = {};
+        let cancel = 0, late = 0, last = null;
+        for (const [k, x] of p.d) {
+            const [g, day] = k.split('|');
+            per[g] = per[g] || { up: 0, cancel: 0 };
+            per[g].up++;
+            if (!x.live) { per[g].cancel++; cancel++; if (dayOf(x.gone) >= day) late++; }
+            if (x.live && (!last || day > last)) last = day;
+        }
+        const top = Object.entries(p.slots).sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1))[0];
+        return { key: p.key, card: p.card, uid: p.uid, name: p.name, groups: [...p.groups], up: p.d.size, cancel, late, proxy: p.proxy, last, top: top ? top[0] : null, slots: p.slots, per, ban: p.ban, head: p.head, paired: p.card ? p.paired : false };
+    }).sort((a, b) => b.up - a.up || (a.name < b.name ? -1 : 1));
+    return { list, infos };
+}

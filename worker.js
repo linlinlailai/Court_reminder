@@ -1,5 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { DurableObject } from 'cloudflare:workers';
+import { Monitor, handleAdmin, monitorStub, signupRow, slimNotice } from './monitor.js';
+export { Monitor };
 
 /**
  * Cloudflare Worker - 台元健身中心會員查詢代理
@@ -820,32 +822,48 @@ function buildCookieString(setCookieHeaders) {
 export default {
     async fetch(request, env, ctx) {
         const url = new URL(request.url);
+        // 監控後台（monitor.js）：只有韋伶進得去；ADMIN_PASSWORD 沒設就當作沒有這個網址
+        const admin = await handleAdmin(request, env, ctx, adminDeps());
+        if (admin) return admin;
         const origin = request.headers.get('Origin');
         if (request.method === 'OPTIONS') {
             return new Response(null, { status: 204, headers: corsHeaders(origin) });
         }
-        // 別的球團的網站和設定頁：網址帶 ?g=<代碼>，只讀寫那團自己的一份資料
-        const code = url.searchParams.get('g');
-        let reqEnv = env;
-        if (code) {
-            const club = /^[a-z0-9]{6,20}$/.test(code) ? await kvGetJson(env, CLUB_KEY_PREFIX + code, null) : null;
-            if (!club) return jsonResp({ success: false, error: '找不到這個球團，連結可能打錯了' }, origin, 404);
-            // 標成「已離開」時，再問一次 LINE 球經還在不在：被拉回來了就解鎖（不怕 Cloudflare 各地資料同步慢）
-            if (club.leftAt) {
-                if (await botSurelyInGroup(env, club.gid)) {
-                    const rec = await kvGetJson(env, CLUB_KEY_PREFIX + code, null);
-                    if (rec && rec.leftAt) { delete rec.leftAt; await kvPutJson(env, CLUB_KEY_PREFIX + code, rec); }
-                    delete club.leftAt;
-                } else {
-                    return jsonResp({ success: false, error: '球經已經不在這團的 LINE 群組了，這個連結暫停使用。再把可愛球經拉進群組就會恢復。' }, origin, 410);
-                }
-            }
-            reqEnv = clubEnv(env, { code, ...club });
-        }
-        const sc = await buildScope(env, reqEnv);
-        return inScope(sc, () => router.fetch(request, reqEnv, ctx));
+        // LINE 的訊息在 handleLineWebhook 裡一則一則記；其他請求在這裡記
+        if (url.pathname === '/line-webhook') return routeRequest(request, env, ctx);
+        const audit = newAudit(null);
+        const watched = { ...env, BALL_KV: watchKV(env.BALL_KV, audit) };
+        const res = await auditStore.run(audit, () => routeRequest(request, watched, ctx));
+        const done = auditFlush(env, audit);
+        if (ctx && ctx.waitUntil) ctx.waitUntil(done); else await done;
+        return res;
     }
 };
+
+async function routeRequest(request, env, ctx) {
+    const url = new URL(request.url);
+    const origin = request.headers.get('Origin');
+    // 別的球團的網站和設定頁：網址帶 ?g=<代碼>，只讀寫那團自己的一份資料
+    const code = url.searchParams.get('g');
+    let reqEnv = env;
+    if (code) {
+        const club = /^[a-z0-9]{6,20}$/.test(code) ? await kvGetJson(env, CLUB_KEY_PREFIX + code, null) : null;
+        if (!club) return jsonResp({ success: false, error: '找不到這個球團，連結可能打錯了' }, origin, 404);
+        // 標成「已離開」時，再問一次 LINE 球經還在不在：被拉回來了就解鎖（不怕 Cloudflare 各地資料同步慢）
+        if (club.leftAt) {
+            if (await botSurelyInGroup(env, club.gid)) {
+                const rec = await kvGetJson(env, CLUB_KEY_PREFIX + code, null);
+                if (rec && rec.leftAt) { delete rec.leftAt; await kvPutJson(env, CLUB_KEY_PREFIX + code, rec); }
+                delete club.leftAt;
+            } else {
+                return jsonResp({ success: false, error: '球經已經不在這團的 LINE 群組了，這個連結暫停使用。再把可愛球經拉進群組就會恢復。' }, origin, 410);
+            }
+        }
+        reqEnv = clubEnv(env, { code, ...club });
+    }
+    const sc = await buildScope(env, reqEnv);
+    return inScope(sc, () => router.fetch(request, reqEnv, ctx));
+}
 
 const router = {
     async fetch(request, env, ctx) {
@@ -948,6 +966,7 @@ const router = {
 
             return jsonResp({ message: 'API ready', endpoints: ['GET /captcha', 'POST /login', 'GET /test', 'GET /ball-purchases', 'POST /ball-purchases', 'DELETE /ball-purchases/:id', 'GET /frequency-tiers', 'POST /frequency-tiers', 'GET /payment-status', 'POST /payment-status', 'GET /ball-inventory', 'POST /ball-inventory/purchase', 'PUT /ball-inventory/purchase/:id', 'DELETE /ball-inventory/purchase/:id', 'POST /ball-inventory/update-stock', 'GET /public-account', 'POST /public-account', 'DELETE /public-account/:id', 'GET /ban-records', 'POST /ban-records', 'DELETE /ban-records/:id', 'POST /line-webhook', 'GET /line-signups', 'GET /line-notice', 'GET /extra-players', 'POST /line-nogame', 'GET /line-members', 'POST /line-members/pair', 'POST /line-members/import', 'POST /line-signups/bind', 'DELETE /line-signups/:date/:id', 'GET /group-config', 'POST /group-config', 'GET /roster', 'POST /roster', 'POST /club-password'] }, origin);
         } catch (error) {
+            auditErr('web', error);
             return jsonResp({ success: false, error: error.message, stack: error.stack }, origin, 500);
         }
     }
@@ -1440,13 +1459,19 @@ async function handleLineWebhook(request, env, ctx) {
 
     // LINE 等 webhook 回應只等一兩秒，等太久就斷線，Cloudflare 會把還沒做完的工作砍掉（回覆就送不出去）。
     // 所以先回 200，事情放到 waitUntil 裡慢慢做（回覆用 replyToken，一分鐘內有效）。
+    const plainEnv = env;
     const work = (async () => {
+        const flushes = [];
         for (const event of body.events || []) {
-            try {
+            // 後台的紀錄：看著這則訊息改了 KV 的什麼；回覆完才送出去，記不到也不影響
+            const audit = newAudit(event);
+            const env = { ...plainEnv, BALL_KV: watchKV(plainEnv.BALL_KV, audit) };
+            await auditStore.run(audit, async () => { try {
                 normalizeBotMention(event);
                 // 只有丹尼斯羽球團動真的資料；登記過的球團用自己那份（名單、配對、設定都分開）；
                 // 其他群組（例如測試群組）和不認得的人私訊，各自用一份分開的資料
                 const scoped = await envForEvent(env, event);
+                auditGroup(audit, scoped);
                 // 配對：球團用自己那份；其他照舊用共用的
                 const pairEnv = scoped.CLUB ? scoped : env;
                 const list = await inScope(await buildScope(env, scoped), async () => {
@@ -1470,12 +1495,195 @@ async function handleLineWebhook(request, env, ctx) {
                 }
             } catch (e) {
                 console.log('line event failed', event && event.type, e && e.stack || e);
-            }
+                auditErr('line', e);
+            } });
+            flushes.push(auditFlush(plainEnv, audit));
         }
+        await Promise.all(flushes);
     })();
     if (ctx && ctx.waitUntil) ctx.waitUntil(work); else await work;
     // LINE 只要求回 200；後台「Verify」按鈕送的是空 events，也會走到這裡。
     return new Response('OK', { status: 200 });
+}
+
+// === 給監控後台（monitor.js）的紀錄 ===
+// 每則 LINE 訊息、每個網站請求各有一份 audit：watchKV() 看著它讀寫了哪些 KV（報名、通知、不成團、記點），
+// 做完之後 auditFlush() 比對前後，整理成「誰、幾點、做了什麼」送進 Durable Object Monitor。
+// 不記訊息內容；不認得的人私訊（dm: 開頭的 key）不看。這一段任何地方出錯都只是少一筆紀錄，不影響原本的功能。
+const auditStore = new AsyncLocalStorage();
+const AUDIT_KEY_RE = /^(?:g:([^:]+):)?(line_signup:|line_signup_journal:|line_notice:|line_nogame:|line_clear_undo$|ban_records$|line_extra_players$|roster$)/;
+function newAudit(event) {
+    return { event, at: Date.now(), gid: null, act: null, kv: { r: 0, w: 0, d: 0, l: 0 }, first: new Map(), last: new Map(), meta: new Map(), ops: [], ai: [], err: [] };
+}
+function auditAct(act) { const a = auditStore.getStore(); if (a) a.act = act; }
+function auditErr(place, e) {
+    const a = auditStore.getStore();
+    // 引號裡可能有別人打的字，拿掉
+    if (a) a.err.push({ place, msg: String((e && e.message) || e).replace(/["'「“`][^"'」”`]*["'」”`]/g, '…').slice(0, 160) });
+}
+function auditAi(model, purpose, u, neu, err) {
+    try {
+        const a = auditStore.getStore();
+        if (!a) return;
+        if (err) auditErr('ai', err);
+        a.ai.push({ at: Date.now(), model, purpose, tin: (u && (Number(u.prompt_tokens) || Number(u.input_tokens))) || 0, tout: (u && (Number(u.completion_tokens) || Number(u.output_tokens))) || 0, neu, ok: !err });
+    } catch (e) { /* 記不到不影響回覆 */ }
+}
+// 這則訊息是哪一團的（丹尼斯＝main，私訊＝dm）
+function auditGroup(a, scoped) {
+    const src = (a.event && a.event.source) || {};
+    const gid = src.groupId || src.roomId;
+    a.gid = !gid ? 'dm' : scoped.CLUB || scoped.SCOPE === 'group' ? gid : 'main';
+}
+function watchKV(kv, a) {
+    const see = (k, v) => { try { if (AUDIT_KEY_RE.test(k) && !/^(?:g:[^:]+:)?line_signup:/.test(k) && !a.first.has(k) && !a.last.has(k)) a.first.set(k, v == null ? null : typeof v === 'string' ? v : JSON.stringify(v)); } catch (e) { /* 略過 */ } };
+    // 改之前沒讀過的：先看一眼原本是什麼，才比得出改了什麼
+    const before = async k => { try { if (AUDIT_KEY_RE.test(k) && !/line_signup/.test(k) && !a.first.has(k) && !a.last.has(k)) a.first.set(k, await kv.get(k)); } catch (e) { /* 略過 */ } };
+    return {
+        get: async (k, o) => { a.kv.r++; const v = await kv.get(k, o); see(k, v); return v; },
+        getWithMetadata: async (k, o) => { a.kv.r++; return kv.getWithMetadata(k, o); },
+        put: async (k, v, o) => {
+            await before(k);
+            a.kv.w++;
+            await kv.put(k, v, o);
+            if (AUDIT_KEY_RE.test(k)) { a.last.set(k, v); a.ops.push({ op: 'put', k, m: o && o.metadata }); }
+        },
+        delete: async k => {
+            await before(k);
+            a.kv.d++;
+            await kv.delete(k);
+            if (AUDIT_KEY_RE.test(k)) { a.last.set(k, null); a.ops.push({ op: 'del', k }); }
+        },
+        list: async o => {
+            a.kv.l++;
+            const r = await kv.list(o);
+            for (const k of r.keys || []) if (k.metadata && !a.last.has(k.name) && AUDIT_KEY_RE.test(k.name)) a.meta.set(k.name, k.metadata); // 只記這次動手之前就有的
+            return r;
+        },
+    };
+}
+
+async function auditFlush(rawEnv, a) {
+    try {
+        const stub = monitorStub(rawEnv);
+        if (!stub || !(a.kv.w || a.kv.d || a.kv.l || a.ai.length || a.err.length || a.ops.length)) return;
+        const pack = { at: a.at, gid: a.gid, kv: a.kv, err: a.err, su: [], nt: [], ev: [], ai: [] };
+        try { await auditDiff(rawEnv, a, pack); } catch (e) { pack.err.push({ place: 'monitor', msg: String(e && e.message).slice(0, 160) }); }
+        await stub.log(pack);
+    } catch (e) { console.log('monitor log failed', e && e.message); }
+}
+
+// 前後比對：哪些報名新增、取消，誰換了時段，記點加了誰
+async function auditDiff(rawEnv, a, pack) {
+    if (!a.ops.length && !a.ai.length) return;
+    const J = s => { try { return s ? JSON.parse(s) : null; } catch (e) { return null; } };
+    const uid = a.event && a.event.source && a.event.source.userId;
+    const names = await kvGetJson(rawEnv, KV_NAMES, {});
+    const src = !a.event ? 'web' : a.gid === 'dm' ? 'dm' : null;
+    const gids = [...new Set(a.ops.map(o => (o.k.match(AUDIT_KEY_RE) || [])[1] || 'main'))];
+    const d = { cardOf, shortName };
+    const membersOf = async gid => (await kvGetJson(rawEnv, (gid === 'main' ? '' : `g:${gid}:`) + KV_MEMBERS, null)) || {};
+    const who = members => { const m = uid && members[uid]; return { uid, who: m ? shortName(m.label) : (uid && names[uid]) || null, wcard: m ? cardOf(m.playerId) : null }; };
+    if (a.ai.length) {
+        const by = who(await membersOf(!a.gid || a.gid === 'dm' ? 'main' : a.gid));
+        pack.ai = a.ai.map(x => ({ ...x, gid: a.gid, uid, who: by.who }));
+    }
+    for (const gid of gids) {
+        const pre = gid === 'main' ? '' : `g:${gid}:`;
+        const members = await membersOf(gid);
+        const by = who(members);
+        const ev = (act, o = {}) => pack.ev.push({ at: a.at, gid, act, src, ...by, ...o });
+        const ops = a.ops.filter(o => ((o.k.match(AUDIT_KEY_RE) || [])[1] || 'main') === gid).map(o => ({ ...o, k: o.k.slice(pre.length) }));
+        const val = (map, k) => J(map.get(pre + k));
+        const had = k => map1(a.first, pre + k);
+        const map1 = (m, k) => (m.has(k) ? J(m.get(k)) : null);
+
+        // 報名：同一個 key 只看最後的結果
+        const lastOp = new Map(), added = [], removed = new Map();
+        for (const o of ops) if (o.k.startsWith('line_signup:')) lastOp.set(o.k, o);
+        for (const [k, o] of lastOp) {
+            const day = k.split(':')[1];
+            const j = had(`line_signup_journal:${day}`) || {};
+            const gone = (j.removed || []).includes(k);
+            const meta = (!gone && (a.meta.get(pre + k) || (j.added || {})[k])) || null;
+            if (o.op === 'put') {
+                const row = signupRow(k, o.m || {}, members, names, d);
+                pack.su.push({ op: 'put', gid, ...row });
+                if (!meta) added.push({ ...row, back: gone });
+            } else {
+                const m = meta || (ops.find(x => x.k === k && x.op === 'put') || {}).m;
+                if (!m) { pack.su.push({ op: 'del', gid, k, day, by: by.who }); continue; }
+                const row = signupRow(k, m, members, names, d);
+                pack.su.push({ op: 'del', gid, ...row, by: by.who || (src === 'web' ? '網站' : null) });
+                if (meta) { const pk = row.day + (row.card || row.uid + (row.raw || '')); if (!removed.has(pk) || row.via !== 'proxy') removed.set(pk, row); }
+            }
+        }
+        const cleared = ops.some(o => o.k === 'line_clear_undo' && o.op === 'put');
+        const back = added.filter(x => x.back);
+        if (back.length) ev('restore', { tday: back[0].day, d: { list: [...new Set(back.map(x => x.name))] } });
+        const fromSched = added.filter(x => !x.back && x.src === 'schedule');
+        for (const x of added) {
+            if (x.back || x.src === 'schedule') continue;
+            ev(x.via === 'proxy' ? 'proxy' : 'plus', { tday: x.day, card: x.card, name: x.name, uid: x.uid, who: x.who || by.who, wcard: x.wcard, d: { via: x.via, src: x.src }, k: gid + '|' + x.k });
+        }
+        if (cleared && removed.size) ev('clear', { tday: [...removed.values()][0].day, d: { list: [...removed.values()].map(x => x.name) } });
+        else for (const x of removed.values()) {
+            const self = uid && ((x.via !== 'proxy' && x.uid === uid) || (x.card && x.card === by.wcard));
+            ev(self ? 'minus' : 'pminus', { tday: x.day, card: x.card, name: x.name, d: a.act === 'sched' ? { src: 'schedule' } : null });
+        }
+
+        // 通知：這次把誰排到哪、誰換了時段
+        let noticed = false;
+        for (const k of new Set(ops.filter(o => o.k.startsWith('line_notice:')).map(o => o.k))) {
+            const day = k.slice('line_notice:'.length);
+            const now = val(a.last, k), old = had(k);
+            pack.nt.push({ gid, day, j: slimNotice(now, d) });
+            if (!now) continue; // 清空名單
+            if (back.length) continue;
+            const spots = n => { const m = new Map(); if (n) { for (const [t, ids] of Object.entries(n.slots || {})) for (const id of ids || []) m.set(cardOf(id), { t, id }); for (const id of n.head || []) m.set(cardOf(id), { t: '', id }); } return m; };
+            const x = spots(old), y = spots(now);
+            const nm = id => String(id).slice(7).replace(/\d+$/, '');
+            const moves = [...y].filter(([c, s]) => x.has(c) && x.get(c).t && s.t && x.get(c).t !== s.t).map(([c, s]) => ({ c, n: nm(s.id), from: x.get(c).t, to: s.t }));
+            const put = [...y].filter(([c]) => !x.has(c)).map(([c, s]) => ({ c, n: nm(s.id), to: s.t }));
+            const off = [...x].filter(([c]) => !y.has(c)).map(([c, s]) => ({ c, n: nm(s.id) }));
+            const act = a.act || 'move';
+            if (act === 'move' && !moves.length && !put.length) continue;
+            noticed = act !== 'move';
+            ev(act, { tday: day, d: { n: y.size, moves, put, off } });
+        }
+        if (fromSched.length && !noticed) ev('sched', { tday: fromSched[0].day, d: { list: fromSched.map(x => x.name) } });
+
+        // 不成團
+        for (const k of new Set(ops.filter(o => o.k.startsWith('line_nogame:')).map(o => o.k))) {
+            const day = k.slice('line_nogame:'.length), on = !!val(a.last, k), was = !!had(k);
+            pack.nt.push({ gid, day, ng: on });
+            if (on !== was) ev(on ? 'nogame' : 'regame', { tday: day });
+        }
+        // 記點
+        if (ops.some(o => o.k === 'ban_records')) {
+            const x = had('ban_records') || [], y = val(a.last, 'ban_records') || [];
+            const slim = r => ({ c: cardOf(r.playerId), n: shortName(r.playerLabel || cardOf(r.playerId)), ban: r.banDate, avail: r.availDate });
+            const plus = y.filter(r => !x.some(o => o.id === r.id)), minus = x.filter(r => !y.some(o => o.id === r.id));
+            if (plus.length) ev('ban', { d: { list: plus.map(slim), auto: noticed || undefined } });
+            if (minus.length) ev('unban', { d: { list: minus.map(slim) } });
+        }
+        // 群組裡加的新球員（設定頁整份存的不算）
+        if (a.event) for (const k of ['line_extra_players', 'roster']) if (ops.some(o => o.k === k)) {
+            const x = new Set((had(k) || []).map(p => cardOf(p.id)));
+            for (const p of val(a.last, k) || []) if (!x.has(cardOf(p.id))) ev('addp', { card: cardOf(p.id), name: shortName(p.label) });
+        }
+    }
+}
+
+// 後台要用到的讀取函式（只給 monitor.js 讀）
+function adminDeps() {
+    return {
+        kvGetJson, allClubs, clubEnv, buildScope, inScope, cardOf, shortName, mainName: DEFAULT_GROUP_CONFIG.groupName, aiFree: AI_FREE_NEURONS, aiStop: AI_STOP_NEURONS,
+        loadPlayers: async (rawEnv, env) => {
+            if (!env.CLUB) EXTRA_PLAYERS = await kvGetJson(rawEnv, KV_EXTRA_PLAYERS, []).catch(() => []);
+            return loadSitePlayers();
+        },
+    };
 }
 
 // === 分群組的資料 ===
@@ -1589,7 +1797,7 @@ async function lineReply(env, replyToken, textOrList) {
         },
         body: JSON.stringify({ replyToken, messages: texts.map(t => typeof t === 'string' ? { type: 'text', text: t.slice(0, 4900) } : t) }),
     });
-    if (!resp.ok) { console.log('line reply failed', resp.status, (await resp.text()).slice(0, 300)); return null; }
+    if (!resp.ok) { console.log('line reply failed', resp.status, (await resp.text()).slice(0, 300)); auditErr('reply', new Error(`LINE 沒收下回覆（${resp.status}）`)); return null; }
     // 回傳 LINE 給的 sentMessages（每則的 id）：別人「回覆」球經的話時，quotedMessageId 就是這個 id
     try { const j = await resp.json(); return (j && j.sentMessages) || []; } catch (e) { return []; }
 }
@@ -2504,12 +2712,12 @@ async function aiChat(env, event, text, opts = {}) {
         // 先用大的；出錯、回空就用小的再試一次
         let c = null;
         try {
-            c = aiText(await aiRun(env, { messages, max_tokens: 700, reasoning: { effort: 'low' } }, AI_CHAT_MODEL));
+            c = aiText(await aiRun(env, { messages, max_tokens: 700, reasoning: { effort: 'low' } }, AI_CHAT_MODEL, opts.uninvited ? 'chime' : 'chat'));
         } catch (e) {
             if (/cap reached/.test(e && e.message)) throw e;
             console.log('ai chat big model failed', e && e.message);
         }
-        if (!c) c = aiText(await aiRun(env, { messages, max_tokens: 200, chat_template_kwargs: { enable_thinking: false } }));
+        if (!c) c = aiText(await aiRun(env, { messages, max_tokens: 200, chat_template_kwargs: { enable_thinking: false } }, AI_MODEL, opts.uninvited ? 'chime' : 'chat'));
         if (typeof c !== 'string') return null;
         c = stripWrapQuotes(c.replace(/<think>[\s\S]*?<\/think>/g, '').trim());
         if (opts.uninvited && (!c || /^skip\b/i.test(c) || /\bSKIP\b/.test(c))) return null;
@@ -2773,9 +2981,11 @@ async function aiCapped(env) {
     const cur = await kvGetJson(env, aiUsageKey(), { neurons: 0 });
     return (Number(cur.neurons) || 0) >= AI_STOP_NEURONS;
 }
-async function aiRun(env, input, model = AI_MODEL) {
+// purpose：給後台分用途（intent 看懂 +1、chat 聊天、chime 插話、heads 人頭卡）
+async function aiRun(env, input, model = AI_MODEL, purpose = 'other') {
     if (await aiCapped(env)) throw new Error('AI daily cap reached');
-    const out = await env.AI.run(model, input);
+    let out;
+    try { out = await env.AI.run(model, input); } catch (e) { auditAi(model, purpose, null, 0, e); throw e; }
     try {
         const u = (out && out.usage) || {};
         const key = aiUsageKey();
@@ -2784,7 +2994,9 @@ async function aiRun(env, input, model = AI_MODEL) {
         const rate = AI_RATES[model];
         const byTokens = rate && (Number(u.prompt_tokens) || Number(u.input_tokens) || Number(u.completion_tokens) || Number(u.output_tokens))
             ? ((Number(u.prompt_tokens) || Number(u.input_tokens) || 0) * rate[0] + (Number(u.completion_tokens) || Number(u.output_tokens) || 0) * rate[1]) / 1e6 : 0;
-        cur.neurons += Number(u.neurons) || byTokens || AI_EST_NEURONS;
+        const used = Number(u.neurons) || byTokens || AI_EST_NEURONS;
+        auditAi(model, purpose, u, used);
+        cur.neurons += used;
         cur.tokens += Number(u.total_tokens) || 0;
         if (model !== AI_MODEL) cur.chatBig = (cur.chatBig || 0) + 1;
         const tripped = cur.neurons >= AI_STOP_NEURONS && !cur.stopped;
@@ -2839,7 +3051,7 @@ async function aiFallback(env, event, text) {
         const out = await aiRun(env, {
             messages: [{ role: 'system', content: AI_PROMPT }, { role: 'user', content: text }],
             max_tokens: 200, chat_template_kwargs: { enable_thinking: false },
-        });
+        }, AI_MODEL, 'intent');
         let c = out && (out.response ?? (out.choices && out.choices[0] && out.choices[0].message && out.choices[0].message.content));
         if (typeof c !== 'string') c = JSON.stringify(c || {});
         const j = c.match(/\{[\s\S]*\}/);
@@ -4113,6 +4325,7 @@ function renderNotice(head, slots, courts = {}) {
 }
 
 async function buildNotice(env, fresh = false) {
+    auditAct(fresh ? 'renotice' : 'notice');
     const today = taipeiToday();
     const site = await loadSiteData();
     const players = site.players;
@@ -4365,7 +4578,7 @@ async function aiHeads(env, text) {
         const out = await aiRun(env, {
             messages: [{ role: 'system', content: AI_HEADS_PROMPT }, { role: 'user', content: text }],
             max_tokens: 120, chat_template_kwargs: { enable_thinking: false },
-        });
+        }, AI_MODEL, 'heads');
         let c = out && (out.response ?? (out.choices && out.choices[0] && out.choices[0].message && out.choices[0].message.content));
         if (typeof c !== 'string') c = JSON.stringify(c || {});
         const mm = c.match(/\{[\s\S]*\}/);
@@ -4651,6 +4864,7 @@ async function maybeSetEnglishName(env, userId, text) {
 }
 
 async function adoptSchedule(env, parsed, players, posterId = null) {
+    auditAct('sched');
     const today = taipeiToday();
     const newPlayers = await addPlayersFromLines(env, parsed, players);
     const postedAt = new Date().toISOString();

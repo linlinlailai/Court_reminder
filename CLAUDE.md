@@ -8,10 +8,11 @@ A badminton club (羽球社) management web app for 台元健身中心 (Taiyuan 
 
 ## Architecture
 
-This project has no build system. There are only two meaningful files:
+This project has no build system. The meaningful files:
 
 - **`index.html`** — The entire frontend: a single-page app with embedded CSS + vanilla JS, organized into 7 emoji tabs.
 - **`worker.js`** — A Cloudflare Worker providing the backend API + KV storage.
+- **`monitor.js`** + **`monitor_page.js`** — Lynn's read-only monitoring page at `/admin` (imported by `worker.js`; see 監控後台).
 
 The Worker is deployed separately via the Cloudflare dashboard (copy-paste into the web editor). The frontend is served directly from GitHub Pages or as a static file.
 
@@ -23,6 +24,20 @@ The Worker is deployed separately via the Cloudflare dashboard (copy-paste into 
 - **LINE secrets (LINE 秘書 bot):** Secrets `LINE_CHANNEL_SECRET` and `LINE_CHANNEL_ACCESS_TOKEN` (from LINE Developers). The webhook URL is `https://gym-query.linlinlailai.workers.dev/line-webhook`. Setup steps for Lynn are in `LINE_BOT_SETUP.md`.
 - **Secret:** The Worker requires a Secret named `CLUB_PASSWORD` (Settings → Variables and Secrets, type **Secret**, not KV). Its value is the correct answer to the frontend's verification question — never write the answer into the code or docs (the repo is public).
 - **Deploy order when an API/auth contract changes:** set secrets → deploy `worker.js` → push `index.html`. If the frontend goes live first, CORS preflight rejects the new header and every write fails.
+
+## 監控後台 `/admin` (Lynn 12-26)
+
+A read-only page for Lynn only: 球團 / 時間軸 / 個人 / AI 用量 / 系統. Never mention it in the bot, the club pages or the fallback `endpoints` list.
+
+- **Access:** Cloudflare Secret `ADMIN_PASSWORD` (≥12 characters, different from `CLUB_PASSWORD`). Not set → `handleAdmin()` returns null and `/admin*` behaves like any unknown path. `CLUB_PASSWORD`, club passwords and the 選擇題 don't work here. Login: same-origin POST `/admin/login`, 5 tries per IP per 15 min and 100 per hour overall (counted in the Durable Object before comparing), then a random `__Host-qj` cookie (HttpOnly, Secure, SameSite=Strict, 30 days; only its SHA-256 with the password is stored, so changing the Secret logs everyone out). The HTML shell holds no data; every `/admin/api/*` view needs the session. No CORS headers.
+- **Read-only:** `monitor.js` never calls `BALL_KV.put` / `delete`. Keep it that way.
+- **Recording:** `worker.js` wraps `BALL_KV` with `watchKV()` once per webhook event (and once per other HTTP request), so every path that changes `line_signup:*`, `line_notice:*`, `line_nogame:*`, `ban_records` or the roster is seen without touching the command code. After the reply is sent, `auditFlush()` → `auditDiff()` compares before/after and sends one pack (`log()`) to the `Monitor` Durable Object (SQLite, binding `MONITOR`, migration `v2-monitor`, one instance named `monitor`). Any failure there only loses a record. `auditAct()` marks 生通知 / 重新生通知 / 貼名單 so a changed notice isn't taken for a 改時間. `aiRun(env, input, model, purpose)` records model, purpose (`intent` / `chat` / `chime` / `heads`), tokens and neurons per call; models are never hard-coded on the page.
+- **Never stored:** message text, strangers' DMs (`dm:` keys), LINE group/user IDs in API answers, the last 3 ID digits in `playerId` (`slimNotice()` / `signupRow()` keep card + name).
+- **Tables:** `ev` (timeline), `su` (every sign-up, with when/by whom it was cancelled), `nt` (last notice per day), `ai`, `kvu` (KV operations per UTC day and group), `err`, `sess`, `fail`, `meta`. Kept 365 days, errors 30.
+- **Why not read KV directly:** KV `list` is limited to 1,000 a day on the free plan, shared with +1. The page reads the `su` mirror; `ensureSync()` reconciles it with KV at most every 30 minutes while the page is open (更新 = at most once a minute) and backfills the last 14 days the first time.
+- **`monitor_page.js`** is one `String.raw` template: no backticks or `${` inside. LINE names always go through `h()`.
+- **Tests:** local copies of `worker.js` now need `monitor.js` and `monitor_page.js` beside them; without a `MONITOR` binding everything else works as before. `npx wrangler dev --local` runs the Durable Object for real.
+- Pasting only `worker.js` into the Cloudflare web editor no longer works on its own (it imports `monitor.js`). If Build watch paths are ever set, include `monitor*.js`.
 
 ## Write Authentication
 

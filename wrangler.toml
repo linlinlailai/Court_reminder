@@ -35,3 +35,12 @@ class_name = "ChatLog"
 [[migrations]]
 tag = "v1-chatlog"
 new_sqlite_classes = ["ChatLog"]
+
+# 監控後台 /admin 的紀錄（monitor.js 的 Monitor，SQLite）。要先在 Cloudflare 設 Secret「ADMIN_PASSWORD」後台才會開
+[[durable_objects.bindings]]
+name = "MONITOR"
+class_name = "Monitor"
+
+[[migrations]]
+tag = "v2-monitor"
+new_sqlite_classes = ["Monitor"]
