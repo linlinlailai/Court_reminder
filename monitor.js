@@ -444,7 +444,7 @@ const VIEWS = {
             const days = {};
             for (const day of [today, tmr]) days[day] = dayView(gi, day, rows, d, cardDays);
             const last = rows.last.find(x => x.gid === gi.gid);
-            return { key: gi.key, name: gi.name, ai: !!ai[gi.gid === 'main' ? mainGid : gi.gid], short: gi.short, unpaired: gi.unknown.length, last: last ? last.at : null, players: gi.players.length, days };
+            return { key: gi.key, name: gi.name, links: d.linksOf(gi.key), ai: !!ai[gi.gid === 'main' ? mainGid : gi.gid], short: gi.short, unpaired: gi.unknown.length, last: last ? last.at : null, players: gi.players.length, days };
         });
         const dup = [...cardDays].filter(([, s]) => s.size > 1).map(([k, s]) => ({ day: k.slice(0, 10), card: k.slice(10), g: [...s], name: labelIn(infos.find(gi => gi.byCard.has(k.slice(10))), k.slice(10), '', d) }));
         return { now: Date.now(), today, tmr, need: 4, groups: out, left: st.groups.filter(g => g.left).map(g => ({ key: g.key, name: g.name, at: Date.parse(g.left) })), dup, born: st.born, synced: st.synced, stale: !!st.stale };

@@ -6,7 +6,7 @@ export { Monitor };
 /**
  * Cloudflare Worker - 台元健身中心會員查詢代理
  * 部署：main 有新的 worker.js，Cloudflare Workers Builds 會自動部署（設定在 wrangler.toml；這個檔會載入 monitor.js、monitor_page.js）
- * 後台版本：2026-12-27 可愛風、返回上一頁、直接操作、AI 記憶、各種開關、預覽、LINE 配對（Cloudflare 可能只看這個檔有沒有動，改 monitor*.js 時這行也要改）
+ * 後台版本：2026-12-27 球團連結、可愛風、返回上一頁、直接操作、AI 記憶、各種開關、預覽、LINE 配對（Cloudflare 可能只看這個檔有沒有動，改 monitor*.js 時這行也要改）
  * 
  * 部署：Cloudflare Worker → Edit code → 貼上 → Deploy
  */
@@ -1726,7 +1726,7 @@ function adminDeps() {
         // 在那一團的範圍裡讀 LINE 配對清單（別團看不到丹尼斯的人，規則在 groupUserIds）
         lineMembers: async env => (await (await getLineMembers(env, null)).json()).members,
         dmPeople: adminDmPeople,
-        kvGetJson, allClubs, clubEnv, buildScope, inScope, cardOf, shortName, mainName: DEFAULT_GROUP_CONFIG.groupName, aiFree: AI_FREE_NEURONS, aiStop: AI_STOP_NEURONS,
+        kvGetJson, allClubs, clubEnv, buildScope, inScope, cardOf, shortName, linksOf: key => (key === 'main' ? { site: DEFAULT_GROUP_CONFIG.siteUrl } : clubLinks(key)), mainName: DEFAULT_GROUP_CONFIG.groupName, aiFree: AI_FREE_NEURONS, aiStop: AI_STOP_NEURONS,
         loadPlayers: async (rawEnv, env) => {
             if (!env.CLUB) EXTRA_PLAYERS = await kvGetJson(rawEnv, KV_EXTRA_PLAYERS, []).catch(() => []);
             return loadSitePlayers();

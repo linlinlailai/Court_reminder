@@ -171,6 +171,12 @@ dialog textarea{width:100%;min-height:92px;border:2px solid var(--line);border-r
 .lk.go{background:var(--main);color:var(--onm);box-shadow:0 3px 0 var(--main2)}.lk.y{background:var(--butter);color:#4d3500;box-shadow:0 3px 0 #e0bd55;margin:14px 0}
 .lk.go::after,.lk.y::after{border-color:currentColor}
 .lk:active{transform:translateY(3px);box-shadow:none}
+.ln{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:10px 8px;margin-top:12px}
+.ln a{display:flex;align-items:center;gap:8px;min-height:48px;padding:0 16px;border-radius:24px;background:var(--soft);box-shadow:0 3px 0 var(--track);color:inherit;text-decoration:none;font-weight:700}
+.ln a:active{transform:translateY(3px);box-shadow:none}
+.ln a svg{width:18px;height:18px;margin-left:auto;flex:none;fill:none;stroke:var(--main);stroke-width:2.6;stroke-linecap:round;stroke-linejoin:round}
+.ln .btn{min-height:48px}
+dialog .nt.sel{-webkit-user-select:all;user-select:all}
 .tri{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
 .tri button{display:flex;flex-direction:column;align-items:center;gap:7px;border:0;border-radius:20px;background:var(--soft);padding:12px 4px 10px;font-weight:700;font-size:15px;line-height:1.3}
 .tri button i{width:60px;height:36px;border-radius:18px;background:var(--s0);position:relative}
@@ -326,7 +332,7 @@ const mascot = (mood, prop) => {
         '<path d="M33 66h54a5 5 0 0 1 0 11H33a5 5 0 0 1 0-11z" fill="#ee6a94"/><g fill="#ffd0de"><path d="M82 71l-10-8c-3 5-3 11 0 16zM82 71l10-8c3 5 3 11 0 16z"/><circle cx="82" cy="71" r="4" fill="#ee6a94"/></g>' +
         '<g fill="#ffb1c4" stroke="none"><ellipse cx="40" cy="99" rx="5.5" ry="3.6"/><ellipse cx="80" cy="99" rx="5.5" ry="3.6"/></g>' + eye + mouth + thing + '</svg>';
 };
-const ICON = { ok: '<path d="M4 12l5 6L20 6"/>', no: '<path d="M6 6l12 12M18 6L6 18"/>', mid: '<path d="M12 6v6l4 3M12 3a9 9 0 1 0 .1 0"/>', plus: '<path d="M12 5v14M5 12h14"/>', minus: '<path d="M5 12h14"/>', move: '<path d="M4 9h15l-4-4M20 15H5l4 4"/>', list: '<path d="M8 6h12M8 12h12M8 18h12M4 6h.1M4 12h.1M4 18h.1"/>', dot: '<path d="M12 7v6M12 17h.1"/>', set: '<path d="M4 8h9M19 8h1M4 16h1M11 16h9M16 5v6M8 13v6"/>', nap: '<path d="M6 6h12L6 18h12"/>' };
+const ICON = { ok: '<path d="M4 12l5 6L20 6"/>', no: '<path d="M6 6l12 12M18 6L6 18"/>', mid: '<path d="M12 6v6l4 3M12 3a9 9 0 1 0 .1 0"/>', plus: '<path d="M12 5v14M5 12h14"/>', minus: '<path d="M5 12h14"/>', move: '<path d="M4 9h15l-4-4M20 15H5l4 4"/>', list: '<path d="M8 6h12M8 12h12M8 18h12M4 6h.1M4 12h.1M4 18h.1"/>', dot: '<path d="M12 7v6M12 17h.1"/>', set: '<path d="M4 8h9M19 8h1M4 16h1M11 16h9M16 5v6M8 13v6"/>', nap: '<path d="M6 6h12L6 18h12"/>', open: '<path d="M13 5h6v6M19 5l-9 9M10 6H6v12h12v-4"/>' };
 const ico = k => '<svg viewBox="0 0 24 24" aria-hidden="true">' + (ICON[k] || ICON.dot) + '</svg>';
 // 進度環：一整圈是 100%。cut 切成幾格（成團用），tick 是要標的位置（0 到 1）
 const ring = (v, big, small, o) => {
@@ -343,6 +349,21 @@ function head(t, s, mood, prop) {
     $('t').textContent = String(t).replace(/(\d) /g, '$1\u00a0'); $('s').textContent = s || '';
     const k = (mood || 'work') + (prop || ''); if (k !== face) { face = k; $('mas').innerHTML = mascot(mood || 'work', prop); }
 }
+// 複製：iPhone 要在點下去的當下做。瀏覽器不讓用就換舊方法，再不行就把連結顯示出來給人長按
+function copyOld(t) {
+    const a = document.createElement('textarea'); a.value = t; a.readOnly = true; a.style.cssText = 'position:fixed;top:0;left:0;opacity:0;font-size:16px';
+    document.body.append(a); a.focus({ preventScroll: true }); a.select(); a.setSelectionRange(0, t.length);
+    let ok = false; try { ok = document.execCommand('copy'); } catch (e) {}
+    a.remove(); return ok;
+}
+async function copy(t, nm, note) {
+    let ok = false;
+    try { await navigator.clipboard.writeText(t); ok = true; } catch (e) { ok = copyOld(t); }
+    if (ok) toast(nm + '複製好了' + (note ? '，' + note : ''));
+    else ask({ title: nm, body: '這個瀏覽器不讓我直接複製，長按下面的連結再選「拷貝」。', html: '<div class="nt sel">' + h(t) + '</div>', no: '好' });
+}
+// 一團的網站和設定頁：開新分頁，後台留著
+const linkRows = (g, i) => '<div class="ln">' + [['site', '打開網站'], ['setup', '打開設定頁']].filter(x => g.links && g.links[x[0]]).map(x => '<a href="' + h(g.links[x[0]]) + '" target="_blank" rel="noopener noreferrer" aria-label="' + h(g.name) + '，' + x[1] + '，開新分頁">' + x[1] + ico('open') + '</a><button class="btn" type="button" data-cp="' + i + '" data-k="' + x[0] + '" aria-label="複製' + h(g.name) + (x[0] === 'site' ? '的網站' : '的設定頁') + '連結">複製</button>').join('') + '</div>';
 const nap = t => '<div class="empty nap">' + mascot('nap') + '<span>' + t + '</span></div>';
 // 每個 h2 和它下面的東西收進同一張圓角卡片
 function cards() {
@@ -390,11 +411,12 @@ const VIEW = {
                 else o += nap(x.noGame ? '這天休息，下次再打。' : '等第一個人喊 +1。');
                 if (miss.length && x.slots.length) o += '<p><span class="out">沒排到：</span>' + miss.map(r => h(r.name) + '（' + h(r.out) + '）').join('、') + '</p>';
                 if (x.n) o += '<details><summary>報名順序，誰幾點喊的</summary><div>' + x.list.map(r => '<a class="row" href="#p-' + h(r.key) + '"><time>' + hm(r.at) + '</time><span class="m">' + h(r.name) + (r.by ? ' <small>' + h(r.by) + (r.src === 'schedule' ? ' 貼名單' : ' 幫報') + '</small>' : r.via === 'sticker' ? ' <small>貼圖</small>' : '') + '</span>' + (dOf(r.at) !== day ? '<span class="e">' + md(dOf(r.at)) + ' 喊的</span>' : '') + '</a>').join('') + '</div></details>';
-                o += '<p class="sub">AI ' + (g.ai ? '開著' : '關著') + '，喊缺人' + (g.short ? '開著' : '關著') + '，名單 ' + g.players + ' 人' + (g.unpaired ? '，' + g.unpaired + ' 個 LINE 帳號還沒配對' : '') + (g.last ? '，最後動作 ' + (dOf(g.last) === d.today ? '' : md(dOf(g.last)) + ' ') + hm(g.last) : '') + '</p><a class="lk go" href="#m-' + h(g.key) + '">改名單、開關功能</a></section>';
+                o += '<p class="sub">AI ' + (g.ai ? '開著' : '關著') + '，喊缺人' + (g.short ? '開著' : '關著') + '，名單 ' + g.players + ' 人' + (g.unpaired ? '，' + g.unpaired + ' 個 LINE 帳號還沒配對' : '') + (g.last ? '，最後動作 ' + (dOf(g.last) === d.today ? '' : md(dOf(g.last)) + ' ') + hm(g.last) : '') + '</p>' + linkRows(g, d.groups.indexOf(g)) + '<a class="lk go" href="#m-' + h(g.key) + '">改名單、開關功能</a></section>';
             }
-            if (d.left.length) o += '<h2>已經離開的群組</h2>' + d.left.map(g => '<div class="row"><span class="m">' + h(g.name) + '</span><span class="e">' + md(dOf(g.at)) + ' 離開</span></div>').join('');
+            if (d.left.length) o += '<h2>已經離開的群組</h2>' + d.left.map(g => '<div class="row"><span class="m">' + h(g.name) + '</span><span class="e">' + md(dOf(g.at)) + ' 離開，連結打不開</span></div>').join('');
             $('v').innerHTML = o;
             onSeg('sd', i => { st.day = i; draw(); });
+            $('v').querySelectorAll('[data-cp]').forEach(b => { const g = d.groups[Number(b.dataset.cp)], k = b.dataset.k; b.onclick = () => copy(g.links[k], g.name + (k === 'site' ? '的網站連結' : '的設定頁連結'), k === 'setup' ? '拿到的人都能改這團的名單和規則' : ''); });
         },
     },
     manage: {
