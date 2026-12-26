@@ -244,6 +244,9 @@ export function adminReady(env) {
     return [...pw].length < ADMIN_PW_MIN || pw === String(env.CLUB_PASSWORD || '').trim() ? 'weak' : 'ok';
 }
 
+// 網頁的版本：內容一變就不一樣
+const PAGE_VER = (() => { let x = 5381; for (let i = 0; i < MONITOR_PAGE.length; i++) x = (x * 33 + MONITOR_PAGE.charCodeAt(i)) >>> 0; return x.toString(36); })();
+
 // 不是 /admin、或 Secret 沒設：回 null，照原本的路走（看起來跟不存在的網址一樣）
 export async function handleAdmin(request, env, ctx, d) {
     const url = new URL(request.url);
@@ -260,7 +263,7 @@ export async function handleAdmin(request, env, ctx, d) {
         }
         if (path === '/admin' && request.method === 'GET') {
             const nonce = [...crypto.getRandomValues(new Uint8Array(16))].map(b => b.toString(16).padStart(2, '0')).join('');
-            return new Response(MONITOR_PAGE.replaceAll('__NONCE__', nonce), { headers: { 'Content-Type': 'text/html; charset=utf-8', ...SEC_HEADERS,
+            return new Response(MONITOR_PAGE.replaceAll('__NONCE__', nonce).replace('__VER__', PAGE_VER), { headers: { 'Content-Type': 'text/html; charset=utf-8', ...SEC_HEADERS,
                 'Content-Security-Policy': `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; style-src-attr 'unsafe-inline'; connect-src 'self'; img-src data: https://*.line-scdn.net; base-uri 'none'; form-action 'none'; frame-ancestors 'none'` } });
         }
         if (request.method === 'POST') {
@@ -297,7 +300,7 @@ export async function handleAdmin(request, env, ctx, d) {
         const view = VIEWS[path.slice('/admin/api/'.length)];
         if (!path.startsWith('/admin/api/') || !view) return json({ error: '沒有這一頁' }, 404);
         const st = await ensureSync(env, stub, d, url.searchParams.get('fresh') === '1');
-        return json(await view({ env, stub, d, st, q: url.searchParams }));
+        return json({ ...await view({ env, stub, d, st, q: url.searchParams }), v: PAGE_VER }); // 頁面看到版本不一樣就自己換新版
     } catch (e) {
         console.log('admin failed', e && e.stack || e);
         return json({ error: request.method === 'POST' ? '沒有做完，按「更新」看現在的樣子再試' : '讀取失敗，等一下再試', detail: authed ? String(e && e.message || e).slice(0, 200) : undefined }, 500);
@@ -456,6 +459,13 @@ const VIEWS = {
         const ban = new Map(gi.bans.filter(b => b.availDate > today).map(b => [d.cardOf(b.playerId), b.availDate]));
         return { ...base, group: { key: g.key, name: gi.name, ai: !!ai[g.gid === 'main' ? mainGid : g.gid], short: gi.short, dupSay: gi.dupSay, unpaired: gi.unknown.length, times: gi.times, days: { [today]: dayView(gi, today, rows, d), [tmr]: dayView(gi, tmr, rows, d) },
             players: gi.players.map(p => ({ c: d.cardOf(p.id), n: d.shortName(p.label), q: [p.label, (p.nicks || []).join(' '), String(p.id).slice(7).replace(/\d+$/, '')].join(' '), h: p.headCard ? 1 : 0, b: ban.get(d.cardOf(p.id)) })) } };
+    },
+    // 所有開關：每一團一列
+    async switches({ env, d, st }) {
+        const live = st.groups.filter(g => !g.left);
+        const [infos, ai, mainGid, main] = await Promise.all([Promise.all(live.map(g => groupInfo(env, d, g))), d.kvGetJson(env, 'line_ai_chats', {}), env.BALL_KV.get('line_main_group'), d.kvGetJson(env, 'group_config', null)]);
+        return { now: Date.now(), groups: st.groups.map(x => ({ key: x.key, name: x.name })), dupPush: !(main && main.dupPush === false), dm: Object.keys(ai).filter(k => ai[k] && /^U/.test(k)).length,
+            list: infos.map(gi => ({ key: gi.key, name: gi.name, ai: !!ai[gi.gid === 'main' ? mainGid : gi.gid], short: gi.short, dupSay: gi.dupSay })) };
     },
     // 預覽生通知：只算給韋伶看，不存、不記點；身分證末三碼不顯示
     async preview({ env, d, q }) {
