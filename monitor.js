@@ -4,7 +4,7 @@ import { MONITOR_PAGE } from './monitor_page.js';
 /**
  * 球經監控後台（韋伶 12-26）：/admin
  * - 只有韋伶進得去：Cloudflare Secret「ADMIN_PASSWORD」（至少 6 個字，見 adminReady）。沒設這個 Secret 時 /admin 跟不存在的網址一樣。
- * - 這個檔不直接改 KV。後台的按鈕（開關 AI、幫人報名、取消、改時間、改 AI 記憶）送到 POST /admin/api/do，由 worker.js 的 adminAct 用 LINE 那一套函式做。
+ * - 這個檔不直接改 KV。後台的按鈕（開關、幫人報名、取消、改時間、配對 LINE、改 AI 記憶）送到 POST /admin/api/do，由 worker.js 的 adminAct 用 LINE 那一套函式做。
  * - 不記聊天內容：只記「誰、幾點、做了什麼報名動作」、AI 用量的數字、KV 次數、出錯訊息。
  * 紀錄怎麼來：worker.js 的 watchKV() 在每則 LINE 訊息、每個網站請求旁邊看著 KV 的變化，做完、回覆完才送到這裡（auditFlush）；
  * 送不到就算了，不影響 +1、生通知。
@@ -261,7 +261,7 @@ export async function handleAdmin(request, env, ctx, d) {
         if (path === '/admin' && request.method === 'GET') {
             const nonce = [...crypto.getRandomValues(new Uint8Array(16))].map(b => b.toString(16).padStart(2, '0')).join('');
             return new Response(MONITOR_PAGE.replaceAll('__NONCE__', nonce), { headers: { 'Content-Type': 'text/html; charset=utf-8', ...SEC_HEADERS,
-                'Content-Security-Policy': `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; style-src-attr 'unsafe-inline'; connect-src 'self'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'` } });
+                'Content-Security-Policy': `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; style-src-attr 'unsafe-inline'; connect-src 'self'; img-src data: https://*.line-scdn.net; base-uri 'none'; form-action 'none'; frame-ancestors 'none'` } });
         }
         if (request.method === 'POST') {
             if (request.headers.get('Origin') !== url.origin) return json({ error: '不能從別的網站登入' }, 403);
@@ -392,7 +392,7 @@ async function groupInfo(env, d, g, withTimes = false) {
         const [players, members, unknown, ignored, bans] = await Promise.all([d.loadPlayers(env, genv), d.kvGetJson(genv, 'line_members', {}), d.kvGetJson(genv, 'line_unknown', {}), d.kvGetJson(genv, 'line_ignored', {}), d.kvGetJson(genv, 'ban_records', [])]);
         const c = sc.cfg;
         const byCard = new Map(players.map(p => [d.cardOf(p.id), p]));
-        return { ...g, name: g.gid === 'main' ? g.name : c.groupName || g.name, players, byCard, members, bans, headSlot: c.headCardSlot, times: withTimes ? await d.loadTimes() : null,
+        return { ...g, short: c.shortCall === true, dupSay: c.dupSay !== false, name: g.gid === 'main' ? g.name : c.groupName || g.name, players, byCard, members, bans, headSlot: c.headCardSlot, times: withTimes ? await d.loadTimes() : null,
             unknown: Object.keys(unknown).filter(u => !members[u] && !ignored[u]).map(u => ({ key: uidKey(u), name: unknown[u] })) };
     });
 }
@@ -441,7 +441,7 @@ const VIEWS = {
             const days = {};
             for (const day of [today, tmr]) days[day] = dayView(gi, day, rows, d, cardDays);
             const last = rows.last.find(x => x.gid === gi.gid);
-            return { key: gi.key, name: gi.name, ai: !!ai[gi.gid === 'main' ? mainGid : gi.gid], unpaired: gi.unknown.length, last: last ? last.at : null, players: gi.players.length, days };
+            return { key: gi.key, name: gi.name, ai: !!ai[gi.gid === 'main' ? mainGid : gi.gid], short: gi.short, unpaired: gi.unknown.length, last: last ? last.at : null, players: gi.players.length, days };
         });
         const dup = [...cardDays].filter(([, s]) => s.size > 1).map(([k, s]) => ({ day: k.slice(0, 10), card: k.slice(10), g: [...s], name: labelIn(infos.find(gi => gi.byCard.has(k.slice(10))), k.slice(10), '', d) }));
         return { now: Date.now(), today, tmr, need: 4, groups: out, left: st.groups.filter(g => g.left).map(g => ({ key: g.key, name: g.name, at: Date.parse(g.left) })), dup, born: st.born, synced: st.synced, stale: !!st.stale };
@@ -454,8 +454,32 @@ const VIEWS = {
         if (!g) return { ...base, group: null };
         const [rows, gi, ai, mainGid] = await Promise.all([stub.days(null, [today, tmr]), groupInfo(env, d, g, true), d.kvGetJson(env, 'line_ai_chats', {}), env.BALL_KV.get('line_main_group')]);
         const ban = new Map(gi.bans.filter(b => b.availDate > today).map(b => [d.cardOf(b.playerId), b.availDate]));
-        return { ...base, group: { key: g.key, name: gi.name, ai: !!ai[g.gid === 'main' ? mainGid : g.gid], times: gi.times, days: { [today]: dayView(gi, today, rows, d), [tmr]: dayView(gi, tmr, rows, d) },
+        return { ...base, group: { key: g.key, name: gi.name, ai: !!ai[g.gid === 'main' ? mainGid : g.gid], short: gi.short, dupSay: gi.dupSay, unpaired: gi.unknown.length, times: gi.times, days: { [today]: dayView(gi, today, rows, d), [tmr]: dayView(gi, tmr, rows, d) },
             players: gi.players.map(p => ({ c: d.cardOf(p.id), n: d.shortName(p.label), q: [p.label, (p.nicks || []).join(' '), String(p.id).slice(7).replace(/\d+$/, '')].join(' '), h: p.headCard ? 1 : 0, b: ban.get(d.cardOf(p.id)) })) } };
+    },
+    // 預覽生通知：只算給韋伶看，不存、不記點；身分證末三碼不顯示
+    async preview({ env, d, q }) {
+        const tmr = q.get('day') === shiftDay(dayOf(Date.now()), 1);
+        const r = await d.preview(env, q.get('g'), tmr);
+        return { now: Date.now(), found: !!r, notice: r ? r.notice.replace(/^([A-Z]{2}[0-9A-Z]{5}\D+)\d+$/gm, '$1') : '', notes: r ? r.notes : '' };
+    },
+    // 一團的 LINE 配對：帳號用代號，不把 LINE 的 userId 送到瀏覽器
+    async pair({ env, d, st, q }) {
+        const base = { now: Date.now(), groups: st.groups.map(x => ({ key: x.key, name: x.name })) };
+        const g = st.groups.find(x => !x.left && x.key === q.get('g'));
+        if (!g) return { ...base, group: null };
+        const genv = g.gid === 'main' ? env : d.clubEnv(env, { gid: g.gid, code: g.key, name: g.name });
+        return await d.inScope(await d.buildScope(env, genv), async () => {
+            const players = await d.loadPlayers(env, genv), list = await d.lineMembers(genv);
+            const pic = u => /^https:\/\/[\w.-]+\.line-scdn\.net\/[\w./-]+$/.test(u || '') ? u : null;
+            const used = new Set(list.filter(m => m.playerId).map(m => d.cardOf(m.playerId)));
+            return { ...base, group: { key: g.key, name: g.name }, players: players.map(p => ({ c: d.cardOf(p.id), n: d.shortName(p.label), u: used.has(d.cardOf(p.id)) ? 1 : 0 })),
+                list: list.map(m => ({ key: uidKey(m.key), line: m.lineName, pic: pic(m.pictureUrl), c: m.playerId ? d.cardOf(m.playerId) : null, s: m.status, auto: m.auto ? 1 : 0 })) };
+        });
+    },
+    async dmai({ env, d, st }) {
+        const list = await d.dmPeople(env);
+        return { now: Date.now(), groups: st.groups.map(x => ({ key: x.key, name: x.name })), list: list.map(({ uid, ...p }) => p).sort((a, b) => b.on - a.on || (a.name < b.name ? -1 : 1)) };
     },
     async memory({ env, d, st }) {
         const list = await d.memory(env);
@@ -489,10 +513,10 @@ const VIEWS = {
         return { now, born: st.born, today: utcDay(now), free: d.aiFree, stop: d.aiStop, models: r.models, rows: r.rows.map(x => ({ ...x, gid: undefined, g: keyOf(x.gid) })), people: r.people.map(x => ({ uday: x.uday, key: uidKey(x.uid), who: x.who || 'LINE 用戶', n: x.n, neu: x.neu })), total: old, groups: st.groups.map(x => ({ key: x.key, name: x.name })) };
     },
     async system({ env, stub, d, st }) {
-        const s = await stub.system();
+        const s = await stub.system(), main = await d.kvGetJson(env, 'group_config', null);
         const infos = await Promise.all(st.groups.filter(g => !g.left).map(g => groupInfo(env, d, g)));
         const keyOf = gid => gid === 'web' || gid === 'dm' ? gid : (st.groups.find(x => x.gid === gid) || { key: 'other' }).key;
-        return { now: Date.now(), today: utcDay(Date.now()), born: s.born, synced: s.synced, stale: !!st.stale, limits: { w: 1000, d: 1000, l: 1000, r: 100000 },
+        return { now: Date.now(), today: utcDay(Date.now()), dupPush: !(main && main.dupPush === false), born: s.born, synced: s.synced, stale: !!st.stale, limits: { w: 1000, d: 1000, l: 1000, r: 100000 },
             kvu: s.kvu.map(x => ({ uday: x.uday, g: keyOf(x.gid), r: x.r, w: x.w, d: x.d, l: x.l })), err: s.err.map(e => ({ at: e.at, place: e.place, msg: e.msg, g: e.gid ? keyOf(e.gid) : null })),
             unpaired: infos.map(gi => ({ key: gi.key, name: gi.name, list: gi.unknown.map(u => u.name) })), groups: st.groups.map(x => ({ key: x.key, name: x.name })) };
     },

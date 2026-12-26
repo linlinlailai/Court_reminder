@@ -6,7 +6,7 @@ export { Monitor };
 /**
  * Cloudflare Worker - 台元健身中心會員查詢代理
  * 部署：main 有新的 worker.js，Cloudflare Workers Builds 會自動部署（設定在 wrangler.toml；這個檔會載入 monitor.js、monitor_page.js）
- * 後台版本：2026-12-26 返回上一頁、直接操作、AI 記憶（Cloudflare 可能只看這個檔有沒有動，改 monitor*.js 時這行也要改）
+ * 後台版本：2026-12-26 返回上一頁、直接操作、AI 記憶、各種開關、預覽、LINE 配對（Cloudflare 可能只看這個檔有沒有動，改 monitor*.js 時這行也要改）
  * 
  * 部署：Cloudflare Worker → Edit code → 貼上 → Deploy
  */
@@ -101,6 +101,8 @@ const DEFAULT_GROUP_CONFIG = {
     headPerSlot: 2,                     // 別的球團：人頭卡一個時段排幾張（1 到 4）
     headAuto: true,                     // 別的球團：每天自動排人頭卡（關掉＝只有在群組跟球經說才排）
     shortCall: false,                   // 報名差一個人時，球經在 +1／-1 的回覆後面喊「缺一」（韋伶 12-26：後台每團各自開關，預設關）
+    dupSay: true,                       // 同一張卡今天在別團也排了：在這團的群組說一聲（韋伶 12-26：後台每團各自開關）
+    dupPush: true,                      // 同上：私訊韋伶哪幾團、哪個時段（只看丹尼斯這份，後台「系統」頁開關）
     siteUrl: 'https://linlinlailai.github.io/Court_reminder/', // 網站網址（讀名單、pinyin.txt、產生連結）
     clubQuestion: '',                   // 網站寫入前的驗證題目（空白＝網站內建的）
     clubChoices: [],                    // 題目選項（空白＝網站內建的；別的球團沒填就改成打字輸入密碼）
@@ -159,7 +161,7 @@ function normalizeGroupConfig(raw, base) {
     const hc = Number(src.headCount);
     if (Number.isInteger(hc) && hc >= 0 && hc <= 20) c.headCount = hc;
     if (typeof src.headAuto === 'boolean') c.headAuto = src.headAuto;
-    if (typeof src.shortCall === 'boolean') c.shortCall = src.shortCall;
+    for (const k of ['shortCall', 'dupSay', 'dupPush']) if (typeof src[k] === 'boolean') c[k] = src[k];
     const hp = Number(src.headPerSlot);
     if (Number.isInteger(hp) && hp >= 1 && hp <= 4) c.headPerSlot = hp;
     // 禁用天數每團都一樣（場館規定 8 天），不給改
@@ -242,6 +244,9 @@ async function getGroupConfig(env, request, origin) {
 async function saveGroupConfig(env, body, origin) {
     if (!env.CLUB) return jsonResp({ success: false, error: '丹尼斯羽球團的設定寫在程式裡，這裡只能改別的球團' }, origin, 400);
     const c = normalizeGroupConfig(body && body.config, CLUB_DEFAULT_CONFIG);
+    // 撞卡提醒只有韋伶能在後台開關：設定頁存檔時照舊的留著
+    c.dupSay = ((await kvGetJson(env, GROUP_CONFIG_KV_KEY, null)) || {}).dupSay !== false;
+    delete c.dupPush;
     await kvPutJson(env, GROUP_CONFIG_KV_KEY, c);
     // 改團名：登記紀錄也跟著改（代碼和連結不變）
     const raw = scope().raw;
@@ -539,7 +544,7 @@ const ADMIN_HELP_RE = /^(?:可愛)?(?:球經)?(?:管理|管理員|管理員功�
 const ADMIN_HELP_TEXT = '🔑 管理員咒語（只有你私訊我有用）\n\n' +
     '【球團】\n' +
     '• 球團清單：看全部球團、AI 開關、連結，還有已經離開的群組\n' +
-    '• 後台：給你後台的網址（看全部球團的報名、每個人、AI 用量，也可以幫人報名、取消、改時間、開關 AI、改 AI 記憶）\n' +
+    '• 後台：給你後台的網址（看全部球團的報名、每個人、AI 用量，也可以幫人報名、取消、改時間、配對 LINE、預覽生通知、改 AI 記憶、開關 AI 和各種提醒）\n' +
     '• 重複的卡：看今天哪張卡在兩團以上都排了、是哪幾團哪個時段\n' +
     '• 團名 名單：看那團今天和明天誰報名（例如「UC 名單」「丹尼斯 名單」）\n' +
     '• 團名 通知：看那團今天排好的通知；「團名 狀況」兩個一起看（只看不改，群組裡看不到）\n' +
@@ -622,7 +627,8 @@ async function dupWatchEnd(rawEnv, scopedEnv, w) {
         for (const card of noticeCardSlots(g.notice).keys()) if (mine.has(card)) dup.add(card);
     }
     if (!dup.size) return null;
-    await pushDupToAdmin(rawEnv, [...dup]);
+    if (((await kvGetJson(rawEnv, GROUP_CONFIG_KV_KEY, null)) || {}).dupPush !== false) await pushDupToAdmin(rawEnv, [...dup]);
+    if (cfg().dupSay === false) return null;
     return `⚠️ ${[...dup].join('、')} 今天在別的球團也排了，請確認一下`;
 }
 // 主動私訊韋伶（綁定 adminCards 的人）；用 LINE 官方帳號每月的免費推播則數，只用在少數提醒
@@ -674,6 +680,19 @@ async function dupListText(rawEnv) {
     return lines.length ? `今天在兩團以上都排了的卡：\n${lines.join('\n')}` : '今天沒有卡在兩個團都排到 👍';
 }
 
+// 生通知的預覽：照現在的報名排一次，寫入只留在記憶體，什麼都不存、不記點（私訊「團名 生通知」和後台的預覽都用這個）
+async function noticePreview(rawEnv, env, tmr, fresh = false) {
+    const dry = { ...env, BALL_KV: dryKV(env.BALL_KV) };
+    const sc = await buildScope(rawEnv, dry);
+    const r = await inScope(tmr ? { ...sc, today: addDays(taipeiToday(), 1), tmr: true } : sc, () => buildNotice(dry, fresh));
+    const [notice, rawNotes] = Array.isArray(r) ? r : [r, ''];
+    let notes = String(rawNotes || '');
+    notes = tmr
+        ? notes.replace(/，?今天照常用，系統已自動把卡設成禁用（.*?起可再用）/g, '，明天有人打「生通知」時才記點').replace(/，?系統已自動把卡設成禁用（.*?起可再用）/g, '，明天有人打「生通知」時才記點').replace(/今天/g, '明天')
+        : notes.replace(/系統已自動把卡設成禁用/g, '真的排時會把卡設成禁用');
+    return { notice: String(notice || ''), notes };
+}
+
 // 韋伶私訊「UC 名單」「UC 通知」「丹尼斯 狀況」：不用在那個群組裡也能看那團今天、明天的報名和排好的通知（只看不改）
 const CLUB_PEEK_RE = /^(.+?)\s*(?:的)?\s*(今天|明天)?\s*(?:的)?\s*(名單|報名名單|報名|誰要打|通知|排的通知|狀況|情況|現況|重新生通知|生通知|產生通知|排通知|排名單)\s*(今天|明天)?[?？]?$/;
 async function clubPeek(rawEnv, text) {
@@ -697,14 +716,7 @@ async function clubPeek(rawEnv, text) {
     if (/^(重新生通知|生通知|產生通知|排通知|排名單)$/.test(m[3]) || (day === '明天' && /通知/.test(m[3]))) {
         // 韋伶私訊生通知只是預覽（debug 用）：照現在的報名排一次，什麼都不存、不記點
         const tmr = day === '明天';
-        const dry = { ...env, BALL_KV: dryKV(env.BALL_KV) };
-        const sc = await buildScope(rawEnv, dry);
-        const r = await inScope(tmr ? { ...sc, today: addDays(taipeiToday(), 1), tmr: true } : sc, () => buildNotice(dry, m[3] === '重新生通知'));
-        const [notice, rawNotes] = Array.isArray(r) ? r : [r, ''];
-        let notes = String(rawNotes || '');
-        notes = tmr
-            ? notes.replace(/，?今天照常用，系統已自動把卡設成禁用（.*?起可再用）/g, '，明天有人打「生通知」時才記點').replace(/，?系統已自動把卡設成禁用（.*?起可再用）/g, '，明天有人打「生通知」時才記點').replace(/今天/g, '明天')
-            : notes.replace(/系統已自動把卡設成禁用/g, '真的排時會把卡設成禁用');
+        const { notice, notes } = await noticePreview(rawEnv, env, tmr, m[3] === '重新生通知');
         return [`👀 ${label} ${tmr ? '明天' : '今天'}的預覽（照現在${tmr ? '報名明天' : '報名'}的人排；只是給你看，沒存、沒記點，群組裡看不到）\n\n${notice}`, ...(notes ? [notes] : []), tmr ? '真的要排，請在那團的群組打「生明天通知」' : '真的要排，請在那團的群組打「生通知」'];
     }
     m[2] = day;
@@ -1703,6 +1715,17 @@ async function auditDiff(rawEnv, a, pack) {
 function adminDeps() {
     return {
         act: adminAct, memory: aiMemoryEntries, loadTimes: playerTimes,
+        // 預覽生通知：連共用的 KV 都包成只讀，確定不會寫到任何東西
+        preview: async (env, g, tmr) => {
+            const raw = { ...env, BALL_KV: dryKV(env.BALL_KV) };
+            const t = await adminGroup(raw, g);
+            if (!t) return null;
+            if (t.gid === 'main') EXTRA_PLAYERS = await kvGetJson(raw, KV_EXTRA_PLAYERS, []).catch(() => []);
+            return await noticePreview(raw, t.env, tmr);
+        },
+        // 在那一團的範圍裡讀 LINE 配對清單（別團看不到丹尼斯的人，規則在 groupUserIds）
+        lineMembers: async env => (await (await getLineMembers(env, null)).json()).members,
+        dmPeople: adminDmPeople,
         kvGetJson, allClubs, clubEnv, buildScope, inScope, cardOf, shortName, mainName: DEFAULT_GROUP_CONFIG.groupName, aiFree: AI_FREE_NEURONS, aiStop: AI_STOP_NEURONS,
         loadPlayers: async (rawEnv, env) => {
             if (!env.CLUB) EXTRA_PLAYERS = await kvGetJson(rawEnv, KV_EXTRA_PLAYERS, []).catch(() => []);
@@ -1712,7 +1735,7 @@ function adminDeps() {
 }
 
 // === 後台直接操作（韋伶 12-26）===
-// 後台登入後按的按鈕：開關各團 AI、幫人報名或取消、改時間、改或刪 AI 記憶。
+// 後台登入後按的按鈕：開關 AI、喊缺人、撞卡提醒，幫人報名或取消、改時間、配對 LINE、改或刪 AI 記憶。
 // 全部用 LINE 打字那一套函式，結果跟在群組打「名字+1」「名字-1」「名字 改 20:00」一樣；不在群組發訊息，紀錄寫「韋伶在後台改的」。
 // 登入、同源檢查在 monitor.js 的 handleAdmin 做完才會到這裡。回 { ok, text }，text 直接給韋伶看。
 async function adminAct(env, b) {
@@ -1726,6 +1749,32 @@ async function adminAct(env, b) {
         await auditFlush(env, audit); // 等它寫完，後台重新讀才看得到
     }
 }
+// 哪一團：main＝丹尼斯，其他是球團代碼；球經已經離開的團不能改
+async function adminGroup(raw, g) {
+    if (g === 'main') return { env: raw, gid: 'main' };
+    const club = /^[a-z0-9]{6,20}$/.test(String(g || '')) ? await kvGetJson(raw, CLUB_KEY_PREFIX + g, null) : null;
+    return !club || club.leftAt ? null : { env: clubEnv(raw, { code: g, ...club }), gid: club.gid };
+}
+// 只改那一團設定裡的一格，其他照舊（shortCall 用 setShortCall）
+async function setGroupFlag(raw, target, field, on) {
+    const { key } = await shortCallConfigKey(raw, target);
+    const saved = (await kvGetJson(raw, key, null)) || {};
+    saved[field] = !!on;
+    await kvPutJson(raw, key, saved);
+}
+async function setAiChat(raw, id, on) {
+    const chats = await kvGetJson(raw, KV_AI_CHATS, {});
+    if (!!chats[id] === on) return false;
+    if (on) chats[id] = true; else delete chats[id];
+    await kvPutJson(raw, KV_AI_CHATS, chats);
+    return true;
+}
+// 可以開私訊 AI 的人：球經認得 LINE 名字的（在任何群組說過話、或私訊過）。uid 只在這裡用，網頁只拿 key
+async function adminDmPeople(raw) {
+    const [names, members, chats] = await Promise.all([KV_NAMES, KV_MEMBERS, KV_AI_CHATS].map(k => kvGetJson(raw, k, {})));
+    const uids = new Set([...Object.keys(names), ...Object.keys(members), ...Object.keys(chats).filter(id => chats[id])].filter(id => /^U/.test(id)));
+    return [...uids].map(uid => ({ uid, key: uidKey(uid), name: members[uid] ? shortName(members[uid].label) : names[uid] || '（不知道名字）', line: names[uid] || '', on: !!chats[uid], me: !!members[uid] && DEFAULT_GROUP_CONFIG.adminCards.includes(cardOf(members[uid].playerId)) }));
+}
 const playerTimes = async () => { const t = (await loadSiteData()).times; return (t.length ? t : cfg().times).filter(x => x >= cfg().firstPlayerSlot); };
 async function adminDo(raw, b, audit) {
     const no = text => ({ ok: false, text });
@@ -1736,33 +1785,74 @@ async function adminDo(raw, b, audit) {
         const n = all.findIndex(e => e.id === b.id);
         if (n < 0) return no('這條剛剛被改過或刪掉了，按「更新」再看一次');
         const text = String(b.text || '').trim().slice(0, 200);
+        if (b.act === 'memEdit' && !text) return no('內容是空的，寫一點再存');
         const said = b.act === 'memDel' ? await aiMemoryForget(raw, String(n + 1), all) : await aiMemoryEdit(raw, me.uid, n + 1, text, all);
         if (!said.startsWith('好，')) return no(said.replace(/，例如「改 .*$/, ''));
-        audit.extra.push({ gid: 'dm', act: b.act === 'memDel' ? 'memdel' : 'memedit', d: { where: all[n].where } });
+        audit.extra.push({ gid: 'dm', act: 'set', d: { t: `${b.act === 'memDel' ? '刪了' : '改了'}一條 AI 記憶：${all[n].where}` } });
         return { ok: true, text: b.act === 'memDel' ? '刪掉了，球經之後聊天不會再照這條' : '改好了，球經下次聊天就照新的' };
     }
-    // 哪一團：main＝丹尼斯，其他是球團代碼
-    let env = raw, gid = 'main';
-    if (b.g !== 'main') {
-        const code = String(b.g || '');
-        const club = /^[a-z0-9]{6,20}$/.test(code) ? await kvGetJson(raw, CLUB_KEY_PREFIX + code, null) : null;
-        if (!club || club.leftAt) return no('找不到這個球團，或球經已經不在那個群組了');
-        env = clubEnv(raw, { code, ...club });
-        gid = club.gid;
+    if (b.act === 'dmai') {
+        audit.gid = 'dm';
+        const p = (await adminDmPeople(raw)).find(x => x.key === b.key);
+        if (!p) return no('找不到這個人，按「更新」再試一次');
+        const on = b.on === true;
+        if (on && !raw.AI) return no('AI 還沒接上，先不能開');
+        if (p.on !== on) {
+            await setAiChat(raw, p.uid, on);
+            audit.extra.push({ gid: 'dm', act: 'set', d: { t: `${on ? '打開' : '關掉'} ${p.name} 的私訊 AI` } });
+        }
+        return { ok: true, text: `${p.name} 的私訊 AI ${on ? '開了' : '關了'}，最慢一分鐘後生效` };
     }
+    if (b.act === 'duppush') {
+        audit.gid = 'dm';
+        await setGroupFlag(raw, 'main', 'dupPush', b.on === true);
+        audit.extra.push({ gid: 'dm', act: 'set', d: { t: `${b.on === true ? '打開' : '關掉'}撞卡時的私訊` } });
+        return { ok: true, text: b.on === true ? '開了，撞卡時會私訊你' : '關了，撞卡時不會私訊你' };
+    }
+    const target = await adminGroup(raw, b.g);
+    if (!target) return no('找不到這個球團，或球經已經不在那個群組了');
+    const { env, gid } = target;
     audit.gid = gid;
     if (b.act === 'ai') {
         const id = gid === 'main' ? await raw.BALL_KV.get(KV_MAIN_GROUP) : gid;
         if (!id) return no('還沒記住丹尼斯群組的 ID，群組裡有人說話就會記住');
         const on = b.on === true;
         if (on && !raw.AI) return no('AI 還沒接上，先不能開');
-        const chats = await kvGetJson(raw, KV_AI_CHATS, {});
-        if (!!chats[id] !== on) {
-            if (on) chats[id] = true; else delete chats[id];
-            await kvPutJson(raw, KV_AI_CHATS, chats);
-            audit.extra.push({ gid, act: on ? 'aion' : 'aioff' });
-        }
+        if (await setAiChat(raw, id, on)) audit.extra.push({ gid, act: 'set', d: { t: `${on ? '打開' : '關掉'} AI` } });
         return { ok: true, text: `AI ${on ? '開了' : '關了'}，群組最慢一分鐘後生效` };
+    }
+    if (b.act === 'short') {
+        const on = b.on === true;
+        const res = await setShortCall(raw, b.g, on);
+        if (!res.ok) return no(res.error);
+        audit.extra.push({ gid, act: 'set', d: { t: `${on ? '打開' : '關掉'}喊缺人` } });
+        return { ok: true, text: `喊缺人${on ? '開了' : '關了'}，群組最慢一分鐘後生效` };
+    }
+    if (b.act === 'dupsay') {
+        const on = b.on === true;
+        await setGroupFlag(raw, b.g, 'dupSay', on);
+        audit.extra.push({ gid, act: 'set', d: { t: `${on ? '打開' : '關掉'}撞卡時在群組說` } });
+        return { ok: true, text: `撞卡時${on ? '會' : '不會'}在這個群組說，最慢一分鐘後生效` };
+    }
+    if (b.act === 'pair') {
+        return await inScope(await buildScope(raw, env), async () => {
+            if (gid === 'main') EXTRA_PLAYERS = await kvGetJson(raw, KV_EXTRA_PLAYERS, []).catch(() => []);
+            // 只認這一團清單上看得到的帳號，不會配到別團的人
+            const m = (await (await getLineMembers(env, null)).json()).members.find(x => uidKey(x.key) === b.key);
+            if (!m) return no('找不到這個 LINE 帳號，按「更新」再試一次');
+            const to = b.to === '__none' || b.to === '' ? b.to : CARD_ONLY_RE.test(String(b.to)) ? b.to : null;
+            if (to === null) return no('沒有選到人');
+            const before = await kvGetJson(env, KV_MEMBERS, {});
+            const res = await (await pairLineMember(env, { key: m.key, playerId: to }, null)).json();
+            if (!res.success) return no(res.error || '沒有配成功');
+            // 取消配對的、被換掉的帳號放回「還不認得」，清單上才找得到（不然別團要等他再說話才會出現）
+            const now = await kvGetJson(env, KV_MEMBERS, {}), unknown = await kvGetJson(env, KV_UNKNOWN, {}), lost = Object.keys(before).filter(u => !now[u] && !(u === m.key && to === '__none') && !unknown[u]);
+            if (lost.length) { const names = await kvGetJson(raw, KV_NAMES, {}); for (const u of lost) unknown[u] = names[u] || 'LINE 用戶'; await kvPutJson(env, KV_UNKNOWN, unknown); }
+            const p = to && to !== '__none' ? (await loadSitePlayers()).find(x => cardOf(x.id) === to) : null;
+            const said = p ? `配成 ${shortName(p.label)}` : to ? '標成不是球員' : '取消配對';
+            audit.extra.push({ gid, act: 'set', d: { t: `把 LINE「${m.lineName}」${said}` } });
+            return { ok: true, text: `「${m.lineName}」${said}了` };
+        });
     }
     return await inScope(await buildScope(raw, env), async () => {
         const today = taipeiToday(), tmr = addDays(today, 1);

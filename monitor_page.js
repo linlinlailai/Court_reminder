@@ -144,6 +144,12 @@ dialog textarea{width:100%;min-height:92px;border:1px solid var(--line);border-r
 .ch button small{color:var(--dim);font-size:13px;margin-left:4px}
 .ch button[aria-pressed=true]{background:var(--court);border-color:var(--court);color:var(--onc)}
 .ch button[aria-pressed=true] small{color:var(--onc2)}
+dialog .nt{font-size:15px;line-height:1.5;white-space:pre-line;overflow-wrap:anywhere;max-height:52vh;overflow:auto;border:1px solid var(--line);border-radius:9px;padding:10px 12px;margin-top:10px}
+.pr{display:grid;grid-template-columns:44px 1fr;gap:4px 12px;align-items:center;padding:12px 0;border-top:1px solid var(--line)}
+.pr:first-child{border-top:0}
+.pr .pic{width:44px;height:44px;border-radius:22px;background:var(--soft);display:flex;align-items:center;justify-content:center;font-weight:700;color:var(--dim);overflow:hidden}
+.pr .pic img{width:100%;height:100%;object-fit:cover}
+.pr select{grid-column:2;width:100%;min-height:46px;border:1px solid var(--line);border-radius:9px;background:var(--bg);padding:0 12px;font-size:16px}
 .stick{position:sticky;bottom:calc(68px + env(safe-area-inset-bottom,0px));padding:8px 0;background:var(--bg);z-index:3}
 .stick .btn{width:100%}
 #toast{position:fixed;left:12px;right:12px;bottom:calc(70px + env(safe-area-inset-bottom,0px));z-index:7;max-width:560px;margin:0 auto;background:var(--ink);color:var(--bg);border-radius:12px;padding:6px 6px 6px 16px;display:flex;align-items:center;gap:8px;white-space:pre-line;font-size:15px}
@@ -189,7 +195,7 @@ const md = d => Number(d.slice(5, 7)) + '/' + Number(d.slice(8, 10));
 const wk = d => '日一二三四五六'[new Date(d + 'T00:00:00Z').getUTCDay()];
 const mdw = d => md(d) + '（' + wk(d) + '）';
 const add = (d, n) => { const x = new Date(d + 'T00:00:00Z'); x.setUTCDate(x.getUTCDate() + n); return x.toISOString().slice(0, 10); };
-const st = { tab: 'groups', day: 0, tl: { day: '', g: '', kind: '' }, q: '', sort: 'up', pg: '', ai: 0, col: -1, mg: '', mq: '', pick: [] };
+const st = { tab: 'groups', day: 0, tl: { day: '', g: '', kind: '' }, q: '', sort: 'up', pg: '', ai: 0, col: -1, mg: '', mq: '', aq: '', pick: [] };
 // 返回上一頁：每看一頁，瀏覽器歷史就記第幾頁（history.state.i）；離開時把那一頁的篩選、捲到哪、展開的、資料留在 snaps，回來直接還原
 const snaps = new Map();
 let cur = -1, jump = null;
@@ -242,6 +248,7 @@ function head(t, s) { $('t').textContent = t; $('s').textContent = s || ''; }
 const person = (key, name, extra) => '<a class="' + (extra || '') + '" href="#p-' + h(key) + '">' + h(name) + '</a>';
 const bars = (rows, max, color) => rows.length ? rows.map(r => '<div class="b"><div><span>' + h(r[0]) + '</span><span>' + h(r[2]) + '</span></div><em style="width:' + (max ? Math.max(0.5, r[1] / max * 100) : 0) + '%' + (color ? ';background:' + color : '') + '"></em></div>').join('') : '<p class="empty">還沒有紀錄</p>';
 const seg = (id, items, cur) => '<div class="seg" role="group" id="' + id + '">' + items.map((x, i) => '<button type="button" data-i="' + i + '" aria-pressed="' + (i === cur) + '">' + h(x) + '</button>').join('') + '</div>';
+const sw = (id, nm, on, what) => '<div class="mr"><span class="m"><b>' + h(nm) + '</b><small>' + h(what) + '</small></span><button class="tg" type="button" role="switch" id="' + id + '" aria-label="' + h(nm) + '" aria-checked="' + on + '"></button></div>';
 const onSeg = (id, fn) => $(id).querySelectorAll('button').forEach(b => { b.onclick = () => fn(Number(b.dataset.i)); });
 
 const VIEW = {
@@ -266,7 +273,7 @@ const VIEW = {
                 } else if (x.n) o += '<p class="empty">還沒有生通知，所以還沒排時段。</p>';
                 if (miss.length && x.slots.length) o += '<p><span class="out">沒排到：</span>' + miss.map(r => h(r.name) + '（' + h(r.out) + '）').join('、') + '</p>';
                 if (x.n) o += '<details><summary>報名順序，誰幾點喊的</summary><div>' + x.list.map(r => '<a class="row" href="#p-' + h(r.key) + '"><time>' + hm(r.at) + '</time><span class="m">' + h(r.name) + (r.by ? ' <small>' + h(r.by) + (r.src === 'schedule' ? ' 貼名單' : ' 幫報') + '</small>' : r.via === 'sticker' ? ' <small>貼圖</small>' : '') + '</span>' + (dOf(r.at) !== day ? '<span class="e">' + md(dOf(r.at)) + ' 喊的</span>' : '') + '</a>').join('') + '</div></details>';
-                o += '<p class="sub">AI ' + (g.ai ? '開著' : '關著') + '，名單 ' + g.players + ' 人' + (g.unpaired ? '，' + g.unpaired + ' 個 LINE 帳號還沒配對' : '') + (g.last ? '，最後動作 ' + (dOf(g.last) === d.today ? '' : md(dOf(g.last)) + ' ') + hm(g.last) : '') + '</p><a class="lk" href="#m-' + h(g.key) + '">幫人報名、取消、改時間</a></section>';
+                o += '<p class="sub">AI ' + (g.ai ? '開著' : '關著') + '，喊缺人' + (g.short ? '開著' : '關著') + '，名單 ' + g.players + ' 人' + (g.unpaired ? '，' + g.unpaired + ' 個 LINE 帳號還沒配對' : '') + (g.last ? '，最後動作 ' + (dOf(g.last) === d.today ? '' : md(dOf(g.last)) + ' ') + hm(g.last) : '') + '</p><a class="lk" href="#m-' + h(g.key) + '">改名單、開關功能</a></section>';
             }
             if (d.left.length) o += '<h2>已經離開的群組</h2>' + d.left.map(g => '<div class="row"><span class="m">' + h(g.name) + '</span><span class="e">' + md(dOf(g.at)) + ' 離開</span></div>').join('');
             $('v').innerHTML = o;
@@ -288,8 +295,10 @@ const VIEW = {
             o += '<h2>已經報名的</h2>' + (x.list.length ? '<div>' + x.list.map((r, i) => '<div class="mr"><span class="m"><b>' + h(r.name) + '</b><small>' + (r.t ? h(r.t) : x.slots.length ? h(r.out || '還沒排時段') : hm(r.at) + ' 報名') + (heads.has(r.key) ? '，人頭卡' : '') + '</small></span>' +
                 (x.slots.length && r.pair && !heads.has(r.key) ? '<button class="btn" type="button" data-mv="' + i + '">改時間</button>' : '') + '<button class="btn" type="button" data-off="' + i + '">取消</button></div>').join('') + '</div>' : '<p class="empty">' + word + '還沒有人報名。</p>');
             o += '<p class="sub">' + (x.slots.length ? '新報名的人還沒排時段、取消的人也還留在排好的名單上，要在群組打「生' + (st.day ? '明天' : '') + '通知」才會更新。' : '還沒生通知，所以還不能改時間。') + '</p>';
-            o += '<h2>幫人報名</h2>' + (free.length ? '<div class="f"><input class="all" id="mq" type="search" placeholder="找名字或卡號" aria-label="找名字或卡號" value="' + h(st.mq) + '"></div><div class="ch" id="mc"></div><div class="stick" id="ms"><button class="btn go" type="button" id="mu"></button></div>' : '<p class="empty">名單上的人都報名了。</p>');
-            o += '<h2>AI 小幫手</h2><div class="mr"><span class="m">' + (g.ai ? '開著' : '關著') + '<small>開著時，看不懂的話會請 AI 幫忙，也會聊天</small></span><button class="tg" type="button" role="switch" id="ma" aria-label="AI 小幫手" aria-checked="' + g.ai + '"></button></div>' +
+            o += '<button class="btn" type="button" id="mp" style="width:100%">預覽' + word + '的生通知</button>';
+            o += '<h2>幫人報名</h2>' + (free.length ? '<p class="sub">點名字，可以一次選好幾位。</p><div class="f" style="margin-top:8px"><input class="all" id="mq" type="search" placeholder="找名字或卡號" aria-label="找名字或卡號" value="' + h(st.mq) + '"></div><div class="ch" id="mc"></div><div class="stick" id="ms"><button class="btn go" type="button" id="mu"></button></div>' : '<p class="empty">名單上的人都報名了。</p>');
+            o += '<a class="lk" href="#l-' + h(g.key) + '">LINE 配對' + (g.unpaired ? '，' + g.unpaired + ' 個還沒配' : '') + '</a>';
+            o += '<h2>這一團的開關</h2><div>' + sw('ma', 'AI 小幫手', g.ai, '看不懂的話會請 AI 幫忙，也會聊天') + sw('mh', '喊缺人', g.short, '有人 +1 或取消後差一位，球經就在回覆裡喊，例如「缺一就成團」') + sw('mz', '撞卡提醒', g.dupSay, '同一張卡今天在別團也排了，就在這個群組說一聲') + '</div>' +
                 '<p class="sub">在這裡改的不會在群組發訊息。</p>';
             $('v').innerHTML = o;
             onSeg('sd', i => { st.day = i; st.pick = []; draw(); });
@@ -307,8 +316,18 @@ const VIEW = {
                 }; });
             });
             $('ma').onclick = () => ask({ title: (g.ai ? '關掉' : '打開') + g.name + '的 AI？', body: g.ai ? '關掉後，球經只認固定的說法，也不聊天。' : '打開後，看不懂的話會請 AI 幫忙，也會聊天，會用到每天的 AI 額度。', yes: g.ai ? '關掉' : '打開', run: () => post({ act: 'ai', g: g.key, on: !g.ai }) });
+            $('mh').onclick = () => ask({ title: (g.short ? '關掉' : '打開') + g.name + '的喊缺人？', body: g.short ? '關掉後，差一位時球經不會喊。' : '報名 3 人時喊缺一就成團；5、7 人這種單數時，喊再一位可以湊滿一個時段。別人幫人頭卡報的不算人，不成團的日子不喊。', yes: g.short ? '關掉' : '打開', run: () => post({ act: 'short', g: g.key, on: !g.short }) });
+            $('mz').onclick = () => ask({ title: (g.dupSay ? '關掉' : '打開') + g.name + '的撞卡提醒？', body: g.dupSay ? '關掉後，同一張卡在別團也排了，球經不會在這個群組說。要不要私訊你，在「系統」頁另外開關。' : '打開後，同一張卡今天在別團也排了，球經會在這個群組說一聲，不會說是哪一團。', yes: g.dupSay ? '關掉' : '打開', run: () => post({ act: 'dupsay', g: g.key, on: !g.dupSay }) });
+            $('mp').onclick = async () => {
+                const b = $('mp'); b.disabled = true;
+                let r = null, err = '';
+                try { r = await api('preview', { g: g.key, day }); } catch (e) { err = e.message; }
+                b.disabled = false;
+                if (!r && !err) return;
+                ask({ title: word + '生通知會這樣排', body: err || '只是預覽，沒存、沒記點，群組看不到。', html: r && r.notice ? '<div class="nt" tabindex="0">' + h(r.notice) + (r.notes ? '\n\n' + h(r.notes) : '') + '</div>' : '', no: '好' });
+            };
             if (!free.length) return;
-            const btn = () => { const n = st.pick.length; $('mu').textContent = n ? '幫 ' + n + ' 人報名' + word : '先點要報名的人'; $('mu').disabled = !n; };
+            const btn = () => { const n = st.pick.length; $('mu').textContent = '幫 ' + n + ' 人報名' + word; $('ms').hidden = !n; };
             const chips = () => {
                 const q = st.mq.trim().toLowerCase(), l = free.filter(p => !q || p.q.toLowerCase().includes(q) || p.c.toLowerCase().includes(q) || st.pick.includes(p.c)).sort((a, b) => (a.h - b.h));
                 $('mc').innerHTML = l.map(p => '<button type="button" data-c="' + h(p.c) + '" aria-pressed="' + st.pick.includes(p.c) + '">' + h(p.n) + (p.h ? '<small>人頭卡</small>' : p.b ? '<small>禁用中</small>' : '') + '</button>').join('') || '<p class="empty">找不到這個人。</p>';
@@ -321,6 +340,42 @@ const VIEW = {
                 const ps = st.pick.map(c => free.find(p => p.c === c)), hs = ps.filter(p => p.h), bs = ps.filter(p => p.b && p.b > day && !p.h);
                 ask({ title: '幫 ' + ps.length + ' 人報名' + word + '？', body: g.name + '，' + mdw(day) + '\n' + ps.map(p => p.n).join('、') + (hs.length ? '\n' + hs.map(p => p.n).join('、') + ' 是人頭卡，幫忙報的不會排進時段。' : '') + (bs.length ? '\n' + bs.map(p => p.n).join('、') + ' 的卡還在禁用中，不會排進時段。' : ''), yes: '報名', run: async () => { const r = await post({ act: 'up', g: g.key, day, cards: st.pick }); if (r && r.ok) st.pick = []; return r; } });
             };
+        },
+    },
+    pair: {
+        load: () => ['pair', { g: st.mg }],
+        draw() {
+            const d = data, g = d.group;
+            if (!g) { head('找不到這個球團', ''); $('v').innerHTML = '<p class="empty">球經可能已經不在那個群組了。</p>'; return; }
+            const wait = d.list.filter(m => m.s === 'unknown'), rest = d.list.filter(m => m.s !== 'unknown'), nm = c => (d.players.find(p => p.c === c) || { n: c }).n;
+            head(wait.length ? '還有 ' + wait.length + ' 個帳號沒配對' : '大家都配對好了', g.name + ' 的 LINE 配對');
+            const row = m => '<div class="pr"><span class="pic">' + (m.pic ? '<img src="' + h(m.pic) + '" alt="" loading="lazy">' : h([...m.line][0] || '？')) + '</span><span class="m"><b>' + h(m.line) + '</b>' + (m.auto ? ' <small class="tag">球經自己配的</small>' : m.s === 'pending' ? ' <small class="tag">等這個人第一次說話</small>' : '') + '</span>' +
+                '<select data-k="' + h(m.key) + '" aria-label="' + h(m.line) + ' 是誰"><option value="">' + (m.s === 'unknown' ? '選這是誰' : '取消配對') + '</option>' + d.players.map(p => '<option value="' + h(p.c) + '"' + (p.c === m.c ? ' selected' : '') + '>' + h(p.n) + (p.u && p.c !== m.c ? '（已配對）' : '') + '</option>').join('') + '<option value="__none"' + (m.s === 'ignored' ? ' selected' : '') + '>不是球員</option></select></div>';
+            $('v').innerHTML = (wait.length ? '<div style="margin-top:8px">' + wait.map(row).join('') + '</div>' : '<p class="empty" style="margin-top:16px">說過話的人都配好了。沒在群組說過話的人，LINE 不讓球經看到。</p>') +
+                (rest.length ? '<details style="margin-top:16px"><summary>配好的 ' + rest.length + ' 個，要改點這裡</summary><div>' + rest.map(row).join('') + '</div></details>' : '');
+            $('v').querySelectorAll('select[data-k]').forEach(s => {
+                const m = d.list.find(x => x.key === s.dataset.k), was = s.value;
+                s.onchange = () => {
+                    const to = s.value, p = d.players.find(x => x.c === to), other = p && p.u && d.list.find(x => x.c === to && x.key !== m.key);
+                    s.value = was;
+                    ask({ title: p ? '「' + m.line + '」是 ' + p.n + '？' : to ? '「' + m.line + '」不是球員？' : '取消「' + m.line + '」的配對？', body: other ? p.n + ' 現在配的是「' + other.line + '」，改了之後那個帳號會變成沒配對。' : p ? '以後這個帳號 +1，就算 ' + p.n + ' 報名。' : to ? '這個帳號 +1 不會算。' : '這個帳號會變成沒配對。', yes: p ? '對，配起來' : to ? '不是球員' : '取消配對', no: '先不要', run: () => post({ act: 'pair', g: g.key, key: m.key, to }) });
+                };
+            });
+        },
+    },
+    dmai: {
+        load: () => ['dmai'],
+        draw() {
+            const d = data;
+            head(d.list.filter(p => p.on).length + ' 個人開了私訊 AI', '開了的人私訊球經，看不懂的話會請 AI 幫忙，也會陪聊');
+            $('v').innerHTML = '<div class="f"><input class="all" id="aq" type="search" placeholder="找名字" aria-label="找名字" value="' + h(st.aq) + '"></div><div id="al"></div><p class="sub">只列得出在群組說過話、或私訊過球經的人。每個人都用同一份每天的 AI 額度。</p>';
+            const list = () => {
+                const q = st.aq.trim().toLowerCase(), l = d.list.filter(p => !q || p.name.toLowerCase().includes(q) || p.line.toLowerCase().includes(q));
+                $('al').innerHTML = l.map((p, i) => sw('a' + i, p.name, p.on, p.line && p.line !== p.name ? 'LINE 名字 ' + p.line : '還沒配對到球員')).join('') || '<p class="empty">找不到這個人。</p>';
+                l.forEach((p, i) => { $('a' + i).onclick = () => ask({ title: (p.on ? '關掉 ' : '打開 ') + p.name + ' 的私訊 AI？', body: p.on ? '關掉後，這個人私訊球經只認固定的說法。' : '打開後，這個人私訊球經會用到每天的 AI 額度。', yes: p.on ? '關掉' : '打開', run: () => post({ act: 'dmai', key: p.key, on: !p.on }) }); });
+            };
+            list();
+            $('aq').oninput = e => { st.aq = e.target.value; list(); };
         },
     },
     memory: {
@@ -348,7 +403,7 @@ const VIEW = {
             const days = d.days.map(x => x.day);
             let o = '<div class="f"><div class="dayn all"><button type="button" id="dp" aria-label="前一天">‹</button><input type="date" id="dd" aria-label="日期" value="' + h(d.day) + '" max="' + today + '"><button type="button" id="dn" aria-label="後一天"' + (d.day >= today ? ' disabled' : '') + '>›</button></div>' +
                 '<select id="fg" aria-label="球團"><option value="">全部球團</option>' + d.groups.map(g => '<option value="' + h(g.key) + '"' + (g.key === st.tl.g ? ' selected' : '') + '>' + h(g.name) + '</option>').join('') + '</select>' +
-                '<select id="fk" aria-label="動作">' + [['', '全部動作'], ['up', '報名'], ['off', '取消'], ['move', '改時間'], ['notice', '生通知、貼名單'], ['ban', '記點'], ['game', '成團、清空'], ['set', 'AI 開關、記憶']].map(x => '<option value="' + x[0] + '"' + (x[0] === st.tl.kind ? ' selected' : '') + '>' + x[1] + '</option>').join('') + '</select></div>';
+                '<select id="fk" aria-label="動作">' + [['', '全部動作'], ['up', '報名'], ['off', '取消'], ['move', '改時間'], ['notice', '生通知、貼名單'], ['ban', '記點'], ['game', '成團、清空'], ['set', '改設定']].map(x => '<option value="' + x[0] + '"' + (x[0] === st.tl.kind ? ' selected' : '') + '>' + x[1] + '</option>').join('') + '</select></div>';
             if (dOf(d.born) >= d.day) o += '<p class="sub">後台 ' + md(dOf(d.born)) + ' ' + hm(d.born) + ' 才開始記。更早的只看得到還留著的報名，取消、改時間那些查不到。</p>';
             o += ev.length ? '<div>' + ev.map(e => evRow(e, true)).join('') + '</div>' : '<p class="empty">這天沒有' + (st.tl.kind || st.tl.g ? '符合的' : '') + '紀錄。' + (days.length ? '有紀錄的日子：' + days.slice(0, 6).map(md).join('、') : '') + '</p>';
             $('v').innerHTML = o;
@@ -406,7 +461,7 @@ const VIEW = {
             const color = m => { const i = d.models.indexOf(m); return i < 0 || i > 6 ? 'var(--s0)' : 'var(--s' + (i + 1) + ')'; };
             const short = m => String(m).split('/').pop();
             let o = '<div class="hero" style="margin-top:18px"><b>' + num(t.neu) + '</b><span class="sub">/ ' + num(d.free) + ' neurons，用了 ' + num(t.calls) + ' 次</span></div>' +
-                '<div class="meter"><i' + (t.neu >= d.stop * 0.8 ? ' class="hot"' : '') + ' style="width:' + Math.min(100, t.neu / d.free * 100) + '%"></i><u style="left:' + d.stop / d.free * 100 + '%"></u><span style="left:' + d.stop / d.free * 100 + '%">自動停</span></div><p class="sub">neurons 是 Cloudflare 計算 AI 用量的單位。</p><a class="lk" href="#memory">球經記住的叫法和備註</a>';
+                '<div class="meter"><i' + (t.neu >= d.stop * 0.8 ? ' class="hot"' : '') + ' style="width:' + Math.min(100, t.neu / d.free * 100) + '%"></i><u style="left:' + d.stop / d.free * 100 + '%"></u><span style="left:' + d.stop / d.free * 100 + '%">自動停</span></div><p class="sub">neurons 是 Cloudflare 計算 AI 用量的單位。</p><a class="lk" href="#memory">球經記住的叫法和備註</a><a class="lk" href="#dmai">個人私訊 AI 的開關</a>';
             // 每天分模型
             const days = []; for (let i = 13; i >= 0; i--) days.push(add(d.today, -i));
             const by = days.map(u => { const m = {}; let s = 0; for (const r of d.rows) if (r.uday === u) { m[r.model] = (m[r.model] || 0) + r.neu; s += r.neu; } const all = d.total[u] ? d.total[u].neu : 0; const rest = all - s > 1 ? all - s : 0; return { u, m, rest, sum: s + rest }; });
@@ -447,17 +502,19 @@ const VIEW = {
             if (kk.length) o += '<h3>寫入是誰用的</h3>' + bars(kk.map(x => [gname(x[0]), x[1], num(x[1]) + ' 次']), kk[0][1]);
             const ds = [...new Set(d.kvu.map(x => x.uday))].sort().reverse();
             if (ds.length > 1) o += '<details><summary>最近幾天</summary><div class="scroll"><table><thead><tr><th>日期</th><th>寫入</th><th>刪除</th><th>列清單</th><th>讀取</th></tr></thead><tbody>' + ds.map(u => { const s = f => num(d.kvu.filter(x => x.uday === u).reduce((a, x) => a + x[f], 0)); return '<tr><td>' + mdw(u) + '</td><td>' + s('w') + '</td><td>' + s('d') + '</td><td>' + s('l') + '</td><td>' + s('r') + '</td></tr>'; }).join('') + '</tbody></table></div></details>';
-            o += '<h2>還沒配對的 LINE 帳號</h2>' + (d.unpaired.some(g => g.list.length) ? d.unpaired.filter(g => g.list.length).map(g => '<div class="row"><span class="m"><b>' + h(g.name) + '</b><br>' + g.list.map(h).join('、') + '</span><span class="e">' + g.list.length + ' 個</span></div>').join('') : '<p class="empty">大家都配對好了。</p>');
+            o += '<h2>私訊你的提醒</h2><div>' + sw('dp', '撞卡時私訊我', d.dupPush, '同一張卡同一天排在兩團，球經私訊你是哪幾團，一張卡一天一次') + '</div>';
+            o += '<h2>還沒配對的 LINE 帳號</h2>' + (d.unpaired.some(g => g.list.length) ? d.unpaired.filter(g => g.list.length).map(g => '<a class="row" href="#l-' + h(g.key) + '"><span class="m"><b>' + h(g.name) + '</b><br>' + g.list.map(h).join('、') + '</span><span class="e">' + g.list.length + ' 個 ›</span></a>').join('') : '<p class="empty">大家都配對好了。</p>');
             o += '<h2>出錯紀錄</h2>' + (d.err.length ? d.err.map(e => '<div class="row"><time>' + hm(e.at) + '</time><span class="m">' + h(PLACE[e.place] || e.place) + (e.g ? ' <small>' + h(gname(e.g)) + '</small>' : '') + '<br><small>' + h(e.msg) + '</small></span><span class="e">' + md(dOf(e.at)) + '</span></div>').join('') : '<p class="empty">最近 30 天沒有出錯。</p>');
             o += '<h2>這個後台</h2><p class="sub">在這裡改的都會記在時間軸。不記聊天內容。報名和 AI 紀錄留一年，出錯紀錄留 30 天。' + (d.synced ? '上次跟球經對帳：' + md(dOf(d.synced)) + ' ' + hm(d.synced) + '。' : '') + '</p><p><button class="btn" type="button" id="lo">登出</button></p>';
             $('v').innerHTML = o;
+            $('dp').onclick = () => ask({ title: d.dupPush ? '撞卡時不要私訊你？' : '撞卡時私訊你？', body: d.dupPush ? '關掉後，要自己在球團頁看，或私訊球經「重複的卡」。' : '會用到 LINE 官方帳號每月的免費則數。', yes: d.dupPush ? '關掉' : '打開', run: () => post({ act: 'duppush', on: !d.dupPush }) });
             $('lo').onclick = async () => { if (demo) return; await fetch('/admin/logout', { method: 'POST', credentials: 'same-origin' }).catch(() => {}); showLogin(); };
         },
     },
 };
 const USES = { intent: '看懂 +1 之類的話', chat: '跟球經聊天', chime: '沒叫它、自己回的', heads: '看懂人頭卡怎麼排' };
 const PLACE = { line: '處理 LINE 訊息', reply: '回覆 LINE', web: '網站', ai: 'AI', login: '後台登入', monitor: '後台紀錄' };
-const KINDS = { up: ['plus', 'proxy'], off: ['minus', 'pminus', 'gone'], move: ['move'], notice: ['notice', 'renotice', 'sched'], ban: ['ban', 'unban'], game: ['nogame', 'regame', 'clear', 'restore', 'addp'], set: ['aion', 'aioff', 'memedit', 'memdel'] };
+const KINDS = { up: ['plus', 'proxy'], off: ['minus', 'pminus', 'gone'], move: ['move'], notice: ['notice', 'renotice', 'sched'], ban: ['ban', 'unban'], game: ['nogame', 'regame', 'clear', 'restore', 'addp'], set: ['set'] };
 function evRow(e, showG) {
     const x = e.d || {}, day = dOf(e.at), names = l => (l || []).map(v => typeof v === 'string' ? h(v) : h(v.n || v.c)).join('、');
     const w = e.who ? h(e.who) : e.src === 'web' ? '網站上有人' : 'LINE 用戶', me = e.name ? h(e.name) : '';
@@ -467,7 +524,7 @@ function evRow(e, showG) {
         plus: ['ok', '報名', me || w], proxy: ['ok', '報名', w + ' 幫 ' + me + ' 報'], minus: ['no', '取消', me || w], pminus: ['no', '取消', x.src === 'schedule' ? me + '，' + w + ' 貼的新名單沒有他' : w + ' 幫 ' + me + ' 取消'],
         gone: ['no', '取消', me + '，幾點取消的不確定'], move: ['mid', '改時間', w + '：' + mv], notice: ['', '生通知', w + '，排了 ' + x.n + ' 位' + (mv ? '。' + mv : '')], renotice: ['', '重新生', w + '，重排 ' + x.n + ' 位'],
         sched: ['', '貼名單', w + '，' + (x.n || (x.list || []).length) + ' 位'], nogame: ['no', '不成團', w + ' 說的'], regame: ['ok', '恢復成團', w + ' 說的'], clear: ['no', '清空', w + ' 清掉 ' + names(x.list)], restore: ['ok', '復原', w + ' 放回 ' + names(x.list)],
-        ban: ['mid', '記點', names(x.list) + (x.list && x.list[0] ? '，' + md(x.list[0].avail) + ' 可再用' : '') + (x.auto ? '（自動）' : '')], unban: ['', '取消記點', names(x.list)], addp: ['', '加球員', w + ' 加了 ' + me], aion: ['ok', '開 AI', w], aioff: ['no', '關 AI', w], memedit: ['mid', '改記憶', w + '，' + h(x.where)], memdel: ['no', '刪記憶', w + '，' + h(x.where)],
+        ban: ['mid', '記點', names(x.list) + (x.list && x.list[0] ? '，' + md(x.list[0].avail) + ' 可再用' : '') + (x.auto ? '（自動）' : '')], unban: ['', '取消記點', names(x.list)], addp: ['', '加球員', w + ' 加了 ' + me], set: ['', '改設定', w + ' ' + h(x.t)],
     }[e.act] || ['', e.act, w];
     const tags = [e.tday && e.tday !== day ? (e.tday === add(day, 1) ? '打明天的' : '打 ' + md(e.tday) + ' 的') : '', x.via === 'sticker' ? '貼圖' : '', x.src === 'ai' ? 'AI 看懂的' : '', e.src === 'dm' ? '私訊' : e.src === 'admin' ? '在後台改的' : ''].filter(Boolean).join('，');
     const key = e.card || e.wcard;
@@ -491,7 +548,7 @@ async function load(fresh, quiet) {
         if (!data) { head('讀不到資料', ''); $('v').innerHTML = '<p class="alert">' + h(e.message) + '。按「更新」再試一次。</p>'; }
     }
 }
-const PARENT = { person: 'people', manage: 'groups', memory: 'ai' }, UPTEXT = { person: '‹ 所有人', manage: '‹ 所有球團', memory: '‹ AI' };
+const PARENT = { person: 'people', manage: 'groups', pair: 'groups', memory: 'ai', dmai: 'ai' }, UPTEXT = { person: '‹ 所有人', manage: '‹ 所有球團', pair: '‹ 所有球團', memory: '‹ AI', dmai: '‹ AI' };
 const opened = () => [...document.querySelectorAll('#v details')].map(x => x.open);
 function route() {
     if (cur >= 0 && data) snaps.set(cur, { st: JSON.parse(JSON.stringify(st)), y: window.scrollY, open: opened(), data });
@@ -501,14 +558,14 @@ function route() {
     if (!old) { try { history.replaceState({ i: cur }, ''); } catch (e) {} for (const k of [...snaps.keys()]) if (k >= cur) snaps.delete(k); }
     let x = location.hash.slice(1);
     try { x = decodeURIComponent(x); } catch (e) {}
-    const tab = x.startsWith('p-') ? 'person' : x.startsWith('m-') ? 'manage' : VIEW[x] && x !== 'person' && x !== 'manage' ? x : 'groups';
+    const tab = x.startsWith('p-') ? 'person' : x.startsWith('m-') ? 'manage' : x.startsWith('l-') ? 'pair' : VIEW[x] && !['person', 'manage', 'pair'].includes(x) ? x : 'groups';
     toast('');
     if ($('dlg').open) $('dlg').close();
     const back = old ? snaps.get(cur) : null;
     data = null; $('v').innerHTML = '';
     if (back) Object.assign(st, back.st);
     if (tab === 'person') st.key = x.slice(2);
-    if (tab === 'manage' && !back) { st.mg = x.slice(2); st.mq = ''; st.pick = []; }
+    if ((tab === 'manage' || tab === 'pair') && !back) { st.mg = x.slice(2); st.mq = ''; st.pick = []; }
     st.tab = tab;
     document.querySelectorAll('nav a').forEach(a => { if (a.hash === '#' + (PARENT[tab] || tab)) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
     // 前面沒有頁可以回：裡面的頁給上一層（「所有人」），五個分頁就不放返回鍵

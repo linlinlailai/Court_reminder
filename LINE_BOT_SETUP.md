@@ -172,4 +172,6 @@ repo 裡的 `wrangler.toml` 讓 Cloudflare 直接從 GitHub 更新 bot。設定�
 2. Type 選 **Secret**，名稱填 `ADMIN_PASSWORD`，值自己想一個至少 6 個字的密碼（最好英文、數字混著，不要用生日、電話；不能跟網站的一樣，不要跟別的網站共用，也不要寫在這裡或傳給別人）
 3. 按 **Deploy**，再打開 `https://gym-query.linlinlailai.workers.dev/admin`
 
+後台可以直接幫人報名、取消、改時間、配對 LINE、開關 AI 和各種提醒、改球經的 AI 記憶，所以密碼等於這些權限，不要讓別人知道。
+
 沒設這個 Secret，後台就不會開，但紀錄照樣會累積。想把所有裝置登出，換一個新的 `ADMIN_PASSWORD` 就好。
