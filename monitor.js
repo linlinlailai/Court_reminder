@@ -204,6 +204,16 @@ export class Monitor extends DurableObject {
     async busy(gid, day, since) { return this.all("SELECT 1 FROM ev WHERE gid = ? AND tday = ? AND at > ? AND COALESCE(src, '') <> 'admin' AND act IN ('move','notice','renotice','sched','clear','restore') LIMIT 1", gid, day, since).length > 0; }
     // 卡號 → 最近一次報名時的名字（通知裡只有全名，換成大家平常叫的）
     async names() { return Object.fromEntries(this.all('SELECT card, name, MAX(at) FROM su WHERE card IS NOT NULL GROUP BY card').map(r => [r.card, r.name])); }
+    // 只刪給人看的紀錄（ev）。報名（su）、排好的名單（nt）留著，所以對帳不會把刪掉的補回來
+    async evDelete({ id, day, gid, max }) {
+        const w = id !== undefined ? 'id = ?' : 'day = ? AND id <= ?' + (gid ? ' AND gid = ?' : ''), a = id !== undefined ? [id] : gid ? [day, max, gid] : [day, max];
+        const bk = this.all(`SELECT MAX(at) AS at FROM ev WHERE act = 'backup' AND ${w}`, ...a)[0].at;
+        if (bk) this.setMeta('backup', Math.max(bk, Number(this.meta('backup') || 0))); // 「上次備份」不跟著不見
+        const n = this.all(`SELECT COUNT(*) AS n FROM ev WHERE ${w}`, ...a)[0].n;
+        this.sql.exec(`DELETE FROM ev WHERE ${w}`, ...a);
+        return n;
+    }
+    async evCount(day, gid) { return this.all('SELECT COUNT(*) AS n, MAX(id) AS max FROM ev WHERE day = ?' + (gid ? ' AND gid = ?' : ''), ...(gid ? [day, gid] : [day]))[0]; }
     async evDays() { return this.all('SELECT day, COUNT(*) AS n FROM ev GROUP BY day ORDER BY day DESC LIMIT 60'); }
     async people() {
         return this.all('SELECT gid, day, card, uid, name, raw, via, at, gone, seen FROM su ORDER BY at');
@@ -227,7 +237,7 @@ export class Monitor extends DurableObject {
     }
     async system() {
         const bk = this.all("SELECT MAX(at) AS at FROM ev WHERE act = 'backup'")[0];
-        return { backup: bk ? bk.at : null, born: Number(this.meta('born')), synced: Number(this.meta('synced') || 0),
+        return { backup: Math.max(bk && bk.at || 0, Number(this.meta('backup') || 0)) || null, born: Number(this.meta('born')), synced: Number(this.meta('synced') || 0),
             kvu: this.all('SELECT * FROM kvu WHERE uday >= ? ORDER BY uday', shiftDay(utcDay(Date.now()), -13)),
             err: this.all('SELECT at, place, gid, msg FROM err ORDER BY id DESC LIMIT 40') };
     }
@@ -459,7 +469,7 @@ const labelIn = (gi, card, fallback, d) => { const p = card && gi && gi.byCard.g
 const named = (d, nick) => { for (const f of ['moves', 'put', 'off']) for (const m of d[f] || []) if (nick[m.c]) m.n = nick[m.c]; return d; };
 function evOut(e, st, nick) {
     const g = st.groups.find(x => x.gid === e.gid);
-    return { at: e.at, g: g ? g.key : e.gid === 'dm' ? 'dm' : 'other', act: e.act, tday: e.tday, src: e.src, who: e.who, wcard: e.wcard, name: e.name, card: e.card, self: !!(e.uid && !e.who), d: e.d ? named(JSON.parse(e.d), nick) : null };
+    return { id: e.id, at: e.at, g: g ? g.key : e.gid === 'dm' ? 'dm' : 'other', act: e.act, tday: e.tday, src: e.src, who: e.who, wcard: e.wcard, name: e.name, card: e.card, self: !!(e.uid && !e.who), d: e.d ? named(JSON.parse(e.d), nick) : null };
 }
 
 // 一團一天：誰報名、排在哪、誰沒排到
@@ -564,7 +574,7 @@ const VIEWS = {
     async timeline({ stub, st, q }) {
         const day = /^\d{4}-\d{2}-\d{2}$/.test(q.get('day') || '') ? q.get('day') : dayOf(Date.now());
         const g = st.groups.find(x => x.key === q.get('g')), nick = await stub.names();
-        return { now: Date.now(), day, undo: await stub.undoList(), born: st.born, groups: st.groups.map(x => ({ key: x.key, name: x.name })), days: await stub.evDays(), ev: (await stub.timeline({ gid: g && g.gid, day })).map(e => evOut(e, st, nick)) };
+        return { now: Date.now(), day, all: await stub.evCount(day, g && g.gid), undo: await stub.undoList(), born: st.born, groups: st.groups.map(x => ({ key: x.key, name: x.name })), days: await stub.evDays(), ev: (await stub.timeline({ gid: g && g.gid, day })).map(e => evOut(e, st, nick)) };
     },
     async people({ env, stub, d, st }) {
         const { list } = await peopleData(env, stub, d, st);

@@ -204,6 +204,7 @@ dialog .nt{font-size:15px;line-height:1.5;white-space:pre-line;overflow-wrap:any
 .pr:first-child{border-top:0}
 .pr .pic{width:44px;height:44px;border-radius:22px;background:var(--soft);display:flex;align-items:center;justify-content:center;font-weight:800;overflow:hidden}
 .pr .pic img{width:100%;height:100%;object-fit:cover}
+.cu{align-items:center}.cu .row{flex:1;min-width:0;border:0}
 .sk{display:grid;grid-template-columns:96px 1fr;gap:12px;align-items:center;padding:14px 0;border-top:2px dotted var(--line)}
 .sk:first-child{border-top:0}
 .si{width:96px;min-height:96px;border-radius:20px;background:var(--soft);display:flex;align-items:center;justify-content:center;text-align:center;overflow:hidden}
@@ -648,10 +649,17 @@ const VIEW = {
             const tell = i => two(i) + ' 點：報名 ' + hr[i][0] + '，取消 ' + hr[i][1];
             if (hm1) { const pk = hr.findIndex(x => x[0] + x[1] === hm1), top = hm1 < 4 ? 4 : Math.ceil(hm1 / 2) * 2;
                 o += '<h2>' + (hr.filter(x => x[0] + x[1] === hm1).length === 1 && hm1 > 1 ? pk + ' 點最熱鬧' : '大家幾點喊的') + '</h2><div class="plot"><hr style="top:0"><hr style="top:52px"><span style="top:0">' + top + '</span><span style="top:52px">' + top / 2 + '</span><span style="top:104px">0</span><div class="cols h" id="hc">' + hours.map(i => '<button type="button" data-i="' + i + '" aria-pressed="false" aria-label="' + tell(i) + '">' + (hr[i][0] ? '<i style="height:' + hr[i][0] / top * 100 + '%;background:var(--s2)"></i>' : '') + (hr[i][1] ? '<i style="height:' + hr[i][1] / top * 100 + '%;background:var(--s6)"></i>' : '') + '</button>').join('') + '</div><div class="xl">' + hours.map(i => '<span>' + (i % 4 === 0 ? i + '點' : '') + '</span>').join('') + '</div></div><div class="lg"><span><i style="background:var(--s2)"></i>報名</span><span><i style="background:var(--s6)"></i>取消</span></div><p class="read" id="hd" aria-live="polite">' + tell(pk) + '</p>'; }
-            o += ev.length ? '<h2>一個一個看</h2><div>' + ev.map(e => evRow(e, true)).join('') + '</div>' : '<p class="empty">這天沒有' + (st.tl.kind || st.tl.g ? '符合的' : '') + '紀錄。' + (days.length ? '有紀錄的日子：' + days.slice(0, 6).map(md).join('、') : '') + '</p>';
+            const cut = st.tl.cut && ev.length, gn = st.tl.g ? gname(st.tl.g) : '所有球團';
+            o += ev.length ? '<h2>一個一個看</h2><button class="btn" type="button" id="ct" aria-pressed="' + !!cut + '">' + (cut ? '好了' : '刪紀錄') + '</button>' +
+                (cut ? '<p class="sub">只是不顯示，不會取消報名，也不會動到名單和記點。刪了救不回來。</p>' + (st.tl.kind ? '' : '<button class="btn" type="button" id="ca" style="width:100%;margin-bottom:8px">刪掉' + h(gn) + ' ' + md(d.day) + ' 全部 ' + d.all.n + ' 筆</button>') : '') +
+                '<div>' + ev.map((e, i) => cut ? '<div class="mr cu">' + evRow(e, true) + '<button class="btn" type="button" data-cut="' + i + '">刪掉</button></div>' : evRow(e, true)).join('') + '</div>' : '<p class="empty">這天沒有' + (st.tl.kind || st.tl.g ? '符合的' : '') + '紀錄。' + (days.length ? '有紀錄的日子：' + days.slice(0, 6).map(md).join('、') : '') + '</p>';
             $('v').innerHTML = o;
             if ($('hc')) $('hc').querySelectorAll('button').forEach(b => { b.onclick = b.onmouseenter = () => { $('hd').textContent = tell(Number(b.dataset.i)); $('hc').querySelectorAll('button').forEach(y => y.setAttribute('aria-pressed', y === b)); }; });
             $('v').querySelectorAll('[data-u]').forEach(b => { const u = d.undo[Number(b.dataset.u)]; b.onclick = () => undo(u.id, u.t); });
+            if ($('ct')) $('ct').onclick = () => { st.tl.cut = !st.tl.cut; const y = window.scrollY; draw(); window.scrollTo(0, y); };
+            const gone = '時間軸和個人頁會看不到，報名、名單、記點和人數都不變。刪了救不回來，也不能復原。';
+            if ($('ca')) $('ca').onclick = () => ask({ title: '刪掉' + gn + ' ' + md(d.day) + ' 的 ' + d.all.n + ' 筆紀錄？', body: (st.tl.g ? '' : '現在選的是全部球團，每一團這天的都會刪，連私訊和改設定的也刪。') + gone, yes: '刪掉 ' + d.all.n + ' 筆', no: '先不要', del: 1, run: () => post({ act: 'evdel', day: d.day, g: st.tl.g || undefined, max: d.all.max }) });
+            $('v').querySelectorAll('[data-cut]').forEach(b => { const e = ev[Number(b.dataset.cut)], t = b.previousElementSibling; b.onclick = () => ask({ title: '刪掉這筆紀錄？', body: hm(e.at) + ' ' + t.querySelector('.m').innerText.replace(/\s+/g, ' ').trim() + '。' + gone, yes: '刪掉', no: '先不要', del: 1, run: () => post({ act: 'evdel', id: e.id }) }); });
             const go = x => { st.tl.day = x; load(); };
             $('dp').onclick = () => go(add(d.day, -1)); $('dn').onclick = () => go(add(d.day, 1));
             $('dd').onchange = e => { if (e.target.value) go(e.target.value); };

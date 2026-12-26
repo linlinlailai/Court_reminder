@@ -6,7 +6,7 @@ export { Monitor };
 /**
  * Cloudflare Worker - 台元健身中心會員查詢代理
  * 部署：main 有新的 worker.js，Cloudflare Workers Builds 會自動部署（設定在 wrangler.toml；這個檔會載入 monitor.js、monitor_page.js）
- * 後台版本：2026-12-27 貼圖頁、復原、配對頁標出不在群組的人、取消配對按鈕、丹尼斯配對清單只列群組裡的人、備份、球團連結、可愛風、返回上一頁、直接操作、AI 記憶、各種開關、預覽、LINE 配對（Cloudflare 可能只看這個檔有沒有動，改 monitor*.js 時這行也要改）
+ * 後台版本：2026-12-27 刪時間軸紀錄、貼圖頁、復原、配對頁標出不在群組的人、取消配對按鈕、丹尼斯配對清單只列群組裡的人、備份、球團連結、可愛風、返回上一頁、直接操作、AI 記憶、各種開關、預覽、LINE 配對（Cloudflare 可能只看這個檔有沒有動，改 monitor*.js 時這行也要改）
  * 
  * 部署：Cloudflare Worker → Edit code → 貼上 → Deploy
  */
@@ -1927,6 +1927,20 @@ async function adminDo(raw, b, audit) {
         audit.extra.push({ gid: 'dm', act: 'backup', d: { n: data.count } });
         return { ok: true, text: `${data.count} 筆`, lists: audit.kv.l, data };
     }
+    // 刪時間軸的紀錄：只刪 Monitor 裡給後台看的那幾筆，報名、名單、記點都不動，也不能復原
+    if (b.act === 'evdel') {
+        const stub = monitorStub(raw);
+        if (!stub) return no('紀錄現在讀不到，等一下再試');
+        if (b.id !== undefined) {
+            if (!Number.isInteger(b.id)) return no('找不到這筆紀錄，按「更新」再試一次');
+            return await stub.evDelete({ id: b.id }) ? { ok: true, text: '這筆紀錄刪掉了' } : no('這筆紀錄已經刪掉了');
+        }
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(String(b.day || '')) || !Number.isInteger(b.max)) return no('日期不對，按「更新」再試一次');
+        const g = b.g ? (await stub.state()).groups.find(x => x.key === b.g) : null;
+        if (b.g && !g) return no('找不到這個球團，按「更新」再試一次');
+        const n = await stub.evDelete({ day: b.day, gid: g ? g.gid : null, max: b.max });
+        return n ? { ok: true, text: `刪掉了 ${n} 筆紀錄` } : no('這天沒有紀錄可以刪');
+    }
     if (b.act === 'duppush') {
         audit.gid = 'dm';
         await setGroupFlag(raw, 'main', 'dupPush', b.on === true);
@@ -2042,7 +2056,7 @@ async function adminDo(raw, b, audit) {
             if (!player || !times.includes(b.to)) return no('找不到這個人或這個時段，按「更新」再試一次');
             // KV 在別的地方剛改過，這裡最慢一分鐘才看得到：群組剛有人動過排好的名單就先等一下，免得蓋掉
             const stub = monitorStub(raw);
-            if (stub && await stub.busy(gid, b.day, Date.now() - 65e3)) return no('群組剛剛有人動過這天的名單，等一分鐘再改，免得蓋掉');
+            if (stub && (await stub.busy(gid, b.day, Date.now() - 65e3) || await stub.touchedOut((gid === 'main' ? '' : `g:${gid}:`) + noticeKey(b.day), Date.now() - 65e3))) return no('群組剛剛有人動過這天的名單，等一分鐘再改，免得蓋掉');
             const e = b.dry ? { ...env, BALL_KV: dryKV(env.BALL_KV) } : env;
             const run = () => inScope({ ...scope(), preview: !!b.dry }, () => rescheduleMoves(e, site, times, [{ player, target: b.to }], { userId: me.uid }));
             const said = await (b.day === today ? run() : inTomorrow(run));
