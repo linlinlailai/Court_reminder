@@ -18,6 +18,7 @@ const FAIL_WINDOW_MS = 15 * 60e3, FAIL_MAX = 5;            // 同一個來源 15
 const FAIL_ALL_WINDOW_MS = 60 * 60e3, FAIL_ALL_MAX = 100;  // 全部加起來一小時 100 次
 const SESSION_DAYS = 30;
 const UNDO_MS = 10 * 60e3;
+const STK_MS = 30 * 86400e3; // 傳過的貼圖記 30 天
 export const ADMIN_PW_MIN = 6; // 韋伶 12-26 選的
 // 「至少 6 個字…」：後台頁和球經私訊用同一句
 export const ADMIN_PW_RULE = `至少 ${ADMIN_PW_MIN} 個字，不能跟網站的密碼一樣`;
@@ -46,6 +47,7 @@ export class Monitor extends DurableObject {
                 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
                 CREATE TABLE IF NOT EXISTS undo (id TEXT PRIMARY KEY, at INTEGER, gid TEXT, g TEXT, t TEXT, j TEXT);
                 CREATE TABLE IF NOT EXISTS touch (k TEXT PRIMARY KEY, at INTEGER);
+                CREATE TABLE IF NOT EXISTS stk (gid TEXT, p TEXT, s TEXT, at INTEGER, PRIMARY KEY (gid, p, s));
             `);
             this.sql.exec("INSERT OR IGNORE INTO meta VALUES ('born', ?)", String(Date.now()));
         });
@@ -74,7 +76,11 @@ export class Monitor extends DurableObject {
                 } else this.putSu(s.gid, s, b.at);
             }
             this.undoClean();
-            for (const k of b.touch || []) this.sql.exec('INSERT OR REPLACE INTO touch VALUES (?, ?)', k, Date.now());
+            for (const k of b.touch || []) {
+                this.sql.exec('INSERT OR REPLACE INTO touch VALUES (?, ?)', k, Date.now());
+                if (b.out) this.sql.exec('INSERT OR REPLACE INTO touch VALUES (?, ?)', 'out ' + k, Date.now()); // 不是後台動的
+            }
+            if (b.stk && b.gid && b.gid !== 'dm') this.sql.exec('INSERT OR REPLACE INTO stk VALUES (?,?,?,?)', b.gid, b.stk.p, b.stk.s, b.at);
             for (const n of b.nt || []) this.putNt(n, b.at);
             for (const e of b.ev || []) this.putEv(e);
             for (const a of b.ai || []) this.sql.exec('INSERT INTO ai (at, uday, model, purpose, gid, uid, who, tin, tout, neu, ok, note) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
@@ -100,6 +106,9 @@ export class Monitor extends DurableObject {
         return id;
     }
     async alarm() { this.undoClean(); }
+    async touchedOut(k, since) { return this.all('SELECT 1 FROM touch WHERE k = ? AND at > ?', 'out ' + k, since).length > 0; }
+    // 最近傳過的貼圖（只有哪一張、哪一團）
+    async stickersSeen() { return this.all('SELECT * FROM stk WHERE at > ? ORDER BY at DESC LIMIT 60', Date.now() - STK_MS); }
     // 存下來之後又被動過的鑰匙；報名的那天，排好的名單被動過也算
     touched(u) {
         const ks = new Set();
@@ -135,6 +144,7 @@ export class Monitor extends DurableObject {
         this.sql.exec('DELETE FROM kvu WHERE uday < ?', old);
         this.sql.exec('DELETE FROM err WHERE at < ?', Date.now() - ERR_KEEP_DAYS * 86400e3);
         this.sql.exec('DELETE FROM sess WHERE exp < ?', Date.now());
+        this.sql.exec('DELETE FROM stk WHERE at < ?', Date.now() - STK_MS);
         this.sql.exec('DELETE FROM fail WHERE since < ?', Date.now() - FAIL_ALL_WINDOW_MS);
         this.setMeta('purged', today);
     }
@@ -511,6 +521,17 @@ const VIEWS = {
         const [infos, ai, mainGid, main] = await Promise.all([Promise.all(live.map(g => groupInfo(env, d, g))), d.kvGetJson(env, 'line_ai_chats', {}), env.BALL_KV.get('line_main_group'), d.kvGetJson(env, 'group_config', null)]);
         return { now: Date.now(), groups: st.groups.map(x => ({ key: x.key, name: x.name })), dupPush: !(main && main.dupPush === false), dm: Object.keys(ai).filter(k => ai[k] && /^U/.test(k)).length,
             list: infos.map(gi => ({ key: gi.key, name: gi.name, ai: !!ai[gi.gid === 'main' ? mainGid : gi.gid], short: gi.short, dupSay: gi.dupSay })) };
+    },
+    // 哪些貼圖算 +1：各團自己一份；再加上最近傳過、哪一團都沒設定的
+    async stickers({ env, d, st, stub }) {
+        const live = st.groups.filter(g => !g.left), map = new Map(), id = (p, s) => p + '/' + s;
+        const of = (p, s) => map.get(id(p, s)) || map.set(id(p, s), { p, s, n: {}, seen: [] }).get(id(p, s));
+        const lists = await Promise.all(live.map(g => d.kvGetJson(env, (g.gid === 'main' ? '' : 'g:' + g.gid + ':') + 'line_stickers', [])));
+        live.forEach((g, i) => { for (const x of lists[i]) if (x && x.stickerId) of(String(x.packageId || ''), String(x.stickerId)).n[g.key] = x.count || 1; });
+        const set = [...map.keys()];
+        for (const x of await stub.stickersSeen()) { const g = live.find(y => y.gid === x.gid); if (g && !set.includes(id(x.p, x.s))) of(x.p, x.s).seen.push(g.key); }
+        const all = [...map.values()];
+        return { now: Date.now(), groups: st.groups.map(x => ({ key: x.key, name: x.name })), live: live.map(g => ({ key: g.key, name: g.name })), on: all.filter(x => !x.seen.length), seen: all.filter(x => x.seen.length).slice(0, 12) };
     },
     // 預覽生通知：只算給韋伶看，不存、不記點；身分證末三碼不顯示
     async preview({ env, d, q }) {

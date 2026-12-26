@@ -204,6 +204,15 @@ dialog .nt{font-size:15px;line-height:1.5;white-space:pre-line;overflow-wrap:any
 .pr:first-child{border-top:0}
 .pr .pic{width:44px;height:44px;border-radius:22px;background:var(--soft);display:flex;align-items:center;justify-content:center;font-weight:800;overflow:hidden}
 .pr .pic img{width:100%;height:100%;object-fit:cover}
+.sk{display:grid;grid-template-columns:96px 1fr;gap:12px;align-items:center;padding:14px 0;border-top:2px dotted var(--line)}
+.sk:first-child{border-top:0}
+.si{width:96px;min-height:96px;border-radius:20px;background:var(--soft);display:flex;align-items:center;justify-content:center;text-align:center;overflow:hidden}
+.si img{width:88px;height:88px;object-fit:contain}
+.sg{display:grid;gap:6px;min-width:0}
+.sg label{display:grid;grid-template-columns:1fr 96px;gap:8px;align-items:center;min-width:0}
+.sg label span{min-width:0;overflow-wrap:anywhere;font-weight:700}
+.sg select{width:100%;min-height:46px;border:2px solid var(--line);border-radius:18px;background:var(--card);padding:0 10px;font-size:16px}
+.sb{display:block;width:120px;height:120px;object-fit:contain;margin:0 auto 8px}
 .pr select,.pr .btn{grid-column:2}
 .pr .btn{justify-self:start}
 .stick{position:sticky;bottom:calc(74px + env(safe-area-inset-bottom,0px));padding:8px 0 10px;background:var(--card);z-index:3}
@@ -372,6 +381,8 @@ const linkRows = (g, i) => '<div class="ln">' + [['site', '打開網站'], ['set
 const nap = t => '<div class="empty nap">' + mascot('nap') + '<span>' + t + '</span></div>';
 // 每個 h2 和它下面的東西收進同一張圓角卡片
 const undoWord = m => m.s === 'ignored' ? '改回沒配對' : '取消配對';
+// 預覽頁用的假貼圖
+const skDemo = s => 'data:image/svg+xml,' + encodeURIComponent(mascot(['happy', 'work', 'wait', 'nap'][s % 4], ['racket', 'flag', 'zz', 'list'][s % 4]).replace('<svg', '<svg xmlns="http://www.w3.org/2000/svg"'));
 function cards() {
     let box = null;
     for (const n of [...$('v').childNodes]) {
@@ -438,7 +449,7 @@ const VIEW = {
             const on = d.groups.filter(g => !g.days[day].noGame && g.days[day].n >= d.need);
             head(tot ? word + ' ' + tot + ' 人報名，' + (on.length ? on.length + ' 團成團' : '還沒有團成團') : word + '還沒有人報名', mdw(day) + '，' + d.groups.length + ' 個球團', on.length ? 'happy' : tot ? 'wait' : 'nap', on.length ? 'racket' : tot ? 'flag' : 'zz');
             let o = seg('sd', ['今天 ' + md(d.today), '明天 ' + md(d.tmr)], st.day);
-            o += '<a class="lk y" href="#switches">所有球團的開關</a>';
+            o += '<a class="lk y" href="#switches">所有球團的開關</a><a class="lk y" href="#stickers">哪些貼圖算 +1</a>';
             for (const x of d.dup.filter(x => x.day === day)) o += '<p class="alert"><b>同一張卡排了兩團：</b>' + h(x.name) + '（' + h(x.card) + '），在' + x.g.map(k => h(gname(k))).join('和') + '</p>';
             if (d.stale) o += '<p class="alert">這次沒能跟球經的資料對帳，數字可能少了剛剛的變動。</p>';
             for (const g of d.groups) {
@@ -556,9 +567,36 @@ const VIEW = {
             const T = [['ai', 'AI 小幫手', g => g.ai], ['short', '喊缺人', g => g.short], ['dup', '撞卡提醒', g => g.dupSay]];
             $('v').innerHTML = d.list.map((g, i) => '<h2>' + h(g.name) + '</h2><div class="tri">' + T.map(t => '<button type="button" role="switch" data-i="' + i + '" data-f="' + t[0] + '" aria-label="' + h(g.name) + '，' + t[1] + '" aria-checked="' + t[2](g) + '">' + t[1] + '<i></i><small>' + (t[2](g) ? '開著' : '關著') + '</small></button>').join('') + '</div>').join('') +
                 '<h2>私訊</h2><div>' + sw('dp', '撞卡時私訊我', d.dupPush, '同一張卡同一天排在兩團，球經私訊你是哪幾團') + '</div><a class="lk" href="#dmai">個人私訊 AI，' + (d.dm ? d.dm + ' 個人開著' : '都關著') + '</a>' +
+                '<h2>貼圖</h2><a class="lk" href="#stickers">哪些貼圖算 +1</a>' +
                 '<h2>這些是做什麼的</h2><p><b>AI 小幫手：</b>看不懂的話會請 AI 幫忙，也會聊天。</p><p><b>喊缺人：</b>有人 +1 或取消後差一位，球經就在回覆裡喊。</p><p><b>撞卡提醒：</b>同一張卡今天在別團也排了，就在那個群組說一聲。</p>';
             $('v').querySelectorAll('[data-f]').forEach(b => { b.onclick = () => FLIP[b.dataset.f](d.list[Number(b.dataset.i)]); });
             $('dp').onclick = () => FLIP.push(d);
+        },
+    },
+    stickers: {
+        load: () => ['stickers'],
+        draw() {
+            const d = data, all = d.on.concat(d.seen);
+            head(d.on.length ? d.on.length + ' 張貼圖算報名' : '還沒有貼圖算報名', '傳這些貼圖就等於打 +1，每一團分開設', d.on.length ? 'happy' : 'wait', 'flag');
+            const card = (x, i) => '<div class="sk"><span class="si"><img src="' + h(demo ? skDemo(x.s) : 'https://stickershop.line-scdn.net/stickershop/v1/sticker/' + x.s + '/android/sticker.png') + '" alt="貼圖" loading="lazy"><small hidden>圖片載不出來<br>編號 ' + h(x.s) + '</small></span><div class="sg">' +
+                (x.seen.length ? '<small>' + x.seen.map(k => h(gname(k))).join('、') + ' 傳過</small>' : '') +
+                d.live.map(g => '<label><span>' + h(g.name) + '</span><select data-i="' + i + '" data-g="' + h(g.key) + '">' + ['不算', '+1', '+2', '+3', '+4', '+5'].map((t, n) => '<option value="' + n + '"' + (n === (x.n[g.key] || 0) ? ' selected' : '') + '>' + t + '</option>').join('') + '</select></label>').join('') + '</div></div>';
+            $('v').innerHTML = (d.on.length ? '<div class="card">' + d.on.map((x, i) => card(x, i)).join('') + '</div>' : '') +
+                (d.seen.length ? '<h2>最近傳過，還沒設定的</h2><p class="sub">選 +1 就開始算。只記哪一張貼圖、哪一團傳過，不記是誰。</p><div>' + d.seen.map((x, i) => card(x, d.on.length + i)).join('') + '</div>' : '') +
+                '<h2>想加新的貼圖</h2><p>先在群組傳一次那張貼圖，再回來按「更新」，就會出現在這頁。</p><p>也可以在群組長按那張貼圖，按「回覆」，打「算+1」。不要了就回覆「取消貼圖」。</p>';
+            // 圖片載不出來就換成編號，不影響設定
+            $('v').querySelectorAll('.si img').forEach(m => { const bad = () => { m.hidden = true; m.nextElementSibling.hidden = false; }; m.onerror = bad; if (m.complete && !m.naturalWidth) bad(); });
+            $('v').querySelectorAll('.sk select').forEach(s => {
+                const x = all[Number(s.dataset.i)], g = d.live.find(y => y.key === s.dataset.g), was = s.value;
+                s.onchange = () => {
+                    const n = Number(s.value);
+                    s.value = was;
+                    ask({ title: n ? '這張貼圖在' + g.name + '算 +' + n + '？' : '這張貼圖在' + g.name + '不算報名？', html: '<img class="sb" alt="" src="' + h(s.closest('.sk').querySelector('img').src) + '">',
+                        body: !n ? '以後在這團傳這張，球經不會當成報名。已經報名的不會取消。' : n === 1 ? '以後在這團傳這張，就等於打 +1。之前傳過的不會補報名。' : '以後在這團傳這張，就等於打 +' + n + '，球經會問另外 ' + (n - 1) + ' 位是誰。之前傳過的不會補報名。',
+                        yes: n ? '對，算 +' + n : '不算', no: '先不要', run: () => post({ act: 'sticker', g: g.key, p: x.p, s: x.s, n }) });
+                    const im = $('dx').querySelector('img'); if (im) { im.onerror = () => { im.hidden = true; }; }
+                };
+            });
         },
     },
     dmai: {
@@ -758,7 +796,7 @@ async function load(fresh, quiet) {
         if (!data) { head('讀不到資料', '', 'oops'); $('v').innerHTML = '<p class="alert">' + h(e.message) + '。按「更新」再試一次。</p>'; }
     }
 }
-const PARENT = { person: 'people', switches: 'groups', manage: 'groups', pair: 'groups', memory: 'ai', dmai: 'ai' }, UPTEXT = { person: '‹ 所有人', manage: '‹ 所有球團', switches: '‹ 所有球團', pair: '‹ 所有球團', memory: '‹ AI', dmai: '‹ AI' };
+const PARENT = { person: 'people', switches: 'groups', stickers: 'groups', manage: 'groups', pair: 'groups', memory: 'ai', dmai: 'ai' }, UPTEXT = { person: '‹ 所有人', manage: '‹ 所有球團', switches: '‹ 所有球團', stickers: '‹ 所有球團', pair: '‹ 所有球團', memory: '‹ AI', dmai: '‹ AI' };
 const opened = () => [...document.querySelectorAll('#v details')].map(x => x.open);
 function route() {
     if (cur >= 0 && data) snaps.set(cur, { st: JSON.parse(JSON.stringify(st)), y: window.scrollY, open: opened(), data });

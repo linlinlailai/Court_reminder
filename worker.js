@@ -6,7 +6,7 @@ export { Monitor };
 /**
  * Cloudflare Worker - 台元健身中心會員查詢代理
  * 部署：main 有新的 worker.js，Cloudflare Workers Builds 會自動部署（設定在 wrangler.toml；這個檔會載入 monitor.js、monitor_page.js）
- * 後台版本：2026-12-27 復原、配對頁標出不在群組的人、取消配對按鈕、丹尼斯配對清單只列群組裡的人、備份、球團連結、可愛風、返回上一頁、直接操作、AI 記憶、各種開關、預覽、LINE 配對（Cloudflare 可能只看這個檔有沒有動，改 monitor*.js 時這行也要改）
+ * 後台版本：2026-12-27 貼圖頁、復原、配對頁標出不在群組的人、取消配對按鈕、丹尼斯配對清單只列群組裡的人、備份、球團連結、可愛風、返回上一頁、直接操作、AI 記憶、各種開關、預覽、LINE 配對（Cloudflare 可能只看這個檔有沒有動，改 monitor*.js 時這行也要改）
  * 
  * 部署：Cloudflare Worker → Edit code → 貼上 → Deploy
  */
@@ -1551,7 +1551,7 @@ function newAudit(event) {
 // === 後台的「復原」 ===
 // 後台每改一次，就把動到的資料改之前、改之後的樣子放在 Monitor 10 分鐘。這些資料後來又被別人（群組、網站、後台自己）改過就不給復原，免得蓋掉。
 // 誰改過看 Monitor 記的（touch），不看 KV，因為 KV 在別的地方會慢一分鐘
-const UNDO_KEY_RE = /^(?:g:[^:]+:)?(?:line_signup:|line_notice:|line_nogame:|line_ai_mem:|line_heads:|(?:ban_records|roster|group_config|line_members|line_unknown|line_ignored|line_pending_names|line_pair_manual|line_extra_players|line_ai_chats|line_nick_edits)$)/;
+const UNDO_KEY_RE = /^(?:g:[^:]+:)?(?:line_signup:|line_notice:|line_nogame:|line_ai_mem:|line_heads:|(?:ban_records|roster|group_config|line_members|line_unknown|line_ignored|line_pending_names|line_pair_manual|line_extra_players|line_ai_chats|line_nick_edits|line_stickers)$)/;
 function undoKV(kv, rec) {
     const before = async k => {
         if (!UNDO_KEY_RE.test(k) || rec.before.has(k)) return;
@@ -1568,7 +1568,7 @@ function undoKV(kv, rec) {
         delete: async k => { await before(k); await kv.delete(k); if (rec.before.has(k)) rec.after.set(k, null); },
     };
 }
-const UNDO_WHAT = [[/line_notice:|line_heads:/, '排好的名單'], [/line_nogame:/, '成團的狀態'], [/line_signup:/, '這個報名'], [/ban_records$/, '記點'], [/roster$|line_extra_players$|line_nick_edits$/, '球員名單'], [/line_ai_mem:/, 'AI 記憶'], [/line_ai_chats$/, 'AI 的開關'], [/group_config$/, '這團的設定']];
+const UNDO_WHAT = [[/line_notice:|line_heads:/, '排好的名單'], [/line_nogame:/, '成團的狀態'], [/line_signup:/, '這個報名'], [/ban_records$/, '記點'], [/roster$|line_extra_players$|line_nick_edits$/, '球員名單'], [/line_ai_mem:/, 'AI 記憶'], [/line_ai_chats$/, 'AI 的開關'], [/line_stickers$/, '這團的貼圖'], [/group_config$/, '這團的設定']];
 const undoWhat = k => (UNDO_WHAT.find(x => x[0].test(k)) || [0, 'LINE 配對'])[1];
 async function adminUndo(raw, id, audit) {
     const no = text => ({ ok: false, text });
@@ -1664,7 +1664,7 @@ async function auditFlush(rawEnv, a) {
     try {
         const stub = monitorStub(rawEnv);
         if (!stub || !(a.kv.w || a.kv.d || a.kv.l || a.ai.length || a.err.length || a.ops.length)) return;
-        const pack = { at: a.at, gid: a.gid, kv: a.kv, err: a.err, su: [], nt: [], ev: [], ai: [], touch: [...a.wrote].filter(k => UNDO_KEY_RE.test(k)) };
+        const pack = { at: a.at, gid: a.gid, kv: a.kv, err: a.err, su: [], nt: [], ev: [], ai: [], touch: [...a.wrote].filter(k => UNDO_KEY_RE.test(k)), out: !a.admin, stk: a.stk };
         try { await auditDiff(rawEnv, a, pack); } catch (e) { pack.err.push({ place: 'monitor', msg: String(e && e.message).slice(0, 160) }); }
         await stub.log(pack);
     } catch (e) { console.log('monitor log failed', e && e.message); }
@@ -1957,6 +1957,21 @@ async function adminDo(raw, b, audit) {
         await setGroupFlag(raw, b.g, 'dupSay', on);
         audit.extra.push({ gid, act: 'set', d: { t: `${on ? '打開' : '關掉'}撞卡時在群組說` } });
         return { ok: true, text: `撞卡時${on ? '會' : '不會'}在這個群組說，最慢一分鐘後生效` };
+    }
+    // 哪張貼圖在這團算 +幾（0 = 不算）。跟在群組回覆「算+1」「取消貼圖」存在同一個地方，各團分開
+    if (b.act === 'sticker') {
+        const n = Number(b.n), id = { packageId: String(b.p || ''), stickerId: String(b.s || '') };
+        if (!/^\d{1,20}$/.test(id.stickerId) || !/^\d{0,20}$/.test(id.packageId) || ![0, 1, 2, 3, 4, 5].includes(n)) return no('沒有選到貼圖，按「更新」再試一次');
+        // KV 最慢一分鐘才看得到別的地方剛改的：群組剛有人設過貼圖就等一下，免得把那一張蓋掉
+        const stub = monitorStub(raw), key = (gid === 'main' ? '' : `g:${gid}:`) + KV_STICKERS;
+        if (stub && await stub.touchedOut(key, Date.now() - 65e3)) return no('群組剛剛有人設過貼圖，等一分鐘再改，免得蓋掉');
+        const list = await kvGetJson(env, KV_STICKERS, []), same = s => String(s.packageId || '') === id.packageId && String(s.stickerId) === id.stickerId;
+        const old = list.find(same), was = old ? old.count || 1 : 0;
+        if (was === n) return no(n ? `這張貼圖在這團本來就算 +${n}` : '這張貼圖在這團本來就不算');
+        await kvPutJson(env, KV_STICKERS, n ? (old ? list : [...list, id]).map(s => same(s) ? { packageId: s.packageId, stickerId: s.stickerId, ...(n > 1 ? { count: n } : {}) } : s) : list.filter(s => !same(s)));
+        if (!n) audit.stk = { p: id.packageId, s: id.stickerId }; // 關掉的還留在「最近傳過」，想開再開
+        audit.extra.push({ gid, act: 'set', d: { t: n ? `把一張貼圖設成算 +${n}` : '把一張貼圖設成不算報名' } });
+        return { ok: true, text: `${n ? `設好了，這張貼圖在這團算 +${n}` : '設好了，這張貼圖在這團不算報名'}，最慢一分鐘後生效` };
     }
     if (b.act === 'pair') {
         return await inScope(await buildScope(raw, env), async () => {
@@ -3503,6 +3518,9 @@ async function handleLineEventCore(env, event) {
             const res = await addSignup(env, { userId, groupId, msgId: msg.id, via: 'sticker' });
             return joinLines(signupConfirm(res), await unbanSelfHead(env, userId), await whoAskLine(env, userId, res));
         }
+        // 後台「貼圖」頁列得出最近傳過、還沒設定的：只記哪一張、哪一團，不記誰傳的（存在 Monitor，不用 KV）
+        const a = auditStore.getStore();
+        if (a && groupId && env.SCOPE !== 'group' && msg.stickerId) a.stk = { p: String(msg.packageId || ''), s: String(msg.stickerId) };
         return null;
     }
     if (msg.type !== 'text') return null;
