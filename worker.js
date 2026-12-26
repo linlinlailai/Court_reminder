@@ -6,7 +6,7 @@ export { Monitor };
 /**
  * Cloudflare Worker - 台元健身中心會員查詢代理
  * 部署：main 有新的 worker.js，Cloudflare Workers Builds 會自動部署（設定在 wrangler.toml；這個檔會載入 monitor.js、monitor_page.js）
- * 後台版本：2026-12-27 設定頁不蓋掉新名單、小學妹會動、管名單、球團名字跟著 LINE、刪時間軸紀錄、貼圖頁、復原、配對頁標出不在群組的人、取消配對按鈕、丹尼斯配對清單只列群組裡的人、備份、球團連結、可愛風、返回上一頁、直接操作、AI 記憶、各種開關、預覽、LINE 配對（Cloudflare 可能只看這個檔有沒有動，改 monitor*.js 時這行也要改）
+ * 後台版本：2026-12-27 記點和不成團、設定頁不蓋掉新名單、小學妹會動、管名單、球團名字跟著 LINE、刪時間軸紀錄、貼圖頁、復原、配對頁標出不在群組的人、取消配對按鈕、丹尼斯配對清單只列群組裡的人、備份、球團連結、可愛風、返回上一頁、直接操作、AI 記憶、各種開關、預覽、LINE 配對（Cloudflare 可能只看這個檔有沒有動，改 monitor*.js 時這行也要改）
  * 
  * 部署：Cloudflare Worker → Edit code → 貼上 → Deploy
  */
@@ -2047,6 +2047,36 @@ async function adminDo(raw, b, audit) {
         await setGroupFlag(raw, b.g, 'dupSay', on);
         audit.extra.push({ gid, act: 'set', d: { t: `${on ? '打開' : '關掉'}撞卡時在群組說` } });
         return { ok: true, text: `撞卡時${on ? '會' : '不會'}在這個群組說，最慢一分鐘後生效` };
+    }
+    // 記點、取消記點、不成團、恢復成團：用群組打字那一套（handleLineCommand、setNoGame）
+    if (['ban', 'unban', 'nogame'].includes(b.act)) {
+        const stub = monitorStub(raw), pre = gid === 'main' ? '' : `g:${gid}:`, today = taipeiToday();
+        for (const k of [BAN_RECORDS_KV_KEY, ...(b.act === 'nogame' ? [noticeKey(today), noGameKey(today)] : [])]) if (stub && await stub.touchedOut(pre + k, Date.now() - 65e3)) return no('群組剛剛有人記點或改名單，等一分鐘再按，免得蓋掉');
+        return await inScope(await buildScope(raw, env), async () => {
+            if (gid === 'main') EXTRA_PLAYERS = await kvGetJson(raw, KV_EXTRA_PLAYERS, []).catch(() => []);
+            if (b.act === 'nogame') {
+                if (b.day !== today) return no('已經換一天了，按「更新」再看一次');
+                const on = b.on === true;
+                if (!!(await kvGetJson(env, noGameKey(today), null)) === on) return no(on ? '今天已經是不成團了' : '今天本來就沒有標不成團');
+                const r = await setNoGame(env, on, '後台');
+                audit.what = on ? '今天不成團' : '今天恢復成團';
+                return { ok: true, text: on ? `今天標成不成團了${r.removed.length ? `，已取消人頭卡記點：${r.removed.join('、')}` : '，人頭卡今天不會記點'}` : `今天恢復成團了${r.rebanned.length ? `，人頭卡重新記點：${r.rebanned.map(shortName).join('、')}` : ''}` };
+            }
+            const card = String(b.card || '').toUpperCase(), day = b.day || today;
+            if (!CARD_ONLY_RE.test(card)) return no('沒有選到人');
+            const mine = (await loadBanRecords(env)).some(r => cardOf(r.playerId) === card && r.availDate > today);
+            if (b.act === 'unban') {
+                if (!mine) return no('這張卡現在沒有在禁用，按「更新」再看一次');
+            } else {
+                if (mine) return no('這張卡已經在禁用中了');
+                if (!(await loadSitePlayers()).some(p => cardOf(p.id) === card)) return no('名單上找不到這個人，按「更新」再試一次');
+                if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || day > today || addDays(day, cfg().banDays) <= today) return no(`日期要在今天和前 ${cfg().banDays - 1} 天之間，再早的已經可以用了`);
+            }
+            const said = await handleLineCommand(env, b.act === 'unban' ? `取消記點 ${card}` : `記點 ${card} ${Number(day.slice(5, 7))}/${Number(day.slice(8))}`);
+            const done = (await loadBanRecords(env)).some(r => cardOf(r.playerId) === card && r.availDate > today) === (b.act === 'ban');
+            audit.what = String(said || '').split('\n')[0].replace(/，設成禁用：/, '：').replace(/^已/, '');
+            return { ok: b.act === 'unban' || done, text: `${said || '沒有做完，按「更新」再看一次'}${b.act === 'unban' && !done ? '\n這張卡還有另一筆記點，要再取消一次' : ''}` };
+        });
     }
     // 名單：加人；改名字、綽號、卡號
     if (b.act === 'addplayer' || b.act === 'player') {

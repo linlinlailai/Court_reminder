@@ -478,7 +478,7 @@ async function groupInfo(env, d, g, withTimes = false) {
         const gone = g.gid === 'main' ? await d.kvGetJson(env, 'line_elsewhere', {}) : {}; // LINE 說不在丹尼斯群組的人，規則在 groupUserIds
         const c = sc.cfg;
         const byCard = new Map(players.map(p => [d.cardOf(p.id), p]));
-        return { ...g, short: c.shortCall === true, dupSay: c.dupSay !== false, name: g.gid === 'main' ? g.name : c.groupName || g.name, players, byCard, members, bans, headSlot: c.headCardSlot, times: withTimes ? await d.loadTimes() : null,
+        return { ...g, short: c.shortCall === true, dupSay: c.dupSay !== false, banDays: c.banDays, name: g.gid === 'main' ? g.name : c.groupName || g.name, players, byCard, members, bans, headSlot: c.headCardSlot, times: withTimes ? await d.loadTimes() : null,
             unknown: Object.keys(unknown).filter(u => !members[u] && !ignored[u] && !gone[u]).map(u => ({ key: uidKey(u), name: unknown[u] })) };
     });
 }
@@ -540,7 +540,8 @@ const VIEWS = {
         if (!g) return { ...base, group: null };
         const [rows, gi, ai, mainGid] = await Promise.all([stub.days(null, [today, tmr]), groupInfo(env, d, g, true), d.kvGetJson(env, 'line_ai_chats', {}), env.BALL_KV.get('line_main_group')]);
         const ban = new Map(gi.bans.filter(b => b.availDate > today).map(b => [d.cardOf(b.playerId), b.availDate]));
-        return { ...base, group: { key: g.key, name: gi.name, line: g.line && g.line !== gi.name ? g.line : undefined, ai: !!ai[g.gid === 'main' ? mainGid : g.gid], short: gi.short, dupSay: gi.dupSay, unpaired: gi.unknown.length, times: gi.times, days: { [today]: dayView(gi, today, rows, d), [tmr]: dayView(gi, tmr, rows, d) },
+        return { ...base, group: { key: g.key, name: gi.name, line: g.line && g.line !== gi.name ? g.line : undefined, ai: !!ai[g.gid === 'main' ? mainGid : g.gid], short: gi.short, dupSay: gi.dupSay, unpaired: gi.unknown.length, times: gi.times, bd: gi.banDays,
+            bans: [...new Map(gi.bans.filter(b => b.availDate > today).sort((a, b) => (a.availDate < b.availDate ? -1 : 1)).map(b => [d.cardOf(b.playerId), b])).entries()].map(([c, b]) => ({ c, n: labelIn(gi, c, d.shortName(b.playerLabel || ''), d), from: b.banDate, to: b.availDate, auto: b.source === 'notice' ? 1 : 0 })), days: { [today]: dayView(gi, today, rows, d), [tmr]: dayView(gi, tmr, rows, d) },
             players: gi.players.map(p => ({ c: d.cardOf(p.id), n: d.shortName(p.label), q: [p.label, (p.nicks || []).join(' '), String(p.id).slice(7).replace(/\d+$/, '')].join(' '), h: p.headCard ? 1 : 0, b: ban.get(d.cardOf(p.id)) })) } };
     },
     // 所有開關：每一團一列

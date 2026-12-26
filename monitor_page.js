@@ -89,7 +89,7 @@ details[open] summary::after{transform:rotate(-135deg);margin-bottom:-4px}
 .row:first-child,h2+.row{border-top:0}
 .row time{flex:none;width:46px;color:var(--dim);font-variant-numeric:tabular-nums;font-size:14px}
 .row .m{flex:1;overflow-wrap:anywhere}
-.fm label{display:block;margin-top:12px;font-weight:700}.fm input{width:100%;min-height:48px;margin-top:4px;border:2px solid var(--line);border-radius:18px;background:var(--card);color:inherit;padding:0 14px;font-size:16px;font-weight:400}.fm small{display:block;font-weight:400;color:var(--dim);font-size:14px}
+.fm label{display:block;margin-top:12px;font-weight:700}.fm input,.fm select{width:100%;min-height:48px;margin-top:4px;border:2px solid var(--line);border-radius:18px;background:var(--card);color:inherit;padding:0 14px;font-size:16px;font-weight:400}.fm small{display:block;font-weight:400;color:var(--dim);font-size:14px}
 .row small,.sub{color:var(--dim);font-size:14px}
 .sub{margin:10px 0}
 .row .e{flex:none;max-width:38%;text-align:right;font-size:14px;color:var(--dim)}
@@ -492,6 +492,9 @@ const VIEW = {
             o += '<p class="sub">' + (x.slots.length ? '新報名的人還沒排時段、取消的人也還留在排好的名單上，要在群組打「生' + (st.day ? '明天' : '') + '通知」才會更新。' : '還沒生通知，所以還不能改時間。') + '</p>';
             o += '<button class="btn" type="button" id="mp" style="width:100%">預覽' + word + '的生通知</button>';
             o += '<h2>幫人報名</h2>' + (free.length ? '<p class="sub">點名字，可以一次選好幾位。</p><div class="f" style="margin-top:8px"><input class="all" id="mq" type="search" placeholder="找名字或卡號" aria-label="找名字或卡號" value="' + h(st.mq) + '"></div><div class="ch" id="mc"></div><div class="stick" id="ms"><button class="btn go" type="button" id="mu"></button></div>' : '<p class="empty">' + (g.players.length ? '名單上的人都報名了。' : '這一團還沒有球員名單，先到那一團的設定頁加球員。') + '</p>');
+            o += '<h2>記點</h2>' + (g.bans.length ? '<div>' + g.bans.map((b, i) => '<div class="mr"><span class="m"><b>' + h(b.n) + '</b><small>' + md(b.from) + ' 記的' + (b.auto ? '（自動）' : '') + '，' + md(b.to) + ' 可再用</small></span><button class="btn" type="button" data-ub="' + i + '" aria-label="取消 ' + h(b.n) + ' 的記點">取消記點</button></div>').join('') + '</div>' : '<p class="empty">現在沒有人的卡在禁用。</p>') +
+                (g.players.length ? '<button class="btn" type="button" id="bn" style="width:100%;margin-top:12px">幫人記點</button>' : '');
+            if (!st.day) o += '<h2>今天成不成團</h2><p class="sub">' + (x.noGame ? '現在標成不成團，人頭卡今天不記點。' : '人不夠就標不成團，人頭卡今天就不記點。') + '</p><button class="btn' + (x.noGame ? ' go' : '') + '" type="button" id="ng" style="width:100%">' + (x.noGame ? '恢復成團' : '今天不成團') + '</button>';
             o += '<a class="lk" href="#l-' + h(g.key) + '">LINE 配對' + (g.unpaired ? '，' + g.unpaired + ' 個還沒配' : '') + '</a>';
             o += '<a class="lk" href="#r-' + h(g.key) + '">球員名單：加人、改綽號、改卡號</a>';
             o += '<h2>這一團的開關</h2><div>' + sw('ma', 'AI 小幫手', g.ai, '看不懂的話會請 AI 幫忙，也會聊天') + sw('mh', '喊缺人', g.short, '有人 +1 或取消後差一位，球經就在回覆裡喊，例如「缺一就成團」') + sw('mz', '撞卡提醒', g.dupSay, '同一張卡今天在別團也排了，就在這個群組說一聲') + '</div>' +
@@ -513,6 +516,12 @@ const VIEW = {
                     ask({ title: '這樣改可以嗎？', body: p.text, yes: '確定改', no: '不改', run: () => send(b.dataset.t, false) });
                 }; });
             });
+            $('v').querySelectorAll('[data-ub]').forEach(e => { const b = g.bans[Number(e.dataset.ub)]; e.onclick = () => ask({ title: '取消 ' + b.n + ' 的記點？', body: g.name + '，' + md(b.from) + ' 記的。取消後這張卡馬上可以再排。', yes: '取消記點', no: '留著', run: () => post({ act: 'unban', g: g.key, card: b.c }) }); });
+            if ($('bn')) $('bn').onclick = () => {
+                const ok = g.players.filter(p => !g.bans.some(b => b.c === p.c));
+                ask({ title: '幫誰記點？', body: g.name + '，記點那天起 ' + g.bd + ' 天後可再用。', html: '<div class="fm"><label>誰的卡<select id="bw"><option value="">選一個人</option>' + ok.map(p => '<option value="' + h(p.c) + '">' + h(p.n) + (p.h ? '（人頭卡）' : '') + '</option>').join('') + '</select></label><label>哪一天<input id="bd" type="date" value="' + d.today + '" max="' + d.today + '"></label></div>', yes: '記點', no: '先不要', run: () => $('bw').value ? post({ act: 'ban', g: g.key, card: $('bw').value, day: $('bd').value }) : Promise.resolve({ ok: false, text: '先選一個人' }) });
+            };
+            if ($('ng')) $('ng').onclick = () => ask({ title: x.noGame ? '今天恢復成團？' : '今天不成團？', body: g.name + '，' + mdw(day) + (x.noGame ? '\n排好的人頭卡會重新記點。' : '\n人頭卡今天的記點會取消，之後生通知也不會記。報名的人都留著。') + '\n群組不會收到訊息。', yes: x.noGame ? '恢復成團' : '不成團', no: '先不要', run: () => post({ act: 'nogame', g: g.key, day, on: !x.noGame }) });
             $('ma').onclick = () => FLIP.ai(g); $('mh').onclick = () => FLIP.short(g); $('mz').onclick = () => FLIP.dup(g);
             $('mp').onclick = async () => {
                 const b = $('mp'); b.disabled = true;
