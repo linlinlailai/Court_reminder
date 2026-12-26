@@ -1819,7 +1819,8 @@ async function adminAct(env, b) {
         const gone = rows.filter(([k, was, now]) => /line_signup:/.test(k) && was && !now).map(([, was]) => (was.m.label ? shortName(was.m.label) : was.m.displayName || was.m.rawName || '這個人'));
         const word = b.day === taipeiToday() ? '今天' : '明天';
         const t = b.act === 'off' ? `取消 ${[...new Set(gone)].join('、')} ${word}的報名` : audit.what || (audit.extra[0] && audit.extra[0].d.t) || res.text;
-        try { res = { ...res, undo: await stub.undoAdd({ gid: audit.gid, g: b.g || null, t: String(t).split('\n')[0].slice(0, 80), rows }) }; } catch (e) { /* 存不了就只是不能復原 */ }
+        const undoText = String(t).split('\n')[0].slice(0, 80);
+        try { res = { ...res, undo: await stub.undoAdd({ gid: audit.gid, g: b.g || null, t: undoText, rows }), undoText }; } catch (e) { /* 存不了就只是不能復原 */ }
     }
     return res;
 }

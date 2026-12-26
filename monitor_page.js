@@ -296,11 +296,11 @@ async function post(b) {
     const j = await r.json().catch(() => ({}));
     return r.ok ? j : { ok: false, text: j.error || '沒有做完，按「更新」看現在的樣子再試' };
 }
-function toast(t, id) { $('tm').textContent = t || ''; $('toast').hidden = !t; $('tu').hidden = !id; $('tu').onclick = () => undo(id, String(t).split('\n')[0]); }
+function toast(t, id, what) { $('tm').textContent = t || ''; $('toast').hidden = !t; $('tu').hidden = !id; $('tu').onclick = () => undo(id, what); }
 // 復原剛剛改的那一步。後來有人動過同一份資料，伺服器會說不行
 const undo = (id, t) => ask({ title: '復原這一步？', body: t, yes: '復原', no: '不用', run: () => post({ act: 'undo', id }) });
 // 改完：其他頁留著的資料都算舊的，這一頁重新讀
-async function changed(t, id) { toast(t, id); for (const s of snaps.values()) s.old = true; await load(false, true); }
+async function changed(t, id, what) { toast(t, id, what); for (const s of snaps.values()) s.old = true; await load(false, true); }
 // 確認的小視窗。run 回 { ok, text }：成功就關掉並重新讀，沒成功就把原因留在視窗裡
 function ask(o) {
     const dl = $('dlg');
@@ -314,7 +314,7 @@ function ask(o) {
         $('dgo').disabled = false; $('dno').disabled = false;
         if (!r) return;
         if (!r.ok) { $('dm').textContent = r.text; return; }
-        dl.close(); await changed(r.text, r.undo); swap();
+        dl.close(); await changed(r.text, r.undo, r.undoText); swap();
     };
     if (!dl.open) dl.showModal();
 }
