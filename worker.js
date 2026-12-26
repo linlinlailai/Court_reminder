@@ -3954,7 +3954,8 @@ async function bindAuto(env, userId, card, how) {
 
 // 第一次 +1 還不認得：問一次
 async function whoAskLine(env, userId, res) {
-    if (!scope().club || !userId || !res || res.status !== 'added') return null;
+    // 第一次報名時名單還空著、沒問到的人，之後再 +1（已經報過）也問一次
+    if (!scope().club || !userId || !res || (res.status !== 'added' && res.status !== 'already')) return null;
     if ((await kvGetJson(env, KV_MEMBERS, {}))[userId] || (await kvGetJson(env, KV_IGNORED, {}))[userId]) return null;
     if ((await kvGetJson(env, KV_PAIR_MANUAL, {}))[userId]) return null;
     if (!(await loadSitePlayers()).length) return null; // 還沒填名單，問了也對不到
@@ -3970,6 +3971,7 @@ async function whoAskLine(env, userId, res) {
 const WHO_PREFIX_RE = /^(?:我是|我叫|叫我|是|名單上是|名單上的|我在名單上是|我在名單上叫)/;
 const WHO_SUFFIX_RE = /(?:就好|就可以|就行|啦|喔|哦|唷|呦|囉|喲|耶|吧|呀|ㄛ|～|~|!|！|。|\.)+$/;
 const WHO_NOT_NAME_RE = /^(好|好的|好喔|ok|okay|謝謝|謝啦|感謝|收到|了解|知道了|嗯+|哈+|讚|對|是|沒問題|不用|晚安|早安)$/i;
+const WHO_SKIP_RE = /^(跳過|略過|先跳過|不知道|不在名單上?|沒有在名單上?|我不在名單上?|不重要|不用管我)$/;
 async function maybeWhoAnswer(env, userId, text) {
     if (!scope().club || !userId) return null;
     if (!(await env.BALL_KV.get(whoPendingKey(userId)))) return null;
@@ -3978,6 +3980,14 @@ async function maybeWhoAnswer(env, userId, text) {
     if (!raw || raw.length > 20 || /[+＋\-－?？\n]/.test(raw)) return null;
     const compact = raw.replace(/\s+/g, '');
     const prefixed = WHO_PREFIX_RE.test(compact);
+    // 剛打 +2、+3 還在等他說自己是誰
+    const plusP = await kvGetJson(env, plusPendingKey(userId), null);
+    const waiting = !!(plusP && plusP.waitWho);
+    // 不說自己是誰（跳過）、或直接打好幾個名字（那是朋友）：不問了，接著處理另外幾位
+    const skipWho = async (note) => { await env.BALL_KV.delete(whoPendingKey(userId)); return await plusAfterWho(env, userId, note); };
+    if (waiting && /^(算了|不用了?|沒有了?|取消)$/.test(compact)) return null; // 交給 +2 那邊收掉
+    if (waiting && WHO_SKIP_RE.test(compact)) return joinLines('好，先跳過～之後打「我是 名字」我就認得你', await skipWho(false));
+    if (waiting && !prefixed && raw.split(/[\s、，,。/／]+/).filter(Boolean).length > 1) { await skipWho(true); return null; }
     const name = compact.replace(WHO_PREFIX_RE, '').replace(WHO_SUFFIX_RE, '');
     if (!name || WHO_NOT_NAME_RE.test(name)) return null;
     const nameLike = /^[\p{Script=Han}]{1,6}$/u.test(name) || /^[a-z][a-z .'-]{1,11}$/i.test(name);
@@ -3991,19 +4001,29 @@ async function maybeWhoAnswer(env, userId, text) {
         if (r.cards.length === 1) { card = r.cards[0]; sound = r.sound[card] || null; }
     }
     if (!card) {
+        if (waiting && !prefixed && nameLike) {
+            // 對不到：提醒一次；再對不到就不問了，接著問另外幾位
+            if (!plusP.whoWarned) {
+                await env.BALL_KV.put(plusPendingKey(userId), JSON.stringify({ ...plusP, whoWarned: true }), { expirationTtl: PLUS_PENDING_TTL });
+                return `名單上找不到「${name}」。先回我你自己在名單上的名字；不在名單上就打「跳過」，我再問另外 ${plusP.need} 位`;
+            }
+            return joinLines(`名單上也找不到「${name}」，先跳過～之後打「我是 名字」，或請${await helperName()}在網站上配`, await skipWho(false));
+        }
         if (!prefixed || !nameLike) return null;
         await env.BALL_KV.delete(whoPendingKey(userId));
-        return `名單上找不到「${name}」，之後可以打「我是 名字」，或請${await helperName()}在網站上配`;
+        return joinLines(`名單上找不到「${name}」，之後可以打「我是 名字」，或請${await helperName()}在網站上配`, waiting ? await plusAfterWho(env, userId, false) : null);
     }
     const members = await kvGetJson(env, KV_MEMBERS, {});
     if (Object.keys(members).some(u => u !== userId && cardOf(members[u].playerId) === card)) {
+        // +2 等著問自己是誰，卻打了已經配給別人的名字：那是朋友，當成要幫他報名
+        if (waiting && !prefixed) { await skipWho(true); return null; }
         await env.BALL_KV.delete(whoPendingKey(userId));
         const pl = players.find(p => cardOf(p.id) === card);
-        return `${pl ? pl.label : name} 已經配給別的 LINE 了，要改請${await helperName()}在網站上配`;
+        return joinLines(`${pl ? pl.label : name} 已經配給別的 LINE 了，要改請${await helperName()}在網站上配`, waiting ? await plusAfterWho(env, userId, false) : null);
     }
     if (!(await bindAuto(env, userId, card, 'answer'))) return null;
     const pl = players.find(p => cardOf(p.id) === card);
-    return `好，認得你了：${pl ? pl.label : name} 🙌${sound ? `（「${name}」照讀音對到${fullNameOf(pl)}）` : ''}`;
+    return joinLines(`好，認得你了：${pl ? pl.label : name} 🙌${sound ? `（「${name}」照讀音對到${fullNameOf(pl)}）` : ''}`, waiting ? await plusAfterWho(env, userId, false) : null);
 }
 
 // 「A=冠勳\nB=裕生」→ 一行一行配對
@@ -4241,9 +4261,26 @@ function plusPendingKey(userId) { return `line_plus_pending:${userId}`; }
 async function startPlusN(env, userId, groupId, msgId, n, day, via) {
     const res = await addSignup(env, { userId, groupId, msgId, via, date: day });
     const need = n - 1;
-    await env.BALL_KV.put(plusPendingKey(userId), JSON.stringify({ need, date: day || taipeiToday(), at: Date.now() }), { expirationTtl: PLUS_PENDING_TTL });
-    const ask = pickOne(CUTE_ASK)(need) + (need > 1 ? '（用空白或頓號隔開）' : '');
-    return joinLines(signupConfirm(res), ask, day ? null : await unbanSelfHead(env, userId));
+    // 球團裡還不認得的人：先只問「你是誰」，配好再問另外幾位（兩個一起問，回「Joe」分不出是在說自己還是朋友）
+    let who = await whoAskLine(env, userId, res);
+    // 之前問過「你是誰」還沒回：也先等他回自己是誰，免得朋友的名字被當成他自己
+    if (!who && scope().club && userId && (await env.BALL_KV.get(whoPendingKey(userId))) && !(await kvGetJson(env, KV_MEMBERS, {}))[userId]) who = true;
+    // 這次問的「你是誰」跟著 +2 一起過期：15 分鐘後才回的名字分不出是自己還是朋友，就不當成自己（「我是 名字」隨時都可以）
+    if (who) await env.BALL_KV.put(whoPendingKey(userId), '1', { expirationTtl: PLUS_PENDING_TTL });
+    await env.BALL_KV.put(plusPendingKey(userId), JSON.stringify({ need, date: day || taipeiToday(), at: Date.now(), ...(who ? { waitWho: true } : {}) }), { expirationTtl: PLUS_PENDING_TTL });
+    if (who) return joinLines(signupConfirm(res), day ? null : await unbanSelfHead(env, userId), whoAskPlusLine(need));
+    return joinLines(signupConfirm(res), plusAskLine(need), day ? null : await unbanSelfHead(env, userId));
+}
+function plusAskLine(need) { return pickOne(CUTE_ASK)(need) + (need > 1 ? '（用空白或頓號隔開）' : ''); }
+function whoAskPlusLine(need) { return `我還不認得你，先回我你在名單上的名字就好 🙏 另外 ${need} 位等一下再問`; }
+// 問完「你是誰」（配好、找不到、跳過）就接著問另外幾位
+async function plusAfterWho(env, userId, note) {
+    const p = await kvGetJson(env, plusPendingKey(userId), null);
+    if (!p || !p.waitWho) return null;
+    const next = { ...p, at: Date.now(), ...(note ? { whoHint: true } : {}) };
+    delete next.waitWho; delete next.whoWarned;
+    await env.BALL_KV.put(plusPendingKey(userId), JSON.stringify(next), { expirationTtl: PLUS_PENDING_TTL });
+    return note ? null : plusAskLine(p.need);
 }
 
 // 「冠勳 宇溢 +1」「冠勳、宇溢也+1」「我跟冠勳+1」：一次幫好幾個人報名；一個名字都對不到就回 null
@@ -4258,11 +4295,12 @@ async function proxyMany(env, { userId, groupId, msgId, text, day, players }) {
     if (tokens.length < 2 || tokens.length > 10) return null;
     const py = await loadPinyin();
     const added = [], unknown = [], ambiguous = [], sounds = [];
+    let selfRes = null;
     for (let i = 0; i < tokens.length; i++) {
         const tk = tokens[i];
         if (tk === '我') {
             const res = await addSignup(env, { userId, groupId, msgId: `${msgId}-${i}`, via: 'text', date: day });
-            if (res) added.push(res);
+            if (res) { added.push(res); selfRes = res; }
             continue;
         }
         const { matches, bySound } = findPlayersByName(tk, players, py);
@@ -4284,16 +4322,27 @@ async function proxyMany(env, { userId, groupId, msgId, text, day, players }) {
     for (const r of added.filter(r => r.status === 'already')) lines.push(`${r.name}${dayWord}已經報名過了（第 ${r.pos} 位）`);
     lines.push(...sounds, ...ambiguous);
     if (unknown.length) lines.push(`「${unknown.join('、')}」不在名單上，沒有幫他報名（請打網站上的名字）`);
+    const who = selfRes ? await whoAskLine(env, userId, selfRes) : null;
+    if (who) lines.push(who);
     return lines.join('\n');
 }
 
 async function handlePlusNames(env, userId, groupId, msgId, text, compact) {
-    const pending = await kvGetJson(env, plusPendingKey(userId), null);
+    let pending = await kvGetJson(env, plusPendingKey(userId), null);
     if (!pending) return null;
     if (/^(算了|不用了?|沒有了?|取消)$/.test(compact)) {
         await env.BALL_KV.delete(plusPendingKey(userId));
+        if (pending.waitWho) { await env.BALL_KV.delete(whoPendingKey(userId)); return '好，不幫其他人報名了（之後打「我是 名字」我就認得你）'; }
         return '好，不幫其他人報名了';
     }
+    if (pending.waitWho) {
+        // 還在等他說自己是誰：這則不當成朋友的名字（例如「好」「等等」）
+        if (await env.BALL_KV.get(whoPendingKey(userId))) return null;
+        // 「你是誰」已經不用問了（網站上配好了）：照一般 +2 處理
+        pending = { ...pending }; delete pending.waitWho; delete pending.whoWarned;
+    }
+    const hint = pending.whoHint ? '你是誰之後打「我是 名字」我就認得你' : null;
+    if (pending.whoHint) { pending = { ...pending }; delete pending.whoHint; await env.BALL_KV.put(plusPendingKey(userId), JSON.stringify(pending), { expirationTtl: PLUS_PENDING_TTL }); }
     // 問句、長句就當聊天，不理（名字等 15 分鐘）
     if (compact.length > 30 || /[?？]/.test(compact)) return null;
     const tokens = text.split(/[\s、，,。/／]+/).map(t => t.replace(/也$/, '').trim()).filter(Boolean);
@@ -4326,6 +4375,7 @@ async function handlePlusNames(env, userId, groupId, msgId, text, compact) {
     for (const r of added.filter(r => r.status === 'already')) lines.push(`${r.name} ${dayWord}已經報名過了（第 ${r.pos} 位）`);
     lines.push(...sounds, ...ambiguous);
     if (unknown.length) lines.push(`「${unknown.join('、')}」不在名單上，沒有幫他報名（請打網站上的名字，或請${await helperName()}把他加進網站名單）`);
+    if (hint) lines.push(hint);
     const left = pending.need - added.length;
     if (left > 0) {
         await env.BALL_KV.put(plusPendingKey(userId), JSON.stringify({ ...pending, need: left }), { expirationTtl: PLUS_PENDING_TTL });
