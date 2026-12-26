@@ -23,11 +23,14 @@ button{cursor:pointer}
 :focus-visible{outline:3px solid var(--s1);outline-offset:2px}
 .w{max-width:880px;margin:0 auto;padding:0 16px}
 header{background:var(--court);color:var(--onc)}
-header .w{padding-top:14px;padding-bottom:16px}
-.bar{display:flex;align-items:center;gap:8px;font-size:14px;color:var(--onc2)}
+header .w{padding-top:2px;padding-bottom:16px}
+.top{position:sticky;top:0;z-index:6;background:var(--court);padding-top:env(safe-area-inset-top,0px)}
+.bar{display:flex;align-items:center;gap:8px;font-size:14px;color:var(--onc2);min-height:56px}
 .bar b{font-size:15px;color:var(--onc);margin-right:auto}
 .bar button{background:none;border:1px solid var(--onc2);color:var(--onc);border-radius:8px;min-height:40px;padding:0 14px;font-size:14px}
-h1{font-size:clamp(26px,7.4vw,38px);line-height:1.18;margin:12px 0 4px;font-weight:800;letter-spacing:-.01em;text-wrap:balance}
+.bar #bk{border:0;margin:0 auto 0 -10px;padding:0 10px;min-height:44px;font-size:16px;font-weight:700;white-space:nowrap}
+.bar #bk:active{background:var(--court2)}
+h1{font-size:clamp(26px,7.4vw,38px);line-height:1.18;margin:6px 0 4px;font-weight:800;letter-spacing:-.01em;text-wrap:balance}
 header p{margin:0;color:var(--onc2);font-size:15px}
 h2{font-size:20px;line-height:1.3;margin:28px 0 8px;font-weight:750}
 h3{font-size:16px;margin:20px 0 6px}
@@ -113,7 +116,6 @@ th{color:var(--dim);font-weight:600}
 .login label{display:block;font-weight:600;margin:22px 0 6px}
 .login .btn{width:100%;margin-top:12px;background:var(--court);color:var(--onc);border:0}
 .msg{color:var(--bad);min-height:24px;margin:10px 0}
-.back{display:inline-flex;align-items:center;min-height:44px;color:var(--ink);font-weight:600;text-decoration:none}
 .demo{background:var(--shut);color:#3a2b00;text-align:center;font-size:14px;font-weight:600;padding:7px 12px}
 [hidden]{display:none!important}
 @media(min-width:700px){.f{grid-template-columns:1fr 1fr 1fr}.nums{grid-template-columns:repeat(6,1fr)}}
@@ -127,7 +129,8 @@ th{color:var(--dim);font-weight:600}
 <button class="btn" type="submit">進入</button><p class="msg" id="loginMsg" role="alert"></p></form>
 </div>
 <div id="app" hidden>
-<header><div class="w"><div class="bar"><b>球經後台</b><span id="at"></span><button id="re" type="button">更新</button></div><h1 id="t"></h1><p id="s"></p></div></header>
+<div class="top"><div class="w bar"><button id="bk" type="button" hidden></button><b id="nm">球經後台</b><span id="at"></span><button id="re" type="button">更新</button></div></div>
+<header><div class="w"><h1 id="t"></h1><p id="s"></p></div></header>
 <main class="w" id="v"></main>
 <nav aria-label="分頁"><div>
 <a href="#groups"><svg viewBox="0 0 24 24"><path d="M4 3h16v18H4zM4 12h16M12 3v6M12 15v6M4 9h16M4 15h16"/></svg>球團</a>
@@ -152,6 +155,9 @@ const wk = d => '日一二三四五六'[new Date(d + 'T00:00:00Z').getUTCDay()];
 const mdw = d => md(d) + '（' + wk(d) + '）';
 const add = (d, n) => { const x = new Date(d + 'T00:00:00Z'); x.setUTCDate(x.getUTCDate() + n); return x.toISOString().slice(0, 10); };
 const st = { tab: 'groups', day: 0, tl: { day: '', g: '', kind: '' }, q: '', sort: 'up', pg: '', ai: 0, col: -1 };
+// 返回上一頁：每看一頁，瀏覽器歷史就記第幾頁（history.state.i）；離開時把那一頁的篩選、捲到哪、展開的、資料留在 snaps，回來直接還原
+const snaps = new Map();
+let cur = -1, jump = null;
 let data = null, seq = 0, touched = Date.now();
 const gname = k => k === 'dm' ? '私訊' : k === 'web' ? '網站' : ((data.groups || []).find(g => g.key === k) || { name: '其他群組' }).name;
 const demo = window.QJ_DEMO || null;
@@ -166,7 +172,7 @@ async function api(name, q, fresh) {
     if (!r.ok) throw new Error((j.error || '讀取失敗') + (j.detail ? '（' + j.detail + '）' : ''));
     return j;
 }
-function showLogin() { $('app').hidden = true; $('login').hidden = false; $('pw').focus(); }
+function showLogin() { snaps.clear(); data = null; $('v').innerHTML = ''; $('app').hidden = true; $('login').hidden = false; $('pw').focus(); }
 function head(t, s) { $('t').textContent = t; $('s').textContent = s || ''; }
 const person = (key, name, extra) => '<a class="' + (extra || '') + '" href="#p-' + h(key) + '">' + h(name) + '</a>';
 const bars = (rows, max, color) => rows.length ? rows.map(r => '<div class="b"><div><span>' + h(r[0]) + '</span><span>' + h(r[2]) + '</span></div><em style="width:' + (max ? Math.max(0.5, r[1] / max * 100) : 0) + '%' + (color ? ';background:' + color : '') + '"></em></div>').join('') : '<p class="empty">還沒有紀錄</p>';
@@ -248,11 +254,11 @@ const VIEW = {
     person: {
         load: () => ['person', { key: st.key }],
         draw() {
-            const d = data, p = d.person, bk = '<a class="back" href="#people">‹ 所有人</a>';
-            if (!p) { head('找不到這個人', ''); $('v').innerHTML = bk; return; }
+            const d = data, p = d.person;
+            if (!p) { head('找不到這個人', ''); $('v').innerHTML = '<p class="empty">可能是連結舊了，從「個人」再找一次。</p>'; return; }
             head(p.name, [p.card || '還沒配對到名單', p.head ? '人頭卡' : '', p.ban ? '禁用中，' + mdw(p.ban) + '可再用' : '', p.card && !p.paired ? 'LINE 還沒配對' : ''].filter(Boolean).join('，'));
             const sl = Object.entries(p.slots).sort((a, b) => a[0] < b[0] ? -1 : 1), mx = Math.max(0, ...sl.map(x => x[1]));
-            let o = bk + '<div class="nums">' + [[p.up, '報名（天）'], [p.cancel, '後來取消'], [p.late, '當天才取消'], [p.proxy, '幫別人報'], [p.top || '無', '最常排'], [p.last ? md(p.last) : '無', '最近一次']].map(x => '<div><b>' + h(x[0]) + '</b><span>' + x[1] + '</span></div>').join('') + '</div>';
+            let o = '<div class="nums">' + [[p.up, '報名（天）'], [p.cancel, '後來取消'], [p.late, '當天才取消'], [p.proxy, '幫別人報'], [p.top || '無', '最常排'], [p.last ? md(p.last) : '無', '最近一次']].map(x => '<div><b>' + h(x[0]) + '</b><span>' + x[1] + '</span></div>').join('') + '</div>';
             o += '<h2>排過的時段</h2>' + bars(sl.map(x => [x[0], x[1], x[1] + ' 次']), mx);
             const per = Object.entries(p.per);
             if (per.length) o += '<h2>在哪些球團</h2>' + per.map(x => '<div class="row"><span class="m">' + h(gname(x[0])) + '</span><span class="e">報名 ' + x[1].up + '，取消 ' + x[1].cancel + '</span></div>').join('');
@@ -338,7 +344,7 @@ function evRow(e, showG) {
     return '<' + (showG && key ? 'a href="#p-' + h(key) + '"' : 'div') + ' class="row"><time>' + (showG ? hm(e.at) : md(day)) + '</time><span class="m"><span class="k ' + T[0] + '">' + h(T[1]) + '</span> ' + T[2] + (tags ? ' <small>' + tags + '</small>' : '') + '</span><span class="e">' + (showG ? h(gname(e.g)) : hm(e.at)) + '</span></' + (showG && key ? 'a' : 'div') + '>';
 }
 
-function draw() { const open = [...document.querySelectorAll('#v details')].map(x => x.open); VIEW[st.tab].draw(); document.querySelectorAll('#v details').forEach((x, i) => { if (open[i]) x.open = true; }); }
+function draw() { const open = opened(); VIEW[st.tab].draw(); document.querySelectorAll('#v details').forEach((x, i) => { if (open[i]) x.open = true; }); }
 async function load(fresh, quiet) {
     const my = ++seq, a = VIEW[st.tab].load();
     if (!quiet) $('at').textContent = '讀取中';
@@ -355,15 +361,35 @@ async function load(fresh, quiet) {
         if (!data) { head('讀不到資料', ''); $('v').innerHTML = '<p class="alert">' + h(e.message) + '。按「更新」再試一次。</p>'; }
     }
 }
+const opened = () => [...document.querySelectorAll('#v details')].map(x => x.open);
 function route() {
-    const x = decodeURIComponent(location.hash.slice(1));
+    if (cur >= 0 && data) snaps.set(cur, { st: JSON.parse(JSON.stringify(st)), y: window.scrollY, open: opened(), data });
+    const hs = history.state, old = hs && Number.isInteger(hs.i);
+    cur = old ? hs.i : jump !== null ? jump : cur + 1;
+    jump = null;
+    if (!old) { try { history.replaceState({ i: cur }, ''); } catch (e) {} for (const k of [...snaps.keys()]) if (k >= cur) snaps.delete(k); }
+    let x = location.hash.slice(1);
+    try { x = decodeURIComponent(x); } catch (e) {}
     const tab = x.startsWith('p-') ? 'person' : VIEW[x] && x !== 'person' ? x : 'groups';
+    const back = old ? snaps.get(cur) : null;
+    data = null; $('v').innerHTML = '';
+    if (back) Object.assign(st, back.st);
     if (tab === 'person') st.key = x.slice(2);
-    if (tab !== st.tab || tab === 'person') { data = null; $('v').innerHTML = ''; window.scrollTo(0, 0); }
     st.tab = tab;
     document.querySelectorAll('nav a').forEach(a => { if (a.hash === '#' + (tab === 'person' ? 'people' : tab)) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
-    load();
+    // 前面沒有頁可以回：個人頁給「所有人」，五個分頁就不放返回鍵
+    $('bk').textContent = cur ? '‹ 返回上一頁' : '‹ 所有人';
+    $('bk').hidden = !cur && tab !== 'person'; $('nm').hidden = !$('bk').hidden;
+    if (!back) { window.scrollTo(0, 0); load(); return; }
+    seq++;
+    data = back.data;
+    draw();
+    document.querySelectorAll('#v details').forEach((d, i) => { d.open = !!back.open[i]; });
+    $('at').textContent = hm(data.now) + ' 的資料';
+    window.scrollTo(0, back.y);
+    if (!demo && Date.now() - data.now > 60e3) load(false, true); // 超過一分鐘的才在背後更新
 }
+$('bk').onclick = () => { if (cur) history.back(); else { jump = 0; location.replace('#people'); } };
 $('re').onclick = () => load(true);
 $('loginForm').onsubmit = async e => {
     e.preventDefault();
@@ -379,6 +405,7 @@ $('loginForm').onsubmit = async e => {
 for (const t of ['pointerdown', 'keydown']) addEventListener(t, () => { touched = Date.now(); }, true);
 // 開著的時候每分鐘自己更新；切走，或半小時沒碰就停，不浪費額度
 setInterval(() => { if (!demo && !document.hidden && data && Date.now() - touched < 30 * 60e3 && (st.tab === 'groups' || (st.tab === 'timeline' && data.day === dOf(Date.now())))) load(false, true); }, 60e3);
+if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
 addEventListener('hashchange', route);
 if (demo) $('demo').hidden = false;
 route();

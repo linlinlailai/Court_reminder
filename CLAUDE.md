@@ -37,6 +37,7 @@ A read-only page for Lynn only: 球團 / 時間軸 / 個人 / AI 用量 / 系統
 - **Tables:** `ev` (timeline), `su` (every sign-up, with when/by whom it was cancelled), `nt` (last notice per day), `ai`, `kvu` (KV operations per UTC day and group), `err`, `sess`, `fail`, `meta`. Kept 365 days, errors 30.
 - **Why not read KV directly:** KV `list` is limited to 1,000 a day on the free plan, shared with +1. The page reads the `su` mirror; `ensureSync()` reconciles it with KV at most every 30 minutes while the page is open (更新 = at most once a minute) and backfills the last 14 days the first time.
 - **`monitor_page.js`** is one `String.raw` template: no backticks or `${` inside. LINE names always go through `h()`.
+- **Back button (Lynn 12-26):** pages are the URL hash. `route()` numbers each history entry (`history.state.i`) and, when leaving a page, keeps its filters, scroll position, open rows and data in `snaps` (memory only, cleared on logout), so 返回上一頁 and Safari's swipe back restore the page as it was. With nothing to go back to, a person page shows 所有人 and the five tabs show no button. Changing the day or a filter isn't a new page.
 - **Tests:** local copies of `worker.js` now need `monitor.js` and `monitor_page.js` beside them; without a `MONITOR` binding everything else works as before. `npx wrangler dev --local` runs the Durable Object for real.
 - Pasting only `worker.js` into the Cloudflare web editor no longer works on its own (it imports `monitor.js`). If Build watch paths are ever set, include `monitor*.js`.
 
