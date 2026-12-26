@@ -153,6 +153,7 @@ th{color:var(--dim);font-weight:700}
 .login h1{text-align:center;font-size:30px}
 .login label{display:block;font-weight:700;margin:14px 0 6px}
 .login .btn{width:100%;margin-top:14px;min-height:52px}
+.ver{margin:0;text-align:center;font-size:13px;color:var(--dim)}
 .msg{color:var(--bad);min-height:24px;margin:10px 0}
 dialog{border:0;border-radius:28px;padding:22px 20px;width:min(420px,calc(100vw - 32px));background:var(--card);color:var(--ink)}
 dialog::backdrop{background:#2a1022a6}
@@ -221,7 +222,7 @@ dialog .nt{font-size:15px;line-height:1.5;white-space:pre-line;overflow-wrap:any
 <div id="login" class="login" hidden>
 <div id="lm" aria-hidden="true"></div>
 <form id="loginForm" class="box"><h1>球經後台</h1><label for="pw">後台密碼</label><input id="pw" type="password" autocomplete="current-password" required>
-<button class="btn go" type="submit">進入</button><p class="msg" id="loginMsg" role="alert"></p></form>
+<button class="btn go" type="submit">進入</button><p class="msg" id="loginMsg" role="alert"></p><p class="ver">版本 __VER__</p></form>
 </div>
 <div id="app" hidden>
 <div class="top"><div class="w bar"><button id="bk" type="button" hidden></button><b id="nm">球經後台</b><span id="at"></span><button id="re" type="button">更新</button></div></div>
@@ -380,6 +381,41 @@ const seg = (id, items, cur) => '<div class="seg" role="group" id="' + id + '">'
 const sw = (id, nm, on, what) => '<div class="mr"><span class="m"><b>' + h(nm) + '</b><small>' + h(what) + '</small></span><button class="tg" type="button" role="switch" id="' + id + '" aria-label="' + h(nm) + '" aria-checked="' + on + '"></button></div>';
 const onSeg = (id, fn) => $(id).querySelectorAll('button').forEach(b => { b.onclick = () => fn(Number(b.dataset.i)); });
 
+// 備份：先拿 KV 的，再一段一段拿時間軸的紀錄，組成一個檔案。存檔要另外按一次，iPhone 才肯開分享視窗
+function backup() {
+    ask({ title: '做一份備份？', body: '檔案裡有大家的卡號、身分證末三碼和 LINE 帳號，存在自己的地方就好，不要傳到群組。\n不含密碼和聊天內容。', yes: '開始', no: '先不要', run: async () => {
+        const r = await post({ act: 'backup' });
+        if (!r) return null;
+        if (!r.ok) return r;
+        const f = r.data;
+        try {
+            f.records = {};
+            for (const t of ['ev', 'su', 'nt', 'ai']) {
+                f.records[t] = [];
+                for (let after = 0, more = true; more;) {
+                    const p = await api('backup', { t, after });
+                    if (!p) return null;
+                    for (const x of p.rows) { after = x._r; delete x._r; f.records[t].push(x); }
+                    more = p.more;
+                }
+            }
+        } catch (e) { return { ok: false, text: '時間軸的紀錄沒有拿完，再按一次「開始」' }; }
+        const d = new Date(Date.parse(f.at)), nm = '球經備份-' + dOf(d.getTime()) + '-' + hm(d.getTime()).replace(':', '') + '.json';
+        const file = new File([JSON.stringify(f)], nm, { type: 'application/json' }), kb = Math.max(1, Math.round(file.size / 1024));
+        ask({ title: '備份好了，把它存起來', body: nm + '\n' + num(f.count) + ' 筆資料、' + num(f.records.ev.length) + ' 筆時間軸，' + num(kb) + ' KB。\n這次用掉 ' + r.lists + ' 次「列清單」，一天有 1,000 次。', yes: '存檔', no: '不存', run: () => save(file) });
+        return null;
+    } });
+}
+async function save(file) {
+    if (matchMedia('(pointer: coarse)').matches && navigator.canShare && navigator.canShare({ files: [file] })) {
+        try { await navigator.share({ files: [file] }); return { ok: true, text: '備份交給你選的地方存了' }; }
+        catch (e) { if (e && e.name === 'AbortError') return { ok: false, text: '還沒存。再按「存檔」，選「儲存到檔案」' }; }
+    }
+    const a = document.createElement('a'), u = URL.createObjectURL(file);
+    a.href = u; a.download = file.name; document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(u), 60e3);
+    return { ok: true, text: '開始下載了，去瀏覽器的「下載項目」看看有沒有這個檔' };
+}
 // 每個開關要問的話，管理一團、所有開關、系統頁共用
 const FLIP = {
     ai: g => ask({ title: (g.ai ? '關掉' : '打開') + g.name + '的 AI？', body: g.ai ? '關掉後，球經只認固定的說法，也不聊天。' : '打開後，看不懂的話會請 AI 幫忙，也會聊天，會用到每天的 AI 額度。', yes: g.ai ? '關掉' : '打開', run: () => post({ act: 'ai', g: g.key, on: !g.ai }) }),
@@ -659,19 +695,21 @@ const VIEW = {
             if (kk.length) o += '<h3>寫入是誰用的</h3>' + bars(kk.map(x => [gname(x[0]), x[1], num(x[1]) + ' 次']), kk[0][1], 'var(--s5)');
             const ds = [...new Set(d.kvu.map(x => x.uday))].sort().reverse();
             if (ds.length > 1) o += '<details><summary>最近幾天</summary><div class="scroll"><table><thead><tr><th>日期</th><th>寫入</th><th>刪除</th><th>列清單</th><th>讀取</th></tr></thead><tbody>' + ds.map(u => { const s = f => num(d.kvu.filter(x => x.uday === u).reduce((a, x) => a + x[f], 0)); return '<tr><td>' + mdw(u) + '</td><td>' + s('w') + '</td><td>' + s('d') + '</td><td>' + s('l') + '</td><td>' + s('r') + '</td></tr>'; }).join('') + '</tbody></table></div></details>';
+            o += '<h2>備份</h2><p>全部球團的名單、報名、記點、分帳、設定、LINE 配對和 AI 記憶，存成一個檔案。</p><p class="sub">' + (d.backup ? '上次備份：' + mdw(dOf(d.backup)) + ' ' + hm(d.backup) : '還沒備份過。') + '</p><button class="btn go" type="button" id="bu" style="width:100%">做一份備份</button>';
             o += '<h2>私訊你的提醒</h2><div>' + sw('dp', '撞卡時私訊我', d.dupPush, '同一張卡同一天排在兩團，球經私訊你是哪幾團，一張卡一天一次') + '</div>';
             o += '<h2>還沒配對的 LINE 帳號</h2>' + (d.unpaired.some(g => g.list.length) ? d.unpaired.filter(g => g.list.length).map(g => '<a class="row" href="#l-' + h(g.key) + '"><span class="m"><b>' + h(g.name) + '</b><br>' + g.list.map(h).join('、') + '</span><span class="e">' + g.list.length + ' 個 ›</span></a>').join('') : '<p class="empty">大家都配對好了。</p>');
             o += '<h2>出錯紀錄</h2>' + (d.err.length ? d.err.map(e => '<div class="row"><time>' + hm(e.at) + '</time><span class="m">' + h(PLACE[e.place] || e.place) + (e.g ? ' <small>' + h(gname(e.g)) + '</small>' : '') + '<br><small>' + h(e.msg) + '</small></span><span class="e">' + md(dOf(e.at)) + '</span></div>').join('') : '<p class="empty">最近 30 天沒有出錯。</p>');
             o += '<h2>這個後台</h2><p class="sub">在這裡改的都會記在時間軸。不記聊天內容。報名和 AI 紀錄留一年，出錯紀錄留 30 天。' + (d.synced ? '上次跟球經對帳：' + md(dOf(d.synced)) + ' ' + hm(d.synced) + '。' : '') + '</p><p><button class="btn" type="button" id="lo">登出</button></p>';
             $('v').innerHTML = o;
             $('dp').onclick = () => FLIP.push(d);
+            $('bu').onclick = backup;
             $('lo').onclick = async () => { if (demo) { showLogin(); return; } await fetch('/admin/logout', { method: 'POST', credentials: 'same-origin' }).catch(() => {}); showLogin(); };
         },
     },
 };
 const USES = { intent: '看懂 +1 之類的話', chat: '跟球經聊天', chime: '沒叫它、自己回的', heads: '看懂人頭卡怎麼排' };
 const PLACE = { line: '處理 LINE 訊息', reply: '回覆 LINE', web: '網站', ai: 'AI', login: '後台登入', monitor: '後台紀錄' };
-const KINDS = { up: ['plus', 'proxy'], off: ['minus', 'pminus', 'gone'], move: ['move'], notice: ['notice', 'renotice', 'sched'], ban: ['ban', 'unban'], game: ['nogame', 'regame', 'clear', 'restore', 'addp'], set: ['set'] };
+const KINDS = { up: ['plus', 'proxy'], off: ['minus', 'pminus', 'gone'], move: ['move'], notice: ['notice', 'renotice', 'sched'], ban: ['ban', 'unban'], game: ['nogame', 'regame', 'clear', 'restore', 'addp'], set: ['set', 'backup'] };
 const KI = { plus: 'plus', proxy: 'plus', minus: 'minus', pminus: 'minus', gone: 'minus', move: 'move', nogame: 'no', clear: 'no', regame: 'ok', restore: 'ok', ban: 'dot', unban: 'ok', addp: 'plus', set: 'set' };
 function evRow(e, showG) {
     const x = e.d || {}, day = dOf(e.at), names = l => (l || []).map(v => typeof v === 'string' ? h(v) : h(v.n || v.c)).join('、');
@@ -682,7 +720,7 @@ function evRow(e, showG) {
         plus: ['ok', '報名', me || w], proxy: ['ok', '報名', w + ' 幫 ' + me + ' 報'], minus: ['no', '取消', me || w], pminus: ['no', '取消', x.src === 'schedule' ? me + '，' + w + ' 貼的新名單沒有他' : w + ' 幫 ' + me + ' 取消'],
         gone: ['no', '取消', me + '，幾點取消的不確定'], move: ['mid', '改時間', w + '：' + mv], notice: ['', '生通知', w + '，排了 ' + x.n + ' 位' + (mv ? '。' + mv : '')], renotice: ['', '重新生', w + '，重排 ' + x.n + ' 位'],
         sched: ['', '貼名單', w + '，' + (x.n || (x.list || []).length) + ' 位'], nogame: ['no', '不成團', w + ' 說的'], regame: ['ok', '恢復成團', w + ' 說的'], clear: ['no', '清空', w + ' 清掉 ' + names(x.list)], restore: ['ok', '復原', w + ' 放回 ' + names(x.list)],
-        ban: ['mid', '記點', names(x.list) + (x.list && x.list[0] && x.list[0].avail ? '，' + md(x.list[0].avail) + ' 可再用' : '') + (x.auto ? '（自動）' : '')], unban: ['', '取消記點', names(x.list)], addp: ['', '加球員', w + ' 加了 ' + me], set: ['', '改設定', w + ' ' + h(x.t)],
+        ban: ['mid', '記點', names(x.list) + (x.list && x.list[0] && x.list[0].avail ? '，' + md(x.list[0].avail) + ' 可再用' : '') + (x.auto ? '（自動）' : '')], unban: ['', '取消記點', names(x.list)], addp: ['', '加球員', w + ' 加了 ' + me], set: ['', '改設定', w + ' ' + h(x.t)], backup: ['', '備份', w + ' 做了一份備份'],
     }[e.act] || ['', e.act, w];
     const tags = [e.tday && e.tday !== day ? (e.tday === add(day, 1) ? '打明天的' : '打 ' + md(e.tday) + ' 的') : '', x.via === 'sticker' ? '貼圖' : '', x.src === 'ai' ? 'AI 看懂的' : '', e.src === 'dm' ? '私訊' : e.src === 'admin' ? '在後台改的' : ''].filter(Boolean).join('，');
     const key = e.card || e.wcard;

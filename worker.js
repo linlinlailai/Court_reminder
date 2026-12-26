@@ -6,7 +6,7 @@ export { Monitor };
 /**
  * Cloudflare Worker - 台元健身中心會員查詢代理
  * 部署：main 有新的 worker.js，Cloudflare Workers Builds 會自動部署（設定在 wrangler.toml；這個檔會載入 monitor.js、monitor_page.js）
- * 後台版本：2026-12-27 球團連結、可愛風、返回上一頁、直接操作、AI 記憶、各種開關、預覽、LINE 配對（Cloudflare 可能只看這個檔有沒有動，改 monitor*.js 時這行也要改）
+ * 後台版本：2026-12-27 備份、球團連結、可愛風、返回上一頁、直接操作、AI 記憶、各種開關、預覽、LINE 配對（Cloudflare 可能只看這個檔有沒有動，改 monitor*.js 時這行也要改）
  * 
  * 部署：Cloudflare Worker → Edit code → 貼上 → Deploy
  */
@@ -1755,6 +1755,47 @@ async function adminGroup(raw, g) {
     const club = /^[a-z0-9]{6,20}$/.test(String(g || '')) ? await kvGetJson(raw, CLUB_KEY_PREFIX + g, null) : null;
     return !club || club.leftAt ? null : { env: clubEnv(raw, { code: g, ...club }), gid: club.gid };
 }
+// === 備份 ===
+// 要存的資料：只收認得的，以後多了新的一種會列在檔案的 unknown，不會不見也不會誤存。
+// 不存：聊天內容（line_msg、AI 最近訊息）、暫存（*_pending、清空的備份）、用量、陌生人的私訊（dm:）、球團密碼
+const BACKUP_KEY_RE = /^(?:g:[^:]+:)?(?:(?:group_config|roster|club_info|ball_purchases|frequency_tiers|payment_status|public_account|ball_inventory|ban_records|line_members|line_names|line_pics|line_unknown|line_ignored|line_pending_names|line_pair_manual|line_who_asked|line_stickers|line_extra_players|line_eng_pending|line_ai_chats|line_main_group)$|line_ai_mem:|line_signup:|line_signup_journal:|line_notice:|line_nogame:|line_heads:|club:|club_gid:)/;
+const BACKUP_SKIP_RE = /^(?:dm:|(?:g:[^:]+:)?(?:line_msg:|line_prof_seen:|line_[a-z_]+_pending(?::|$)|line_clear_|line_ai_recent:|line_ai_chime:|line_ai_usage:|line_dup_pushed:))/;
+async function backupKV(raw) {
+    const kv = raw.BALL_KV, keys = [], unknown = [];
+    let cursor;
+    do {
+        const page = await kv.list({ cursor });
+        for (const k of page.keys) if (BACKUP_KEY_RE.test(k.name)) keys.push(k); else if (!BACKUP_SKIP_RE.test(k.name)) unknown.push(k.name);
+        cursor = page.list_complete ? null : page.cursor;
+    } while (cursor);
+    const rows = new Map();
+    const isSignup = k => /^(?:g:[^:]+:)?line_signup:/.test(k);
+    for (const k of keys) if (isSignup(k.name)) rows.set(k.name, { k: k.name, v: '', m: k.metadata || undefined, exp: k.expiration });
+    const rest = keys.filter(k => !isSignup(k.name));
+    for (let i = 0; i < rest.length; i += 40) {
+        await Promise.all(rest.slice(i, i + 40).map(async k => {
+            let v = await kv.get(k.name);
+            if (v == null) return; // 列出來之後剛好被刪掉
+            if (/(?:^|:)club_info$/.test(k.name)) { const o = JSON.parse(v); delete o.pwHash; v = JSON.stringify(o); }
+            rows.set(k.name, { k: k.name, v, m: k.metadata || undefined, exp: k.expiration });
+        }));
+    }
+    // KV 的清單會慢一分鐘：剛報名、剛取消的照報名日誌補
+    for (const { k, v } of [...rows.values()]) {
+        const m = k.match(/^((?:g:[^:]+:)?)line_signup_journal:/);
+        if (!m) continue;
+        const j = JSON.parse(v);
+        for (const [name, meta] of Object.entries(j.added || {})) if (!rows.has(m[1] + name)) rows.set(m[1] + name, { k: m[1] + name, v: '', m: meta, exp: Math.floor(Date.now() / 1000) + 14 * 86400 });
+        for (const name of j.removed || []) rows.delete(m[1] + name);
+    }
+    const clubs = [...rows.values()].filter(r => r.k.startsWith(CLUB_KEY_PREFIX)).map(r => ({ code: r.k.slice(CLUB_KEY_PREFIX.length), ...JSON.parse(r.v) }));
+    const kvRows = [...rows.values()].sort((a, b) => (a.k < b.k ? -1 : 1));
+    return {
+        format: 'qiujing-backup', version: 1, at: new Date().toISOString(),
+        groups: [{ key: 'main', name: DEFAULT_GROUP_CONFIG.groupName }, ...clubs.map(c => ({ key: c.code, gid: c.gid, name: c.name, left: c.leftAt || undefined }))],
+        count: kvRows.length, kv: kvRows, unknown,
+    };
+}
 // 只改那一團設定裡的一格，其他照舊（shortCall 用 setShortCall）
 async function setGroupFlag(raw, target, field, on) {
     const { key } = await shortCallConfigKey(raw, target);
@@ -1802,6 +1843,14 @@ async function adminDo(raw, b, audit) {
             audit.extra.push({ gid: 'dm', act: 'set', d: { t: `${on ? '打開' : '關掉'} ${p.name} 的私訊 AI` } });
         }
         return { ok: true, text: `${p.name} 的私訊 AI ${on ? '開了' : '關了'}，最慢一分鐘後生效` };
+    }
+    if (b.act === 'backup') {
+        audit.gid = 'dm';
+        const data = await backupKV(raw);
+        // 丹尼斯的名單寫在網站程式裡（GitHub 也有一份），一起放進來，只看這個檔就知道卡號是誰
+        data.mainRoster = (await loadSiteData()).players;
+        audit.extra.push({ gid: 'dm', act: 'backup', d: { n: data.count } });
+        return { ok: true, text: `${data.count} 筆`, lists: audit.kv.l, data };
     }
     if (b.act === 'duppush') {
         audit.gid = 'dm';

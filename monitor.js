@@ -172,8 +172,14 @@ export class Monitor extends DurableObject {
             models: this.all('SELECT model, MIN(id) AS f FROM ai GROUP BY model ORDER BY f').map(r => r.model),
         };
     }
+    // 備份：一張表一次最多 1,000 列，網頁接著往下拿
+    async dump(t, after) {
+        if (!['ev', 'su', 'nt', 'ai'].includes(t)) return [];
+        return this.all(`SELECT rowid AS _r, * FROM ${t} WHERE rowid > ? ORDER BY rowid LIMIT 1000`, Number(after) || 0);
+    }
     async system() {
-        return { born: Number(this.meta('born')), synced: Number(this.meta('synced') || 0),
+        const bk = this.all("SELECT MAX(at) AS at FROM ev WHERE act = 'backup'")[0];
+        return { backup: bk ? bk.at : null, born: Number(this.meta('born')), synced: Number(this.meta('synced') || 0),
             kvu: this.all('SELECT * FROM kvu WHERE uday >= ? ORDER BY uday', shiftDay(utcDay(Date.now()), -13)),
             err: this.all('SELECT at, place, gid, msg FROM err ORDER BY id DESC LIMIT 40') };
     }
@@ -263,7 +269,7 @@ export async function handleAdmin(request, env, ctx, d) {
         }
         if (path === '/admin' && request.method === 'GET') {
             const nonce = [...crypto.getRandomValues(new Uint8Array(16))].map(b => b.toString(16).padStart(2, '0')).join('');
-            return new Response(MONITOR_PAGE.replaceAll('__NONCE__', nonce).replace('__VER__', PAGE_VER), { headers: { 'Content-Type': 'text/html; charset=utf-8', ...SEC_HEADERS,
+            return new Response(MONITOR_PAGE.replaceAll('__NONCE__', nonce).replaceAll('__VER__', PAGE_VER), { headers: { 'Content-Type': 'text/html; charset=utf-8', ...SEC_HEADERS,
                 'Content-Security-Policy': `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; style-src-attr 'unsafe-inline'; connect-src 'self'; img-src data: https://*.line-scdn.net; base-uri 'none'; form-action 'none'; frame-ancestors 'none'` } });
         }
         if (request.method === 'POST') {
@@ -522,11 +528,16 @@ const VIEWS = {
         const keyOf = gid => gid === 'dm' ? 'dm' : (st.groups.find(x => x.gid === gid) || { key: 'other' }).key;
         return { now, born: st.born, today: utcDay(now), free: d.aiFree, stop: d.aiStop, models: r.models, rows: r.rows.map(x => ({ ...x, gid: undefined, g: keyOf(x.gid) })), people: r.people.map(x => ({ uday: x.uday, key: uidKey(x.uid), who: x.who || 'LINE 用戶', n: x.n, neu: x.neu })), total: old, groups: st.groups.map(x => ({ key: x.key, name: x.name })) };
     },
+    // 備份的後半：時間軸和 AI 用量的紀錄（不在 KV 裡）
+    async backup({ stub, q }) {
+        const rows = await stub.dump(q.get('t'), q.get('after'));
+        return { rows, more: rows.length === 1000 };
+    },
     async system({ env, stub, d, st }) {
         const s = await stub.system(), main = await d.kvGetJson(env, 'group_config', null);
         const infos = await Promise.all(st.groups.filter(g => !g.left).map(g => groupInfo(env, d, g)));
         const keyOf = gid => gid === 'web' || gid === 'dm' ? gid : (st.groups.find(x => x.gid === gid) || { key: 'other' }).key;
-        return { now: Date.now(), today: utcDay(Date.now()), dupPush: !(main && main.dupPush === false), born: s.born, synced: s.synced, stale: !!st.stale, limits: { w: 1000, d: 1000, l: 1000, r: 100000 },
+        return { now: Date.now(), today: utcDay(Date.now()), dupPush: !(main && main.dupPush === false), backup: s.backup, born: s.born, synced: s.synced, stale: !!st.stale, limits: { w: 1000, d: 1000, l: 1000, r: 100000 },
             kvu: s.kvu.map(x => ({ uday: x.uday, g: keyOf(x.gid), r: x.r, w: x.w, d: x.d, l: x.l })), err: s.err.map(e => ({ at: e.at, place: e.place, msg: e.msg, g: e.gid ? keyOf(e.gid) : null })),
             unpaired: infos.map(gi => ({ key: gi.key, name: gi.name, list: gi.unknown.map(u => u.name) })), groups: st.groups.map(x => ({ key: x.key, name: x.name })) };
     },
