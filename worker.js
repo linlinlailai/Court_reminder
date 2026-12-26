@@ -6,7 +6,7 @@ export { Monitor };
 /**
  * Cloudflare Worker - 台元健身中心會員查詢代理
  * 部署：main 有新的 worker.js，Cloudflare Workers Builds 會自動部署（設定在 wrangler.toml；這個檔會載入 monitor.js、monitor_page.js）
- * 後台版本：2026-12-27 備份、球團連結、可愛風、返回上一頁、直接操作、AI 記憶、各種開關、預覽、LINE 配對（Cloudflare 可能只看這個檔有沒有動，改 monitor*.js 時這行也要改）
+ * 後台版本：2026-12-27 丹尼斯配對清單只列群組裡的人、備份、球團連結、可愛風、返回上一頁、直接操作、AI 記憶、各種開關、預覽、LINE 配對（Cloudflare 可能只看這個檔有沒有動，改 monitor*.js 時這行也要改）
  * 
  * 部署：Cloudflare Worker → Edit code → 貼上 → Deploy
  */
@@ -1504,7 +1504,7 @@ async function handleLineWebhook(request, env, ctx) {
                 const pairEnv = scoped.CLUB ? scoped : env;
                 const list = await inScope(await buildScope(env, scoped), async () => {
                     // 先認人：團主預先配好的 LINE 名字，第一次說話時自動綁定；對不到的記成「還不認得」
-                    await autoBindOrRemember(pairEnv, event);
+                    await autoBindOrRemember(pairEnv, event, scoped.SCOPE === 'group');
                     // 今天的名單有沒有被這則訊息改到（生通知、貼名單、改時間）：改到了就看有沒有卡在別團也排了
                     const dupWatch = await dupWatchStart(env, scoped, event);
                     const reply = (await maybeAiMemory(env, event)) || (await maybeClubCommand(env, scoped, event)) || (await maybeMainGroupCommand(env, event)) || await handleLineEvent(scoped, event);
@@ -1759,7 +1759,7 @@ async function adminGroup(raw, g) {
 // 要存的資料：只收認得的，以後多了新的一種會列在檔案的 unknown，不會不見也不會誤存。
 // 不存：聊天內容（line_msg、AI 最近訊息）、暫存（*_pending、清空的備份）、用量、陌生人的私訊（dm:）、球團密碼
 const BACKUP_KEY_RE = /^(?:g:[^:]+:)?(?:(?:group_config|roster|club_info|ball_purchases|frequency_tiers|payment_status|public_account|ball_inventory|ban_records|line_members|line_names|line_pics|line_unknown|line_ignored|line_pending_names|line_pair_manual|line_who_asked|line_stickers|line_extra_players|line_eng_pending|line_ai_chats|line_main_group)$|line_ai_mem:|line_signup:|line_signup_journal:|line_notice:|line_nogame:|line_heads:|club:|club_gid:)/;
-const BACKUP_SKIP_RE = /^(?:dm:|(?:g:[^:]+:)?(?:line_msg:|line_prof_seen:|line_[a-z_]+_pending(?::|$)|line_clear_|line_ai_recent:|line_ai_chime:|line_ai_usage:|line_dup_pushed:))/;
+const BACKUP_SKIP_RE = /^(?:dm:|(?:g:[^:]+:)?(?:line_msg:|line_prof_seen:|line_[a-z_]+_pending(?::|$)|line_clear_|line_ai_recent:|line_ai_chime:|line_ai_usage:|line_dup_pushed:|line_elsewhere$))/;
 async function backupKV(raw) {
     const kv = raw.BALL_KV, keys = [], unknown = [];
     let cursor;
@@ -3735,7 +3735,8 @@ const KV_IGNORED = 'line_ignored';       // { userId: true } 團主說「不是�
 
 // 有人在群組說話：已配對就略過；LINE 名字有人預先配好（配對頁或「LINE名字=名字」）就自動綁定；
 // 都沒有就記成「還不認得」（不在群組裡提醒，配對頁和「誰還沒對應」看得到）
-async function autoBindOrRemember(env, event) {
+// other = 沒登記成球團、也不是丹尼斯的群組
+async function autoBindOrRemember(env, event, other = false) {
     if (event.type !== 'message' || !event.source || !event.source.userId) return;
     const userId = event.source.userId;
     const groupId = event.source.groupId || event.source.roomId;
@@ -3756,11 +3757,15 @@ async function autoBindOrRemember(env, event) {
         if (unknown[userId]) { delete unknown[userId]; await kvPutJson(env, KV_UNKNOWN, unknown); }
         return;
     }
-    if (!groupId) return; // 私訊 bot 的陌生人不列
+    if (!groupId || other) return; // 私訊 bot 的陌生人、別的群組的人不列（不然會記進丹尼斯）
     // 球團：LINE 名字剛好是名單上一個人的名字或綽號就直接配（網站上手動改過的人不再自動配）
     if (scope().club && !(await kvGetJson(env, KV_PAIR_MANUAL, {}))[userId]) {
         const card = autoMatchName(name, await loadSitePlayers());
         if (card && await bindAuto(env, userId, card, 'name')) return;
+    }
+    if (!scope().club) { // 丹尼斯：之前查到不在、現在在群組說話了
+        const gone = await kvGetJson(env, KV_ELSEWHERE, {});
+        if (gone[userId]) { delete gone[userId]; await kvPutJson(env, KV_ELSEWHERE, gone); }
     }
     const unknown = await kvGetJson(env, KV_UNKNOWN, {});
     if (unknown[userId] !== name) { unknown[userId] = name; await kvPutJson(env, KV_UNKNOWN, unknown); }
@@ -3922,7 +3927,8 @@ async function unknownList(env) {
     const members = await kvGetJson(env, KV_MEMBERS, {});
     const unknown = await kvGetJson(env, KV_UNKNOWN, {});
     const ignored = await kvGetJson(env, KV_IGNORED, {});
-    const left = Object.keys(unknown).filter(u => !members[u] && !ignored[u]).map(u => unknown[u]);
+    const gone = scope().club ? {} : await kvGetJson(env, KV_ELSEWHERE, {});
+    const left = Object.keys(unknown).filter(u => !members[u] && !ignored[u] && !gone[u]).map(u => unknown[u]);
     if (!left.length) return null;
     return localizeExamples(`還不認得這幾位：${left.join('、')}\n私訊我「LINE名字=網站上的名字」就能配好，例如「${left[0]}=裕生」`);
 }
@@ -5598,19 +5604,36 @@ function callGymReminder(from, to) {
 // GET /line-members（要社團密碼）→ { members: [{ key, lineName, pictureUrl, playerId, label, status }] }
 //   status：bound 已配對 / unknown 說過話但還不認得 / ignored 不是球員 / pending 先用名字配好、等他第一次說話
 // LINE 名字和大頭照是所有群組共用的快取。配對頁、「LINE名字=名字」只看「這個」群組的人：
-// 球團 = 在這團說過話、配過或標過的人；丹尼斯 = 全部，但拿掉只在別團出現過的人
+// 球團 = 在這團說過話、配過或標過的人。
+// 丹尼斯 = 配過、標過的人，加上「LINE 說人在這個群組」的沒配對的人（韋伶 12-26：私訊過球經的人、別的群組的人不要出現）。
+//   自己這份 line_unknown 裡的：LINE 確定說不在才不列（查不到照舊列）；只有共用名字、沒記在這份的：LINE 確定說在才列
+const KV_ELSEWHERE = 'line_elsewhere'; // { userId: 查的時間 } LINE 說不在丹尼斯群組的人，7 天內不重查；他在群組一說話就拿掉
+const ELSEWHERE_MS = 7 * 86400e3, IN_GROUP_MAX = 30;
+async function inGroupNow(env, gid, uid) { // true 在 / false 不在 / null 查不到
+    try {
+        const r = await fetch(`https://api.line.me/v2/bot/group/${gid}/member/${uid}`, { headers: { Authorization: `Bearer ${env.LINE_CHANNEL_ACCESS_TOKEN}` } });
+        return r.ok ? true : r.status === 404 ? false : null;
+    } catch (e) { return null; }
+}
 async function groupUserIds(env, names) {
     const [unknown, members, ignored] = await Promise.all([KV_UNKNOWN, KV_MEMBERS, KV_IGNORED].map(k => kvGetJson(env, k, {})));
     const own = new Set([...Object.keys(unknown), ...Object.keys(members), ...Object.keys(ignored)]);
     if (scope().club) return own;
-    const uids = new Set([...Object.keys(names), ...Object.keys(members)]);
-    const raw = scope().raw || env;
-    for (const c of await allClubs(raw)) {
-        const ce = clubEnv(raw, c);
-        for (const k of [KV_UNKNOWN, KV_MEMBERS, KV_IGNORED]) {
-            for (const u of Object.keys(await kvGetJson(ce, k, {}))) if (!own.has(u)) uids.delete(u);
-        }
+    const gone = await kvGetJson(env, KV_ELSEWHERE, {}), now = Date.now();
+    const settled = u => members[u] || ignored[u];
+    const ask = [...new Set([...Object.keys(unknown), ...Object.keys(names)])].filter(u => !settled(u) && !(now - gone[u] < ELSEWHERE_MS)).slice(0, IN_GROUP_MAX);
+    const gid = ask.length ? await env.BALL_KV.get(KV_MAIN_GROUP) : null;
+    const said = new Map(gid ? await Promise.all(ask.map(async u => [u, await inGroupNow(env, gid, u)])) : []);
+    // 說「不在」要球經自己還在群組裡才算數，不然每個人都會查成不在
+    if ([...said.values()].includes(false) && !(await botSurelyInGroup(env, gid))) for (const [u, v] of said) if (v === false) said.set(u, null);
+    const found = [...said].filter(([, v]) => v === false).map(([u]) => u);
+    if (found.length) {
+        for (const u of Object.keys(gone)) if (!(now - gone[u] < ELSEWHERE_MS)) delete gone[u];
+        for (const u of found) gone[u] = now;
+        try { await kvPutJson(env, KV_ELSEWHERE, gone); } catch (e) { /* 存不了就下次再查 */ }
     }
+    const uids = new Set([...own].filter(u => settled(u) || !(now - gone[u] < ELSEWHERE_MS)));
+    for (const [u, v] of said) if (v) uids.add(u);
     return uids;
 }
 
@@ -5661,14 +5684,21 @@ async function pairLineMember(env, body, origin) {
     const members = await kvGetJson(env, KV_MEMBERS, {});
     const ignored = await kvGetJson(env, KV_IGNORED, {});
     const unknown = await kvGetJson(env, KV_UNKNOWN, {});
+    const wasIgnored = ignored[key], names = await kvGetJson(env, KV_NAMES, {});
     delete ignored[key];
+    // 取消配對的、被別人換掉的帳號放回「還不認得」，清單上才找得到
+    const back = u => { if (!unknown[u]) unknown[u] = names[u] || 'LINE 用戶'; };
     if (player) {
+        const owner = Object.keys(members).find(u => u !== key && cardOf(members[u].playerId) === cardOf(player.id));
         await bindLineUser(env, key, cardOf(player.id), true);
         delete unknown[key];
+        if (owner) back(owner);
     } else {
+        const had = members[key];
         delete members[key];
         await kvPutJson(env, KV_MEMBERS, members);
         if (playerId === '__none') { ignored[key] = true; delete unknown[key]; }
+        else if (had || wasIgnored) back(key);
     }
     await kvPutJson(env, KV_IGNORED, ignored);
     await kvPutJson(env, KV_UNKNOWN, unknown);

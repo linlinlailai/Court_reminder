@@ -399,10 +399,11 @@ async function groupInfo(env, d, g, withTimes = false) {
     const sc = await d.buildScope(env, genv);
     return await d.inScope(sc, async () => {
         const [players, members, unknown, ignored, bans] = await Promise.all([d.loadPlayers(env, genv), d.kvGetJson(genv, 'line_members', {}), d.kvGetJson(genv, 'line_unknown', {}), d.kvGetJson(genv, 'line_ignored', {}), d.kvGetJson(genv, 'ban_records', [])]);
+        const gone = g.gid === 'main' ? await d.kvGetJson(env, 'line_elsewhere', {}) : {}; // LINE 說不在丹尼斯群組的人，規則在 groupUserIds
         const c = sc.cfg;
         const byCard = new Map(players.map(p => [d.cardOf(p.id), p]));
         return { ...g, short: c.shortCall === true, dupSay: c.dupSay !== false, name: g.gid === 'main' ? g.name : c.groupName || g.name, players, byCard, members, bans, headSlot: c.headCardSlot, times: withTimes ? await d.loadTimes() : null,
-            unknown: Object.keys(unknown).filter(u => !members[u] && !ignored[u]).map(u => ({ key: uidKey(u), name: unknown[u] })) };
+            unknown: Object.keys(unknown).filter(u => !members[u] && !ignored[u] && !gone[u]).map(u => ({ key: uidKey(u), name: unknown[u] })) };
     });
 }
 const labelIn = (gi, card, fallback, d) => { const p = card && gi && gi.byCard.get(card); return p ? d.shortName(p.label) : fallback || card || '？'; };
