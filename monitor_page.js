@@ -204,7 +204,8 @@ dialog .nt{font-size:15px;line-height:1.5;white-space:pre-line;overflow-wrap:any
 .pr:first-child{border-top:0}
 .pr .pic{width:44px;height:44px;border-radius:22px;background:var(--soft);display:flex;align-items:center;justify-content:center;font-weight:800;overflow:hidden}
 .pr .pic img{width:100%;height:100%;object-fit:cover}
-.pr select{grid-column:2}
+.pr select,.pr .btn{grid-column:2}
+.pr .btn{justify-self:start}
 .stick{position:sticky;bottom:calc(74px + env(safe-area-inset-bottom,0px));padding:8px 0 10px;background:var(--card);z-index:3}
 .stick .btn{width:100%;min-height:50px}
 #toast{position:fixed;left:12px;right:12px;bottom:calc(80px + env(safe-area-inset-bottom,0px));z-index:7;max-width:560px;margin:0 auto;background:var(--ink);color:var(--bg);border-radius:24px;padding:6px 8px 6px 18px;display:flex;align-items:center;gap:8px;white-space:pre-line;font-size:15px}
@@ -367,6 +368,7 @@ async function copy(t, nm, note) {
 const linkRows = (g, i) => '<div class="ln">' + [['site', '打開網站'], ['setup', '打開設定頁']].filter(x => g.links && g.links[x[0]]).map(x => '<a href="' + h(g.links[x[0]]) + '" target="_blank" rel="noopener noreferrer" aria-label="' + h(g.name) + '，' + x[1] + '，開新分頁">' + x[1] + ico('open') + '</a><button class="btn" type="button" data-cp="' + i + '" data-k="' + x[0] + '" aria-label="複製' + h(g.name) + (x[0] === 'site' ? '的網站' : '的設定頁') + '連結">複製</button>').join('') + '</div>';
 const nap = t => '<div class="empty nap">' + mascot('nap') + '<span>' + t + '</span></div>';
 // 每個 h2 和它下面的東西收進同一張圓角卡片
+const undoWord = m => m.s === 'ignored' ? '改回沒配對' : '取消配對';
 function cards() {
     let box = null;
     for (const n of [...$('v').childNodes]) {
@@ -520,19 +522,25 @@ const VIEW = {
         draw() {
             const d = data, g = d.group;
             if (!g) { head('找不到這個球團', '', 'oops'); $('v').innerHTML = '<p class="empty">球經可能已經不在那個群組了。</p>'; return; }
-            const wait = d.list.filter(m => m.s === 'unknown'), rest = d.list.filter(m => m.s !== 'unknown'), nm = c => (d.players.find(p => p.c === c) || { n: c }).n;
-            head(wait.length ? '還有 ' + wait.length + ' 個帳號沒配對' : '大家都配對好了', g.name + ' 的 LINE 配對', wait.length ? 'wait' : 'happy', 'flag');
+            const wait = d.list.filter(m => m.s === 'unknown'), away = d.list.filter(m => m.s !== 'unknown' && m.away), rest = d.list.filter(m => m.s !== 'unknown' && !m.away), nm = c => (d.players.find(p => p.c === c) || { n: c }).n;
+            head(wait.length ? '還有 ' + wait.length + ' 個帳號沒配對' : away.length ? '有 ' + away.length + ' 個人不在群組' : '大家都配對好了', g.name + ' 的 LINE 配對', wait.length || away.length ? 'wait' : 'happy', 'flag');
             const row = m => '<div class="pr"><span class="pic">' + (m.pic ? '<img src="' + h(m.pic) + '" alt="" loading="lazy">' : h([...m.line][0] || '？')) + '</span><span class="m"><b>' + h(m.line) + '</b>' + (m.auto ? ' <small class="tag">球經自己配的</small>' : m.s === 'pending' ? ' <small class="tag">等這個人第一次說話</small>' : '') + '</span>' +
-                '<select data-k="' + h(m.key) + '" aria-label="' + h(m.line) + ' 是誰"><option value="">' + (m.s === 'unknown' ? '選這是誰' : '取消配對') + '</option>' + d.players.map(p => '<option value="' + h(p.c) + '"' + (p.c === m.c ? ' selected' : '') + '>' + h(p.n) + (p.u && p.c !== m.c ? '（已配對）' : '') + '</option>').join('') + '<option value="__none"' + (m.s === 'ignored' ? ' selected' : '') + '>不是球員</option></select></div>';
-            $('v').innerHTML = (wait.length ? '<div class="card">' + wait.map(row).join('') + '</div>' : '<p class="card">說過話的人都配好了。沒在群組說過話的人，LINE 不讓球經看到。</p>') +
-                (rest.length ? '<div class="card"><details style="border:0;margin:0"><summary>配好的 ' + rest.length + ' 個，要改點這裡</summary><div>' + rest.map(row).join('') + '</div></details></div>' : '');
+                '<select data-k="' + h(m.key) + '" aria-label="' + h(m.line) + ' 是誰">' + (m.s === 'unknown' ? '<option value="">選這是誰</option>' : m.c && !d.players.some(p => p.c === m.c) ? '<option value="" selected>這張卡不在名單上</option>' : '') + d.players.map(p => '<option value="' + h(p.c) + '"' + (p.c === m.c ? ' selected' : '') + '>' + h(p.n) + (p.u && p.c !== m.c ? '（已配對）' : '') + '</option>').join('') + '<option value="__none"' + (m.s === 'ignored' ? ' selected' : '') + '>不是球員</option></select>' + (m.s === 'unknown' ? '' : '<button class="btn" type="button" data-un="' + h(m.key) + '">' + undoWord(m) + '</button>') + '</div>';
+            $('v').innerHTML = (wait.length ? '<div class="card">' + wait.map(row).join('') + '</div>' : away.length ? '' : '<p class="card">說過話的人都配好了。沒在群組說過話的人，LINE 不讓球經看到。</p>') +
+                (away.length ? '<h2>不在群組的 ' + away.length + ' 個</h2><p class="sub">LINE 說這些人不在這個群組。不用配的話按「取消配對」，別人照樣能幫忙 +1。</p><div>' + away.map(row).join('') + '</div>' : '') +
+                (rest.length ? (away.length ? '<h2>其他的</h2>' : '') + '<div class="card"><details style="border:0;margin:0"><summary>配好的 ' + rest.length + ' 個，要改點這裡</summary><div>' + rest.map(row).join('') + '</div></details></div>' : '');
             $('v').querySelectorAll('select[data-k]').forEach(s => {
                 const m = d.list.find(x => x.key === s.dataset.k), was = s.value;
                 s.onchange = () => {
                     const to = s.value, p = d.players.find(x => x.c === to), other = p && p.u && d.list.find(x => x.c === to && x.key !== m.key);
                     s.value = was;
-                    ask({ title: p ? '「' + m.line + '」是 ' + p.n + '？' : to ? '「' + m.line + '」不是球員？' : '取消「' + m.line + '」的配對？', body: other ? p.n + ' 現在配的是「' + other.line + '」，改了之後那個帳號會變成沒配對。' : p ? '以後這個帳號 +1，就算 ' + p.n + ' 報名。' : to ? '這個帳號 +1 不會算。' : '這個帳號會變成沒配對。', yes: p ? '對，配起來' : to ? '不是球員' : '取消配對', no: '先不要', run: () => post({ act: 'pair', g: g.key, key: m.key, to }) });
+                    if (!to) return;
+                    ask({ title: p ? '「' + m.line + '」是 ' + p.n + '？' : '「' + m.line + '」不是球員？', body: other ? p.n + ' 現在配的是「' + other.line + '」，改了之後那個帳號會變成沒配對。' : p ? '以後這個帳號 +1，就算 ' + p.n + ' 報名。' : '這個帳號 +1 不會算。', yes: p ? '對，配起來' : '不是球員', no: '先不要', run: () => post({ act: 'pair', g: g.key, key: m.key, to }) });
                 };
+            });
+            $('v').querySelectorAll('[data-un]').forEach(b => {
+                const m = d.list.find(x => x.key === b.dataset.un), w = undoWord(m);
+                b.onclick = () => ask({ title: w === '取消配對' ? '取消「' + m.line + '」的配對？' : '把「' + m.line + '」改回沒配對？', body: (m.away ? '這個帳號不在群組，之後會從這頁消失。' : m.s === 'pending' ? '這個名字會從這頁拿掉。' : '這個帳號會回到「沒配對」那一區，可以再選是誰。') + (m.c ? '別人照樣能幫 ' + nm(m.c) + ' +1。' : ''), yes: w, no: '先不要', run: () => post({ act: 'pair', g: g.key, key: m.key, to: '' }) });
             });
         },
     },

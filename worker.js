@@ -6,7 +6,7 @@ export { Monitor };
 /**
  * Cloudflare Worker - 台元健身中心會員查詢代理
  * 部署：main 有新的 worker.js，Cloudflare Workers Builds 會自動部署（設定在 wrangler.toml；這個檔會載入 monitor.js、monitor_page.js）
- * 後台版本：2026-12-27 丹尼斯配對清單只列群組裡的人、備份、球團連結、可愛風、返回上一頁、直接操作、AI 記憶、各種開關、預覽、LINE 配對（Cloudflare 可能只看這個檔有沒有動，改 monitor*.js 時這行也要改）
+ * 後台版本：2026-12-27 配對頁標出不在群組的人、取消配對按鈕、丹尼斯配對清單只列群組裡的人、備份、球團連結、可愛風、返回上一頁、直接操作、AI 記憶、各種開關、預覽、LINE 配對（Cloudflare 可能只看這個檔有沒有動，改 monitor*.js 時這行也要改）
  * 
  * 部署：Cloudflare Worker → Edit code → 貼上 → Deploy
  */
@@ -1759,7 +1759,7 @@ async function adminGroup(raw, g) {
 // 要存的資料：只收認得的，以後多了新的一種會列在檔案的 unknown，不會不見也不會誤存。
 // 不存：聊天內容（line_msg、AI 最近訊息）、暫存（*_pending、清空的備份）、用量、陌生人的私訊（dm:）、球團密碼
 const BACKUP_KEY_RE = /^(?:g:[^:]+:)?(?:(?:group_config|roster|club_info|ball_purchases|frequency_tiers|payment_status|public_account|ball_inventory|ban_records|line_members|line_names|line_pics|line_unknown|line_ignored|line_pending_names|line_pair_manual|line_who_asked|line_stickers|line_extra_players|line_eng_pending|line_ai_chats|line_main_group)$|line_ai_mem:|line_signup:|line_signup_journal:|line_notice:|line_nogame:|line_heads:|club:|club_gid:)/;
-const BACKUP_SKIP_RE = /^(?:dm:|(?:g:[^:]+:)?(?:line_msg:|line_prof_seen:|line_[a-z_]+_pending(?::|$)|line_clear_|line_ai_recent:|line_ai_chime:|line_ai_usage:|line_dup_pushed:|line_elsewhere$))/;
+const BACKUP_SKIP_RE = /^(?:dm:|(?:g:[^:]+:)?(?:line_msg:|line_prof_seen:|line_[a-z_]+_pending(?::|$)|line_clear_|line_ai_recent:|line_ai_chime:|line_ai_usage:|line_dup_pushed:|line_elsewhere$|line_here$))/;
 async function backupKV(raw) {
     const kv = raw.BALL_KV, keys = [], unknown = [];
     let cursor;
@@ -1898,7 +1898,7 @@ async function adminDo(raw, b, audit) {
             const now = await kvGetJson(env, KV_MEMBERS, {}), unknown = await kvGetJson(env, KV_UNKNOWN, {}), lost = Object.keys(before).filter(u => !now[u] && !(u === m.key && to === '__none') && !unknown[u]);
             if (lost.length) { const names = await kvGetJson(raw, KV_NAMES, {}); for (const u of lost) unknown[u] = names[u] || 'LINE 用戶'; await kvPutJson(env, KV_UNKNOWN, unknown); }
             const p = to && to !== '__none' ? (await loadSitePlayers()).find(x => cardOf(x.id) === to) : null;
-            const said = p ? `配成 ${shortName(p.label)}` : to ? '標成不是球員' : '取消配對';
+            const said = p ? `配成 ${shortName(p.label)}` : to ? '標成不是球員' : m.status === 'ignored' ? '改回沒配對' : '取消配對';
             audit.extra.push({ gid, act: 'set', d: { t: `把 LINE「${m.lineName}」${said}` } });
             return { ok: true, text: `「${m.lineName}」${said}了` };
         });
@@ -5608,7 +5608,9 @@ function callGymReminder(from, to) {
 // 丹尼斯 = 配過、標過的人，加上「LINE 說人在這個群組」的沒配對的人（韋伶 12-26：私訊過球經的人、別的群組的人不要出現）。
 //   自己這份 line_unknown 裡的：LINE 確定說不在才不列（查不到照舊列）；只有共用名字、沒記在這份的：LINE 確定說在才列
 const KV_ELSEWHERE = 'line_elsewhere'; // { userId: 查的時間 } LINE 說不在丹尼斯群組的人，7 天內不重查；他在群組一說話就拿掉
-const ELSEWHERE_MS = 7 * 86400e3, IN_GROUP_MAX = 30;
+// 配過、標過的人也問，只是用來在後台標「不在群組」（回傳的 .away）：一天最多問一次
+const KV_HERE = 'line_here'; // { userId: 查的時間 } LINE 說在丹尼斯群組的人
+const ELSEWHERE_MS = 7 * 86400e3, HERE_MS = 86400e3, IN_GROUP_MAX = 40;
 async function inGroupNow(env, gid, uid) { // true 在 / false 不在 / null 查不到
     try {
         const r = await fetch(`https://api.line.me/v2/bot/group/${gid}/member/${uid}`, { headers: { Authorization: `Bearer ${env.LINE_CHANNEL_ACCESS_TOKEN}` } });
@@ -5619,21 +5621,32 @@ async function groupUserIds(env, names) {
     const [unknown, members, ignored] = await Promise.all([KV_UNKNOWN, KV_MEMBERS, KV_IGNORED].map(k => kvGetJson(env, k, {})));
     const own = new Set([...Object.keys(unknown), ...Object.keys(members), ...Object.keys(ignored)]);
     if (scope().club) return own;
-    const gone = await kvGetJson(env, KV_ELSEWHERE, {}), now = Date.now();
+    const [gone, here] = await Promise.all([KV_ELSEWHERE, KV_HERE].map(k => kvGetJson(env, k, {}))), now = Date.now();
+    const fresh = (at, ms) => now - at < ms;
     const settled = u => members[u] || ignored[u];
-    const ask = [...new Set([...Object.keys(unknown), ...Object.keys(names)])].filter(u => !settled(u) && !(now - gone[u] < ELSEWHERE_MS)).slice(0, IN_GROUP_MAX);
+    const ask = [...new Set([...Object.keys(unknown), ...Object.keys(members), ...Object.keys(ignored), ...Object.keys(names)])].filter(u => settled(u) ? !fresh(gone[u], HERE_MS) && !fresh(here[u], HERE_MS) : !fresh(gone[u], ELSEWHERE_MS)).slice(0, IN_GROUP_MAX);
     const gid = ask.length ? await env.BALL_KV.get(KV_MAIN_GROUP) : null;
     const said = new Map(gid ? await Promise.all(ask.map(async u => [u, await inGroupNow(env, gid, u)])) : []);
     // 說「不在」要球經自己還在群組裡才算數，不然每個人都會查成不在
     if ([...said.values()].includes(false) && !(await botSurelyInGroup(env, gid))) for (const [u, v] of said) if (v === false) said.set(u, null);
     const found = [...said].filter(([, v]) => v === false).map(([u]) => u);
-    if (found.length) {
-        for (const u of Object.keys(gone)) if (!(now - gone[u] < ELSEWHERE_MS)) delete gone[u];
-        for (const u of found) gone[u] = now;
-        try { await kvPutJson(env, KV_ELSEWHERE, gone); } catch (e) { /* 存不了就下次再查 */ }
-    }
-    const uids = new Set([...own].filter(u => settled(u) || !(now - gone[u] < ELSEWHERE_MS)));
+    const came = [...said].filter(([u, v]) => v && gone[u]).map(([u]) => u), seen = [...said].filter(([u, v]) => v && settled(u)).map(([u]) => u);
+    try {
+        if (found.length || came.length) {
+            for (const u of Object.keys(gone)) if (!fresh(gone[u], ELSEWHERE_MS)) delete gone[u];
+            for (const u of came) delete gone[u];
+            for (const u of found) gone[u] = now;
+            await kvPutJson(env, KV_ELSEWHERE, gone);
+        }
+        if (seen.length) {
+            for (const u of Object.keys(here)) if (!fresh(here[u], HERE_MS)) delete here[u];
+            for (const u of seen) here[u] = now;
+            await kvPutJson(env, KV_HERE, here);
+        }
+    } catch (e) { /* 存不了就下次再查 */ }
+    const uids = new Set([...own].filter(u => settled(u) || !fresh(gone[u], ELSEWHERE_MS)));
     for (const [u, v] of said) if (v) uids.add(u);
+    uids.away = new Set([...own].filter(u => settled(u) && fresh(gone[u], ELSEWHERE_MS)));
     return uids;
 }
 
@@ -5652,7 +5665,7 @@ async function getLineMembers(env, origin) {
         list.push({
             key: uid, lineName: names[uid] || unknown[uid] || '（還沒抓到 LINE 名字）', pictureUrl: pics[uid] || null,
             playerId: m ? m.playerId : null, label: m ? m.label : null, auto: m && m.auto ? m.auto : undefined,
-            status: m ? 'bound' : ignored[uid] ? 'ignored' : 'unknown',
+            status: m ? 'bound' : ignored[uid] ? 'ignored' : 'unknown', away: uids.away && uids.away.has(uid) ? true : undefined,
         });
     }
     for (const lower of Object.keys(pending)) {

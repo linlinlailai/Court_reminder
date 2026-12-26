@@ -491,7 +491,7 @@ const VIEWS = {
             const pic = u => /^https:\/\/[\w.-]+\.line-scdn\.net\/[\w./-]+$/.test(u || '') ? u : null;
             const used = new Set(list.filter(m => m.playerId).map(m => d.cardOf(m.playerId)));
             return { ...base, group: { key: g.key, name: g.name }, players: players.map(p => ({ c: d.cardOf(p.id), n: d.shortName(p.label), u: used.has(d.cardOf(p.id)) ? 1 : 0 })),
-                list: list.map(m => ({ key: uidKey(m.key), line: m.lineName, pic: pic(m.pictureUrl), c: m.playerId ? d.cardOf(m.playerId) : null, s: m.status, auto: m.auto ? 1 : 0 })) };
+                list: list.map(m => ({ key: uidKey(m.key), line: m.lineName, pic: pic(m.pictureUrl), c: m.playerId ? d.cardOf(m.playerId) : null, s: m.status, auto: m.auto ? 1 : 0, away: m.away ? 1 : 0 })) };
         });
     },
     async dmai({ env, d, st }) {
