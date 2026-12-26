@@ -190,6 +190,17 @@ export class Monitor extends DurableObject {
         return true;
     }
 
+    // 換卡號、換名字：這一團以前的紀錄一起換，個人頁和時間軸才對得上
+    async rekey(gid, was, card, name) {
+        this.ctx.storage.transactionSync(() => {
+            this.sql.exec('UPDATE su SET card = ?, name = ? WHERE gid = ? AND card = ?', card, name, gid, was);
+            this.sql.exec('UPDATE su SET wcard = ?, who = ? WHERE gid = ? AND wcard = ?', card, name, gid, was);
+            this.sql.exec('UPDATE ev SET card = ?, name = ? WHERE gid = ? AND card = ?', card, name, gid, was);
+            this.sql.exec('UPDATE ev SET wcard = ?, who = ? WHERE gid = ? AND wcard = ?', card, name, gid, was);
+            if (was !== card) for (const [t, c] of [['ev', 'd'], ['nt', 'j']]) this.sql.exec(`UPDATE ${t} SET ${c} = REPLACE(${c}, ?, ?) WHERE gid = ? AND ${c} LIKE ?`, '"' + was, '"' + card, gid, '%"' + was + '%');
+        });
+    }
+    async touchedGroup(gid, since) { return this.all("SELECT k FROM touch WHERE at > ? AND k LIKE 'out %'", since).some(r => (r.k.match(/^out g:([^:]+):/) || [0, 'main'])[1] === gid && /line_signup:|line_notice:|ban_records$|line_members$|roster$|line_extra_players$|group_config$/.test(r.k)); }
     async rename(key, name) { this.setMeta('groups', JSON.stringify(JSON.parse(this.meta('groups') || '[]').map(g => g.key === key ? { ...g, name, line: name } : g))); }
     // === 給後台頁看的 ===
     async days(gids, days) {
@@ -534,6 +545,18 @@ const VIEWS = {
         const [infos, ai, mainGid, main] = await Promise.all([Promise.all(live.map(g => groupInfo(env, d, g))), d.kvGetJson(env, 'line_ai_chats', {}), env.BALL_KV.get('line_main_group'), d.kvGetJson(env, 'group_config', null)]);
         return { now: Date.now(), groups: st.groups.map(x => ({ key: x.key, name: x.name })), dupPush: !(main && main.dupPush === false), dm: Object.keys(ai).filter(k => ai[k] && /^U/.test(k)).length,
             list: infos.map(gi => ({ key: gi.key, name: gi.name, ai: !!ai[gi.gid === 'main' ? mainGid : gi.gid], short: gi.short, dupSay: gi.dupSay })) };
+    },
+    // 一團的名單：名字、綽號、卡號。末三碼不送到瀏覽器
+    async roster({ env, d, st, q }) {
+        const base = { now: Date.now(), groups: st.groups.map(x => ({ key: x.key, name: x.name })) };
+        const g = st.groups.find(x => !x.left && x.key === q.get('g'));
+        if (!g) return { ...base, group: null };
+        const genv = g.gid === 'main' ? env : d.clubEnv(env, { gid: g.gid, code: g.key, name: g.name });
+        return await d.inScope(await d.buildScope(env, genv), async () => {
+            const [players, own, extra] = [await d.loadPlayers(env, genv), g.gid === 'main' ? [] : await d.kvGetJson(genv, 'roster', []), await d.kvGetJson(genv, 'line_extra_players', [])];
+            const rows = new Map([...extra, ...own].map(p => [d.cardOf(p.id), p]));
+            return { ...base, group: { key: g.key, name: g.name }, list: players.map(p => { const c = d.cardOf(p.id), r = rows.get(c), k = d.nickList(r && r.nick); return { c, l: p.label, f: String(p.id).slice(7).replace(/\d+$/, ''), k, kf: r && !r.nickOnly ? [] : (p.nicks || []).filter(x => !k.includes(x)), h: p.headCard ? 1 : 0, e: r && !r.nickOnly ? 1 : 0 }; }) };
+        });
     },
     // 哪些貼圖算 +1：各團自己一份；再加上最近傳過、哪一團都沒設定的
     async stickers({ env, d, st, stub }) {

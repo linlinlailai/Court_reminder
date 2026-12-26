@@ -6,7 +6,7 @@ export { Monitor };
 /**
  * Cloudflare Worker - 台元健身中心會員查詢代理
  * 部署：main 有新的 worker.js，Cloudflare Workers Builds 會自動部署（設定在 wrangler.toml；這個檔會載入 monitor.js、monitor_page.js）
- * 後台版本：2026-12-27 球團名字跟著 LINE、刪時間軸紀錄、貼圖頁、復原、配對頁標出不在群組的人、取消配對按鈕、丹尼斯配對清單只列群組裡的人、備份、球團連結、可愛風、返回上一頁、直接操作、AI 記憶、各種開關、預覽、LINE 配對（Cloudflare 可能只看這個檔有沒有動，改 monitor*.js 時這行也要改）
+ * 後台版本：2026-12-27 管名單、球團名字跟著 LINE、刪時間軸紀錄、貼圖頁、復原、配對頁標出不在群組的人、取消配對按鈕、丹尼斯配對清單只列群組裡的人、備份、球團連結、可愛風、返回上一頁、直接操作、AI 記憶、各種開關、預覽、LINE 配對（Cloudflare 可能只看這個檔有沒有動，改 monitor*.js 時這行也要改）
  * 
  * 部署：Cloudflare Worker → Edit code → 貼上 → Deploy
  */
@@ -1007,7 +1007,7 @@ const router = {
                 return jsonResp({ success: true, result: (await adminPairLines(env, String(body.text || ''))) || '沒有看到「LINE名字=名字」的行' }, origin);
             }
             if (url.pathname === '/extra-players' && request.method === 'GET') {
-                return jsonResp({ success: true, players: currentExtras().map(p => ({ id: p.id, label: p.label })) }, origin);
+                return jsonResp({ success: true, players: currentExtras().filter(p => !p.nickOnly).map(p => ({ id: p.id, label: p.label })) }, origin);
             }
             if (url.pathname === '/line-notice' && request.method === 'GET') {
                 const date = url.searchParams.get('date') || taipeiToday();
@@ -1596,7 +1596,7 @@ function newAudit(event) {
 // === 後台的「復原」 ===
 // 後台每改一次，就把動到的資料改之前、改之後的樣子放在 Monitor 10 分鐘。這些資料後來又被別人（群組、網站、後台自己）改過就不給復原，免得蓋掉。
 // 誰改過看 Monitor 記的（touch），不看 KV，因為 KV 在別的地方會慢一分鐘
-const UNDO_KEY_RE = /^(?:g:[^:]+:)?(?:line_signup:|line_notice:|line_nogame:|line_ai_mem:|line_heads:|(?:ban_records|roster|group_config|line_members|line_unknown|line_ignored|line_pending_names|line_pair_manual|line_extra_players|line_ai_chats|line_nick_edits|line_stickers)$)/;
+const UNDO_KEY_RE = /^(?:g:[^:]+:)?(?:line_signup:|line_notice:|line_nogame:|line_ai_mem:|line_heads:|(?:ban_records|roster|group_config|line_members|line_unknown|line_ignored|line_pending_names|line_pair_manual|line_extra_players|line_ai_chats|line_stickers)$)/;
 function undoKV(kv, rec) {
     const before = async k => {
         if (!UNDO_KEY_RE.test(k) || rec.before.has(k)) return;
@@ -1613,7 +1613,7 @@ function undoKV(kv, rec) {
         delete: async k => { await before(k); await kv.delete(k); if (rec.before.has(k)) rec.after.set(k, null); },
     };
 }
-const UNDO_WHAT = [[/line_notice:|line_heads:/, '排好的名單'], [/line_nogame:/, '成團的狀態'], [/line_signup:/, '這個報名'], [/ban_records$/, '記點'], [/roster$|line_extra_players$|line_nick_edits$/, '球員名單'], [/line_ai_mem:/, 'AI 記憶'], [/line_ai_chats$/, 'AI 的開關'], [/line_stickers$/, '這團的貼圖'], [/group_config$/, '這團的設定']];
+const UNDO_WHAT = [[/line_notice:|line_heads:/, '排好的名單'], [/line_nogame:/, '成團的狀態'], [/line_signup:/, '這個報名'], [/ban_records$/, '記點'], [/roster$|line_extra_players$/, '球員名單'], [/line_ai_mem:/, 'AI 記憶'], [/line_ai_chats$/, 'AI 的開關'], [/line_stickers$/, '這團的貼圖'], [/group_config$/, '這團的設定']];
 const undoWhat = k => (UNDO_WHAT.find(x => x[0].test(k)) || [0, 'LINE 配對'])[1];
 async function adminUndo(raw, id, audit) {
     const no = text => ({ ok: false, text });
@@ -1720,7 +1720,7 @@ async function auditFlush(rawEnv, a) {
 async function auditDiff(rawEnv, a, pack) {
     // 後台按的、沒有動到報名資料的事（開關 AI、改記憶）
     for (const x of a.extra) pack.ev.push({ at: a.at, src: 'admin', uid: a.admin.uid, who: a.admin.name, wcard: a.admin.card, ...x });
-    if (!a.ops.length && !a.ai.length) return;
+    if (a.quiet || (!a.ops.length && !a.ai.length)) return; // quiet：後台改名單，紀錄由 Monitor.rekey 一起換，不當成有人取消又報名
     const J = s => { try { return s ? JSON.parse(s) : null; } catch (e) { return null; } };
     const uid = a.admin ? a.admin.uid : a.event && a.event.source && a.event.source.userId;
     const names = await kvGetJson(rawEnv, KV_NAMES, {});
@@ -1836,7 +1836,7 @@ function adminDeps() {
         // 在那一團的範圍裡讀 LINE 配對清單（別團看不到丹尼斯的人，規則在 groupUserIds）
         lineMembers: async env => (await (await getLineMembers(env, null)).json()).members,
         dmPeople: adminDmPeople,
-        followNames, kvGetJson, allClubs, clubEnv, buildScope, inScope, cardOf, shortName, linksOf: key => (key === 'main' ? { site: DEFAULT_GROUP_CONFIG.siteUrl } : clubLinks(key)), mainName: DEFAULT_GROUP_CONFIG.groupName, aiFree: AI_FREE_NEURONS, aiStop: AI_STOP_NEURONS,
+        followNames, nickList, kvGetJson, allClubs, clubEnv, buildScope, inScope, cardOf, shortName, linksOf: key => (key === 'main' ? { site: DEFAULT_GROUP_CONFIG.siteUrl } : clubLinks(key)), mainName: DEFAULT_GROUP_CONFIG.groupName, aiFree: AI_FREE_NEURONS, aiStop: AI_STOP_NEURONS,
         loadPlayers: async (rawEnv, env) => {
             if (!env.CLUB) EXTRA_PLAYERS = await kvGetJson(rawEnv, KV_EXTRA_PLAYERS, []).catch(() => []);
             return loadSitePlayers();
@@ -2017,6 +2017,65 @@ async function adminDo(raw, b, audit) {
         await setGroupFlag(raw, b.g, 'dupSay', on);
         audit.extra.push({ gid, act: 'set', d: { t: `${on ? '打開' : '關掉'}撞卡時在群組說` } });
         return { ok: true, text: `撞卡時${on ? '會' : '不會'}在這個群組說，最慢一分鐘後生效` };
+    }
+    // 名單：加人；改名字、綽號、卡號
+    if (b.act === 'addplayer' || b.act === 'player') {
+        return await inScope(await buildScope(raw, env), async () => {
+            if (gid === 'main') EXTRA_PLAYERS = await kvGetJson(raw, KV_EXTRA_PLAYERS, []).catch(() => []);
+            const players = await loadSitePlayers(), nf = s => String(s || '').normalize('NFKC').replace(/\s+/g, ' ').trim();
+            if (!players.length && gid === 'main') return no('現在讀不到網站的名單，等一下再試');
+            const card = nf(b.act === 'player' ? b.to || b.card : b.card).toUpperCase(), stub = monitorStub(raw);
+            if (!CARD_ONLY_RE.test(card)) return no('卡號要兩個英文字母加五碼，例如 CK55677');
+            const me = b.act === 'player' ? players.find(p => cardOf(p.id) === b.card) : null;
+            if (b.act === 'player' && !me) return no('名單上找不到這個人，按「更新」再試一次');
+            const other = players.filter(p => p !== me), had = other.find(p => cardOf(p.id) === card);
+            if (had) return no(`${card} 已經是${shortName(had.label)}的卡了`);
+            const full = nf(b.full), name = nf(b.name) || (b.act === 'player' ? me.label : full.length >= 3 && /^[\u4e00-\u9fff]+$/.test(full) ? full.slice(1) : full);
+            if (!name || name.length > 24 || !/^[\p{L}\p{N} .'()（）-]+$/u.test(name) || /^\d/.test(name)) return no('名字只能用文字，最多 24 個字，例如「佳佳 Ann」');
+            const nicks = [...new Set(nickList(nf(b.nick)))];
+            if (nicks.some(x => x.length > 12 || !/^[\p{L}\p{N} .'-]+$/u.test(x) || /^\d+$/.test(x)) || nicks.length > 6) return no('綽號最多 6 個，每個最多 12 個字，用逗號分開');
+            // 跟別人同名的話，群組打「名字+1」就分不出是誰
+            const wordsOf = p => [...String(p.label).split(/\s+/), fullNameOf(p), ...p.nicks].map(nameKey).filter(Boolean);
+            const mine = [...(b.act === 'player' && name === me.label ? [] : [shortName(name)]), ...nicks].map(nameKey), clash = other.find(p => wordsOf(p).some(w => mine.includes(w)));
+            if (clash) return no(`跟${shortName(clash.label)}的名字或綽號一樣，球經會分不出是誰，換一個`);
+            if (b.act === 'addplayer') {
+                if (!/^(?:[\u4e00-\u9fff]{2,5}|[A-Za-z][A-Za-z .'-]{1,24})$/.test(full)) return no('全名要填，例如 朋佳佳');
+                const last3 = nf(b.last3);
+                if (last3 && !/^\d{3}$/.test(last3)) return no('身分證末三碼是 3 個數字，沒有就留空白');
+                if (!(await addPlayerEntry(env, `${card}${full.replace(/ /g, '')}${last3}`, name))) return no('這筆資料格式不對，檢查一下再試');
+                audit.extra.push({ gid, act: 'set', d: { t: `把 ${name} 加進名單` } });
+                audit.quiet = true;
+                return { ok: true, text: `${name} 加進名單了，在群組打「${shortName(name)}+1」就能報名` };
+            }
+            const inRoster = !!scope().club && (await kvGetJson(env, ROSTER_KV_KEY, [])).some(p => cardOf(p.id) === b.card), key = inRoster ? ROSTER_KV_KEY : KV_EXTRA_PLAYERS;
+            const list = await kvGetJson(env, key, []), at = list.findIndex(p => p && cardOf(p.id) === b.card), row = list[at], moved = card !== b.card, renamed = name !== me.label;
+            audit.quiet = true;
+            if (!row || row.nickOnly) {
+                if (moved || renamed) return no('這位寫在網站程式裡，後台只能加綽號。名字和卡號要改的話跟我說，我改網站');
+                const same = nickList(row && row.nick).join() === nicks.join();
+                if (same) return no('沒有改到東西');
+                const rest = list.filter((_, i) => i !== at);
+                if (nicks.length) rest.push({ id: me.id, label: me.label, nick: nicks.join(','), nickOnly: true });
+                await kvPutJson(env, key, rest);
+                audit.extra.push({ gid, act: 'set', d: { t: `改了 ${shortName(me.label)} 的綽號` } });
+                return { ok: true, text: `${shortName(me.label)} 的綽號改好了，最慢一分鐘後生效` };
+            }
+            if (!moved && !renamed && nickList(row.nick).join() === nicks.join()) return no('沒有改到東西');
+            const entry = { ...row, id: card + String(row.id).slice(7), label: name };
+            if (nicks.length) entry.nick = nicks.join(','); else delete entry.nick;
+            if (moved || renamed) {
+                // 群組剛有人報名或改名單的話，這裡可能還看不到，等一下免得漏掉
+                if (stub && await stub.touchedGroup(gid, Date.now() - 65e3)) return no('群組剛剛有人報名或改名單，等一分鐘再改，免得漏掉');
+                await rewritePlayer(env, row, entry, me.label);
+                if (stub) await stub.rekey(gid, b.card, card, shortName(name));
+                audit.noUndo = true;
+            }
+            list[at] = entry;
+            await kvPutJson(env, key, list);
+            const what = [moved ? `卡號從 ${b.card} 改成 ${card}` : '', renamed ? `名字改成 ${name}` : '', nickList(row.nick).join() !== nicks.join() ? '改了綽號' : ''].filter(Boolean).join('，');
+            audit.extra.push({ gid, act: 'set', d: { t: `${shortName(me.label)}：${what}` } });
+            return { ok: true, text: `改好了，${shortName(me.label)}：${what}。最慢一分鐘後生效` };
+        });
     }
     if (b.act === 'linename') {
         if (gid === 'main') return no('丹尼斯本來就跟著 LINE 的名字');
@@ -2406,10 +2465,14 @@ function currentExtras() {
     const s = scope();
     return (s.club ? s.extras : EXTRA_PLAYERS) || [];
 }
+const nickList = s => String(s || '').split(/[,，、]/).map(x => x.trim()).filter(Boolean);
 function withExtraPlayers(players) {
     if (!players.length && !scope().club) return players; // 讀不到網站時不要只剩新球員
+    // nickOnly：名字和卡號寫在網站程式裡的人（丹尼斯），後台只幫他多加綽號
+    const more = new Map(currentExtras().filter(p => p && p.nickOnly && p.id).map(p => [cardOf(p.id), nickList(p.nick)]));
+    if (more.size) players = players.map(p => (more.has(cardOf(p.id)) ? { ...p, nicks: [...new Set([...p.nicks, ...more.get(cardOf(p.id))])] } : p));
     const have = new Set(players.map(p => cardOf(p.id)));
-    const extra = currentExtras().filter(p => p && p.id && !have.has(cardOf(p.id)))
+    const extra = currentExtras().filter(p => p && p.id && !p.nickOnly && !have.has(cardOf(p.id)))
         .map(p => ({ id: p.id, label: p.label, headCard: false, nicks: String(p.nick || '').split(/[,，、]/).map(x => x.trim()).filter(Boolean), extra: true }));
     return [...players, ...extra];
 }
@@ -4347,6 +4410,7 @@ async function loadSignups(env, date, dedupe = true) {
     const seen = new Set(list.map(s => s.key));
     for (const [key, meta] of Object.entries(j.added)) {
         if (!seen.has(key) && !removed.has(key)) list.push({ ...meta, date, key });
+        else if (meta.jat && seen.has(key)) list = list.map(s => (s.key === key ? { ...meta, date, key } : s)); // 後台剛改過卡號或名字：KV 的清單還沒更新
     }
     list.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
     // 報名時還沒配對、後來才配好（網站連連看、「我是」、球經自動配）的人：照現在的配對補上名字，不再顯示「未綁定」
@@ -4823,10 +4887,15 @@ async function maybeAddPlayer(env, groupId, userId, text) {
     const short = parts.short || (parts.full.length >= 3 ? parts.full.slice(1) : parts.full);
     const label = parts.eng ? `${short} ${parts.eng}` : short;
     const id = `${parts.card}${parts.full}${parts.last3 || ''}`;
+    if (!(await addPlayerEntry(env, id, label))) return '這筆資料格式不對，請再打一次，例如：加入球員 CK55677 朋佳佳 佳佳 193';
+    return `已加入名單：${label}（${id}）\n之後打「${short}+1」就可以報名`;
+}
+// 加進這一團的名單（群組打「加入球員」、後台按的都走這裡）
+async function addPlayerEntry(env, id, label) {
     if (scope().club) {
         const roster = await kvGetJson(env, ROSTER_KV_KEY, []);
         const entry = normalizeRosterEntry({ id, label });
-        if (!entry) return '這筆資料格式不對，請再打一次，例如：加入球員 CK55677 朋佳佳 佳佳 193';
+        if (!entry) return false;
         roster.push(entry);
         await kvPutJson(env, ROSTER_KV_KEY, roster);
         if (scope().roster) scope().roster.push(entry);
@@ -4836,7 +4905,34 @@ async function maybeAddPlayer(env, groupId, userId, text) {
         await kvPutJson(env, KV_EXTRA_PLAYERS, extras);
         EXTRA_PLAYERS = extras;
     }
-    return `已加入名單：${label}（${id}）\n之後打「${short}+1」就可以報名`;
+    return true;
+}
+
+// === 後台管名單：改名字、綽號、卡號 ===
+// 卡號在好多地方當鑰匙，要一起換：名單、LINE 配對、先配好的名字、今天明天的報名和排好的名單、記點、固定時段、清空名單的備份、Monitor 的紀錄。
+// 分帳、買球、庫存、分級是用「名字」記的，所以改名字時跟著換。只動這一團；名單最後才寫，中途失敗的話再按一次就會補完
+async function rewritePlayer(env, old, entry, was) {
+    const oldCard = cardOf(old.id), card = cardOf(entry.id), moved = card !== oldCard;
+    const swap = v => typeof v === 'string' ? (cardOf(v) === oldCard ? card + v.slice(7) : v) : Array.isArray(v) ? v.map(swap) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [cardOf(k) === oldCard ? card + k.slice(7) : k, swap(x)])) : v;
+    const put = async (key, fn, o) => { const s = await env.BALL_KV.get(key); if (!s) return; const n = JSON.stringify(fn(JSON.parse(s))); if (n !== s) await env.BALL_KV.put(key, n, o); };
+    await put(KV_MEMBERS, m => Object.fromEntries(Object.entries(m).map(([u, x]) => [u, x && cardOf(x.playerId) === oldCard ? { ...x, playerId: entry.id, label: entry.label } : x])));
+    await put(BAN_RECORDS_KV_KEY, l => l.map(r => (cardOf(r.playerId) === oldCard ? { ...r, playerId: swap(r.playerId), playerLabel: entry.label } : r)));
+    const today = taipeiToday();
+    for (const day of [today, addDays(today, 1)]) {
+        const mine = (await loadSignups(env, day, false)).filter(s => s.playerId && cardOf(s.playerId) === oldCard);
+        if (mine.length) await putBackSignups(env, day, mine.map(({ key, date: _d, jat: _j, ...m }) => ({ key, meta: { ...m, playerId: entry.id, label: entry.label } })));
+        if (moved) await put(noticeKey(day), swap);
+    }
+    if (moved) {
+        await put(KV_PENDING, m => Object.fromEntries(Object.entries(m).map(([k, x]) => [k, x && x.card === oldCard ? { ...x, card } : x])));
+        await put(KV_ENG_PENDING, l => l.map(x => (x.card === oldCard ? { ...x, card } : x)));
+        await put(CLEAR_UNDO_KEY, swap, { expirationTtl: 1800 });
+        if (scope().club) await put(GROUP_CONFIG_KV_KEY, c => (c.fixedSlots ? { ...c, fixedSlots: swap(c.fixedSlots) } : c));
+    }
+    if (entry.label !== was) {
+        const re = v => v === was ? entry.label : Array.isArray(v) ? v.map(re) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k === was ? entry.label : k, re(x)])) : v;
+        for (const k of [BALL_KV_KEY, TIER_KV_KEY, PAYMENT_KV_KEY, BALL_INVENTORY_KV_KEY]) await put(k, re);
+    }
 }
 
 // 「生明天通知」「明天生通知」「排明天名單」→ 'make'；「重新生明天通知」→ 'fresh'；「明天通知」「明天的通知」→ 'show'
@@ -5542,7 +5638,7 @@ async function maybeSetEnglishName(env, userId, text) {
     else item = pending[0];
     if (!item) return null;
     const extras = await kvGetJson(env, KV_EXTRA_PLAYERS, []);
-    const p = extras.find(x => (item.card && cardOf(x.id) === item.card) || x.label.split(/\s+/)[0] === item.short);
+    const p = extras.find(x => !x.nickOnly && (item.card && cardOf(x.id) === item.card) || (!x.nickOnly && x.label.split(/\s+/)[0] === item.short));
     if (!p) return explicit ? `「${item.short}」不是 bot 自動加的新球員，網站上原本的名字要改網站名單` : null;
     const short = p.label.split(/\s+/)[0];
     let reply;

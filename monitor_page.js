@@ -89,6 +89,7 @@ details[open] summary::after{transform:rotate(-135deg);margin-bottom:-4px}
 .row:first-child,h2+.row{border-top:0}
 .row time{flex:none;width:46px;color:var(--dim);font-variant-numeric:tabular-nums;font-size:14px}
 .row .m{flex:1;overflow-wrap:anywhere}
+.fm label{display:block;margin-top:12px;font-weight:700}.fm input{width:100%;min-height:48px;margin-top:4px;border:2px solid var(--line);border-radius:18px;background:var(--card);color:inherit;padding:0 14px;font-size:16px;font-weight:400}.fm small{display:block;font-weight:400;color:var(--dim);font-size:14px}
 .row small,.sub{color:var(--dim);font-size:14px}
 .sub{margin:10px 0}
 .row .e{flex:none;max-width:38%;text-align:right;font-size:14px;color:var(--dim)}
@@ -492,6 +493,7 @@ const VIEW = {
             o += '<button class="btn" type="button" id="mp" style="width:100%">預覽' + word + '的生通知</button>';
             o += '<h2>幫人報名</h2>' + (free.length ? '<p class="sub">點名字，可以一次選好幾位。</p><div class="f" style="margin-top:8px"><input class="all" id="mq" type="search" placeholder="找名字或卡號" aria-label="找名字或卡號" value="' + h(st.mq) + '"></div><div class="ch" id="mc"></div><div class="stick" id="ms"><button class="btn go" type="button" id="mu"></button></div>' : '<p class="empty">' + (g.players.length ? '名單上的人都報名了。' : '這一團還沒有球員名單，先到那一團的設定頁加球員。') + '</p>');
             o += '<a class="lk" href="#l-' + h(g.key) + '">LINE 配對' + (g.unpaired ? '，' + g.unpaired + ' 個還沒配' : '') + '</a>';
+            o += '<a class="lk" href="#r-' + h(g.key) + '">球員名單：加人、改綽號、改卡號</a>';
             o += '<h2>這一團的開關</h2><div>' + sw('ma', 'AI 小幫手', g.ai, '看不懂的話會請 AI 幫忙，也會聊天') + sw('mh', '喊缺人', g.short, '有人 +1 或取消後差一位，球經就在回覆裡喊，例如「缺一就成團」') + sw('mz', '撞卡提醒', g.dupSay, '同一張卡今天在別團也排了，就在這個群組說一聲') + '</div>' +
                 '<p class="sub">在這裡改的不會在群組發訊息。</p>';
             if (g.line) o += '<h2>球團名字</h2><p>LINE 群組現在叫「' + h(g.line) + '」，這裡用的是「' + h(g.name) + '」，所以不會自動換。</p><button class="btn" type="button" id="ln" style="width:100%">改用 LINE 的名字</button>';
@@ -534,6 +536,38 @@ const VIEW = {
                 const ps = st.pick.map(c => free.find(p => p.c === c)), hs = ps.filter(p => p.h), bs = ps.filter(p => p.b && p.b > day && !p.h);
                 ask({ title: '幫 ' + ps.length + ' 人報名' + word + '？', body: g.name + '，' + mdw(day) + '\n' + ps.map(p => p.n).join('、') + (hs.length ? '\n' + hs.map(p => p.n).join('、') + ' 是人頭卡，幫忙報的不會排進時段。' : '') + (bs.length ? '\n' + bs.map(p => p.n).join('、') + ' 的卡還在禁用中，不會排進時段。' : ''), yes: '報名', run: async () => { const r = await post({ act: 'up', g: g.key, day, cards: st.pick }); if (r && r.ok) st.pick = []; return r; } });
             };
+        },
+    },
+    roster: {
+        load: () => ['roster', { g: st.mg }],
+        draw() {
+            const d = data, g = d.group;
+            if (!g) { head('找不到這個球團', '', 'oops'); $('v').innerHTML = '<p class="empty">球經可能已經不在那個群組了。</p>'; return; }
+            head(d.list.length ? '名單上有 ' + d.list.length + ' 個人' : '名單還是空的', g.name, d.list.length ? 'happy' : 'wait', 'list');
+            const fixed = d.list.some(p => !p.e), short = p => p.l.split(' ')[0];
+            $('v').innerHTML = '<button class="btn go" type="button" id="ra" style="width:100%">加新球友</button>' +
+                (d.list.length ? '<div class="f" style="margin:14px 0"><input class="all" id="mq" type="search" placeholder="找名字、綽號或卡號" aria-label="找名字、綽號或卡號" value="' + h(st.mq) + '"></div>' : '') +
+                (fixed ? '<p class="sub">標「只能加綽號」的人寫在網站程式裡，名字和卡號要改的話跟我說。</p>' : '') + '<div class="card" id="rl"></div>';
+            const fm = l => '<div class="fm">' + l.map(x => '<label>' + x[1] + (x[3] ? '<small>' + x[3] + '</small>' : '') + '<input id="' + x[0] + '" type="text" autocomplete="off" autocapitalize="' + (x[4] || 'off') + '" spellcheck="false" maxlength="' + (x[5] || 40) + '" value="' + h(x[2] || '') + '"></label>').join('') + '</div>', val = k => $(k).value.trim();
+            const rows = () => {
+                const q = st.mq.trim().toLowerCase(), l = d.list.filter(p => !q || [p.l, p.f, p.c].concat(p.k, p.kf).join(' ').toLowerCase().includes(q));
+                $('rl').innerHTML = l.map(p => '<div class="mr"><span class="m"><b>' + h(p.l) + '</b>' + (p.h ? ' <small class="tag">人頭卡</small>' : '') + '<small>' + h(p.c) + ' ' + h(p.f) + (p.kf.concat(p.k).length ? '<br>綽號：' + h(p.kf.concat(p.k).join('、')) : '') + (p.e ? '' : '<br>只能加綽號') + '</small></span><button class="btn" type="button" data-c="' + h(p.c) + '" aria-label="改 ' + h(p.l) + '">改</button></div>').join('') || '<p class="empty">' + (d.list.length ? '找不到這個人。' : '按上面的「加新球友」，或到設定頁一次貼一整份。') + '</p>';
+                $('rl').querySelectorAll('[data-c]').forEach(b => { b.onclick = () => edit(d.list.find(p => p.c === b.dataset.c)); });
+            };
+            const edit = p => {
+                const nick = ['fk', '綽號', p.k.join('、'), '群組打綽號也認得，用逗號分開' + (p.kf.length ? '。「' + h(p.kf.join('、')) + '」本來就認得，不用再寫' : ''), '', 80];
+                ask({ title: '改 ' + short(p), html: fm(p.e ? [['fn', '顯示的名字', p.l, '中文名字，空一格再接英文名，例如「佳佳 Ann」'], nick, ['fc', '卡號', p.c, '', 'characters', 7]] : [nick]), yes: '儲存', no: '不改', run: async () => {
+                    const b = { act: 'player', g: g.key, card: p.c, name: p.e ? val('fn') : p.l, nick: val('fk'), to: p.e ? val('fc').toUpperCase() : p.c }, L = [];
+                    if (b.to !== p.c) L.push('卡號 ' + p.c + ' 改成 ' + b.to);
+                    if (b.name !== p.l) L.push('名字「' + p.l + '」改成「' + b.name + '」');
+                    if (!L.length) return post(b);
+                    ask({ title: '這樣改可以嗎？', body: L.join('\n') + '\n報名、排好的名單、記點、LINE 配對和以前的紀錄都會一起換，只改這一團。這一步不能按「復原」，改錯要再改一次。', yes: '確定改', no: '不改', run: () => post(b) });
+                    return null;
+                } });
+            };
+            rows();
+            if ($('mq')) $('mq').oninput = e => { st.mq = e.target.value; rows(); };
+            $('ra').onclick = () => ask({ title: '加新球友', body: g.name, html: fm([['fc', '卡號', '', '例如 CK55677', 'characters', 7], ['ff', '全名', '', '例如 朋佳佳'], ['fn', '群組裡叫的名字', '', '不填就用全名去掉姓。有英文名就空一格寫後面'], ['f3', '身分證末三碼', '', '沒有就留空白', '', 3]]), yes: '加進名單', no: '先不要', run: () => post({ act: 'addplayer', g: g.key, card: val('fc').toUpperCase(), full: val('ff'), name: val('fn'), last3: val('f3') }) });
         },
     },
     pair: {
@@ -807,7 +841,7 @@ async function load(fresh, quiet) {
         if (!data) { head('讀不到資料', '', 'oops'); $('v').innerHTML = '<p class="alert">' + h(e.message) + '。按「更新」再試一次。</p>'; }
     }
 }
-const PARENT = { person: 'people', switches: 'groups', stickers: 'groups', manage: 'groups', pair: 'groups', memory: 'ai', dmai: 'ai' }, UPTEXT = { person: '‹ 所有人', manage: '‹ 所有球團', switches: '‹ 所有球團', stickers: '‹ 所有球團', pair: '‹ 所有球團', memory: '‹ AI', dmai: '‹ AI' };
+const PARENT = { person: 'people', switches: 'groups', stickers: 'groups', manage: 'groups', roster: 'groups', pair: 'groups', memory: 'ai', dmai: 'ai' }, UPTEXT = { person: '‹ 所有人', manage: '‹ 所有球團', switches: '‹ 所有球團', stickers: '‹ 所有球團', pair: '‹ 所有球團', roster: '‹ 所有球團', memory: '‹ AI', dmai: '‹ AI' };
 const opened = () => [...document.querySelectorAll('#v details')].map(x => x.open);
 function route() {
     if (cur >= 0 && data) snaps.set(cur, { st: JSON.parse(JSON.stringify(st)), y: window.scrollY, open: opened(), data });
@@ -817,7 +851,7 @@ function route() {
     if (!old) { try { history.replaceState({ i: cur }, ''); } catch (e) {} for (const k of [...snaps.keys()]) if (k >= cur) snaps.delete(k); }
     let x = location.hash.slice(1);
     try { x = decodeURIComponent(x); } catch (e) {}
-    const tab = x.startsWith('p-') ? 'person' : x.startsWith('m-') ? 'manage' : x.startsWith('l-') ? 'pair' : VIEW[x] && !['person', 'manage', 'pair'].includes(x) ? x : 'groups';
+    const tab = x.startsWith('p-') ? 'person' : x.startsWith('m-') ? 'manage' : x.startsWith('l-') ? 'pair' : x.startsWith('r-') ? 'roster' : VIEW[x] && !['person', 'manage', 'pair', 'roster'].includes(x) ? x : 'groups';
     toast('');
     if ($('dlg').open) $('dlg').close();
     if (newer) { st.pick = []; if (swap(true)) return; }
@@ -825,7 +859,7 @@ function route() {
     data = null; $('v').innerHTML = '';
     if (back) Object.assign(st, back.st);
     if (tab === 'person') st.key = x.slice(2);
-    if ((tab === 'manage' || tab === 'pair') && !back) { st.mg = x.slice(2); st.mq = ''; st.pick = []; }
+    if ((tab === 'manage' || tab === 'pair' || tab === 'roster') && !back) { st.mg = x.slice(2); st.mq = ''; st.pick = []; }
     st.tab = tab;
     document.querySelectorAll('nav a').forEach(a => { if (a.hash === '#' + (PARENT[tab] || tab)) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
     // 前面沒有頁可以回：裡面的頁給上一層（「所有人」），五個分頁就不放返回鍵
