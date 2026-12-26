@@ -27,7 +27,7 @@ The Worker is deployed separately via the Cloudflare dashboard (copy-paste into 
 
 ## 監控後台 `/admin` (Lynn 12-26)
 
-A read-only page for Lynn only: 球團 / 時間軸 / 個人 / AI 用量 / 系統. Never mention it in the bot, the club pages or the fallback `endpoints` list.
+A read-only page for Lynn only: 球團 / 時間軸 / 個人 / AI 用量 / 系統. Never mention it in groups, to anyone else, on the club pages or in the fallback `endpoints` list. The one exception is Lynn's own DM: `後台` (`ADMIN_LINK_RE` → `adminLinkText()`, inside `maybeClubCommand()`'s super-admin DM block) replies with the `/admin` address, or with how to set the Secret while `adminReady()` isn't `ok`. The reply never holds a password or a password-free link.
 
 - **Access:** Cloudflare Secret `ADMIN_PASSWORD` (≥12 characters, different from `CLUB_PASSWORD`). Not set → `handleAdmin()` returns null and `/admin*` behaves like any unknown path. `CLUB_PASSWORD`, club passwords and the 選擇題 don't work here. Login: same-origin POST `/admin/login`, 5 tries per IP per 15 min and 100 per hour overall (counted in the Durable Object before comparing), then a random `__Host-qj` cookie (HttpOnly, Secure, SameSite=Strict, 30 days; only its SHA-256 with the password is stored, so changing the Secret logs everyone out). The HTML shell holds no data; every `/admin/api/*` view needs the session. No CORS headers.
 - **Read-only:** `monitor.js` never calls `BALL_KV.put` / `delete`. Keep it that way.

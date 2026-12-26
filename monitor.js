@@ -233,6 +233,13 @@ function ipBucket(request) {
 }
 const cookieOf = request => { const m = (request.headers.get('Cookie') || '').match(new RegExp('(?:^|;\\s*)' + COOKIE + '=([a-f0-9]{64})(?:;|$)')); return m ? m[1] : null; };
 
+// 後台開了沒：none 沒設密碼（整個關著）、weak 密碼太短或跟網站的一樣（也不給進）、ok
+export function adminReady(env) {
+    const pw = String((env && env.ADMIN_PASSWORD) || '').trim();
+    if (!pw || !monitorStub(env)) return 'none';
+    return [...pw].length < ADMIN_PW_MIN || pw === String(env.CLUB_PASSWORD || '').trim() ? 'weak' : 'ok';
+}
+
 // 不是 /admin、或 Secret 沒設：回 null，照原本的路走（看起來跟不存在的網址一樣）
 export async function handleAdmin(request, env, ctx, d) {
     const url = new URL(request.url);
@@ -240,10 +247,11 @@ export async function handleAdmin(request, env, ctx, d) {
     if (path !== '/admin' && !path.startsWith('/admin/')) return null;
     const pw = String(env.ADMIN_PASSWORD || '').trim();
     const stub = monitorStub(env);
-    if (!pw || !stub) return null;
+    const ready = adminReady(env);
+    if (ready === 'none') return null;
     let authed = false;
     try {
-        if ([...pw].length < ADMIN_PW_MIN || pw === String(env.CLUB_PASSWORD || '').trim()) {
+        if (ready === 'weak') {
             return new Response(`後台還沒開：ADMIN_PASSWORD 至少要 ${ADMIN_PW_MIN} 個字，而且不能跟網站的密碼一樣。`, { status: 503, headers: { 'Content-Type': 'text/plain; charset=utf-8', ...SEC_HEADERS } });
         }
         if (path === '/admin' && request.method === 'GET') {

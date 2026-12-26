@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { DurableObject } from 'cloudflare:workers';
-import { Monitor, handleAdmin, monitorStub, signupRow, slimNotice } from './monitor.js';
+import { Monitor, handleAdmin, adminReady, ADMIN_PW_MIN, monitorStub, signupRow, slimNotice } from './monitor.js';
 export { Monitor };
 
 /**
@@ -313,6 +313,7 @@ async function maybeClubCommand(rawEnv, env, event) {
     if (!gid && await isSuperAdmin(rawEnv, src.userId)) {
         if (ADMIN_HELP_RE.test(compact)) return ADMIN_HELP_TEXT;
         if (DUP_RE.test(compact)) return await dupListText(rawEnv);
+        if (ADMIN_LINK_RE.test(compact)) return adminLinkText(rawEnv);
         // 「改 3：新的內容」換掉第 3 條記憶（放在改時間預覽前面，「改 20:00」不會被當成這個）
         const memEdit = aiMemoryEditMatch(t);
         if (memEdit) return await aiMemoryEdit(rawEnv, src.userId, memEdit.n, memEdit.text);
@@ -535,6 +536,7 @@ const ADMIN_HELP_RE = /^(?:可愛)?(?:球經)?(?:管理|管理員|管理員功�
 const ADMIN_HELP_TEXT = '🔑 管理員咒語（只有你私訊我有用）\n\n' +
     '【球團】\n' +
     '• 球團清單：看全部球團、AI 開關、連結，還有已經離開的群組\n' +
+    '• 後台：給你監控後台的網址（看全部球團的報名、每個人、AI 用量）\n' +
     '• 重複的卡：看今天哪張卡在兩團以上都排了、是哪幾團哪個時段\n' +
     '• 團名 名單：看那團今天和明天誰報名（例如「UC 名單」「丹尼斯 名單」）\n' +
     '• 團名 通知：看那團今天排好的通知；「團名 狀況」兩個一起看（只看不改，群組裡看不到）\n' +
@@ -554,6 +556,17 @@ const ADMIN_HELP_TEXT = '🔑 管理員咒語（只有你私訊我有用）\n\n'
     '• 開啟AI／關閉AI：開關那個群組的 AI\n' +
     '• 重新生通知：丹尼斯只有你能全部重排\n\n' +
     '一般功能打「功能」';
+
+// 韋伶私訊「後台」：回監控後台的網址（韋伶 12-26）。只有她的私訊會走到這裡；別人私訊、群組裡打都跟以前一樣，不提有後台。
+// 網址裡不放密碼，也沒有免密碼的連結；密碼還沒設好就說要先設，不給打不開的網址
+const ADMIN_LINK_RE = /^(?:請|麻煩)?(?:給我|我要|我想看|想看|看|打開|開)?(?:一下)?(?:可愛)?(?:球經)?(?:的)?(?:監控)?(?:後台|後臺|監控)(?:的)?(?:網址|連結|網頁|link)?(?:在哪裡?|呢)?[?？!！~～。]*$/i;
+const WORKER_URL = 'https://gym-query.linlinlailai.workers.dev';
+function adminLinkText(env) {
+    const r = adminReady(env);
+    if (r === 'ok') return `球經後台在這裡，用你設的後台密碼登入：\n${WORKER_URL}/admin`;
+    return (r === 'weak' ? `後台還不能進：密碼至少要 ${ADMIN_PW_MIN} 個字，而且不能跟網站的一樣` : '後台還沒開，要先設密碼') +
+        `\n到 Cloudflare 打開 gym-query → Settings → Variables and Secrets，${r === 'weak' ? '把' : '新增一個'} Secret「ADMIN_PASSWORD」${r === 'weak' ? '換掉' : `，至少 ${ADMIN_PW_MIN} 個字`}，按 Deploy，再跟我說一次「後台」（密碼不要傳給我喔）`;
+}
 
 // === 同一張卡今天在兩個團都排了 ===
 // 名單一改（生通知、貼名單、改時間），比對其他團今天的名單：群組裡只說「這張卡在別的球團也排了」，不說哪一團；
