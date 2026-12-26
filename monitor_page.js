@@ -210,6 +210,7 @@ dialog .nt{font-size:15px;line-height:1.5;white-space:pre-line;overflow-wrap:any
 .stick .btn{width:100%;min-height:50px}
 #toast{position:fixed;left:12px;right:12px;bottom:calc(80px + env(safe-area-inset-bottom,0px));z-index:7;max-width:560px;margin:0 auto;background:var(--ink);color:var(--bg);border-radius:24px;padding:6px 8px 6px 18px;display:flex;align-items:center;gap:8px;white-space:pre-line;font-size:15px}
 #toast span{flex:1;padding:6px 0;overflow-wrap:anywhere}
+#toast #tu{background:var(--bg);color:var(--ink);border-radius:22px;padding:0 16px}
 #toast button{border:0;background:none;min-width:44px;min-height:44px;font-weight:800;color:inherit}
 .demo{background:var(--butter);color:#4d3500;text-align:center;font-size:14px;font-weight:700;padding:7px 12px}
 [hidden]{display:none!important}
@@ -236,7 +237,7 @@ dialog .nt{font-size:15px;line-height:1.5;white-space:pre-line;overflow-wrap:any
 <a href="#ai"><svg viewBox="0 0 24 24"><path d="M5 20V11M12 20V4M19 20v-6"/></svg>AI</a>
 <a href="#system"><svg viewBox="0 0 24 24"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg>系統</a>
 </div></nav>
-<div id="toast" role="status" hidden><span id="tm"></span><button id="tx" type="button">好</button></div>
+<div id="toast" role="status" hidden><span id="tm"></span><button id="tu" type="button" hidden>復原</button><button id="tx" type="button">好</button></div>
 </div>
 <dialog id="dlg" aria-labelledby="dt"><h2 id="dt"></h2><p id="db"></p><div id="dx"></div><p class="msg" id="dm" role="alert"></p><div class="act"><button class="btn" id="dno" type="button">不要</button><button class="btn go" id="dgo" type="button"></button></div></dialog>
 <script nonce="__NONCE__">
@@ -295,9 +296,11 @@ async function post(b) {
     const j = await r.json().catch(() => ({}));
     return r.ok ? j : { ok: false, text: j.error || '沒有做完，按「更新」看現在的樣子再試' };
 }
-function toast(t) { $('tm').textContent = t || ''; $('toast').hidden = !t; }
+function toast(t, id) { $('tm').textContent = t || ''; $('toast').hidden = !t; $('tu').hidden = !id; $('tu').onclick = () => undo(id, String(t).split('\n')[0]); }
+// 復原剛剛改的那一步。後來有人動過同一份資料，伺服器會說不行
+const undo = (id, t) => ask({ title: '復原這一步？', body: t, yes: '復原', no: '不用', run: () => post({ act: 'undo', id }) });
 // 改完：其他頁留著的資料都算舊的，這一頁重新讀
-async function changed(t) { toast(t); for (const s of snaps.values()) s.old = true; await load(false, true); }
+async function changed(t, id) { toast(t, id); for (const s of snaps.values()) s.old = true; await load(false, true); }
 // 確認的小視窗。run 回 { ok, text }：成功就關掉並重新讀，沒成功就把原因留在視窗裡
 function ask(o) {
     const dl = $('dlg');
@@ -311,7 +314,7 @@ function ask(o) {
         $('dgo').disabled = false; $('dno').disabled = false;
         if (!r) return;
         if (!r.ok) { $('dm').textContent = r.text; return; }
-        dl.close(); await changed(r.text); swap();
+        dl.close(); await changed(r.text, r.undo); swap();
     };
     if (!dl.open) dl.showModal();
 }
@@ -409,6 +412,7 @@ function backup() {
     } });
 }
 async function save(file) {
+    if (demo) return { ok: true, text: '這是預覽，不會真的存檔。上線後會問你要存到哪' };
     if (matchMedia('(pointer: coarse)').matches && navigator.canShare && navigator.canShare({ files: [file] })) {
         try { await navigator.share({ files: [file] }); return { ok: true, text: '備份交給你選的地方存了' }; }
         catch (e) { if (e && e.name === 'AbortError') return { ok: false, text: '還沒存。再按「存檔」，選「儲存到檔案」' }; }
@@ -598,6 +602,7 @@ const VIEW = {
             let o = '<div class="f"><div class="dayn all"><button type="button" id="dp" aria-label="前一天">‹</button><input type="date" id="dd" aria-label="日期" value="' + h(d.day) + '" max="' + today + '"><button type="button" id="dn" aria-label="後一天"' + (d.day >= today ? ' disabled' : '') + '>›</button></div>' +
                 '<select id="fg" aria-label="球團"><option value="">全部球團</option>' + d.groups.map(g => '<option value="' + h(g.key) + '"' + (g.key === st.tl.g ? ' selected' : '') + '>' + h(g.name) + '</option>').join('') + '</select>' +
                 '<select id="fk" aria-label="動作">' + [['', '全部動作'], ['up', '報名'], ['off', '取消'], ['move', '改時間'], ['notice', '生通知、貼名單'], ['ban', '記點'], ['game', '成團、清空'], ['set', '改設定']].map(x => '<option value="' + x[0] + '"' + (x[0] === st.tl.kind ? ' selected' : '') + '>' + x[1] + '</option>').join('') + '</select></div>';
+            if (d.day === today && (d.undo || []).length) o += '<h2>剛剛在後台改的</h2><p class="sub">10 分鐘內可以復原。</p><div>' + d.undo.map((u, i) => '<div class="mr"><span class="m">' + h(u.t) + '<small>' + hm(u.at) + (u.g ? '，' + h(gname(u.g)) : '') + (u.stale ? '，後來有人動過，不能復原' : '') + '</small></span>' + (u.stale ? '' : '<button class="btn" type="button" data-u="' + i + '">復原</button>') + '</div>').join('') + '</div>';
             if (dOf(d.born) >= d.day) o += '<p class="sub">後台 ' + md(dOf(d.born)) + ' ' + hm(d.born) + ' 才開始記。更早的只看得到還留著的報名，取消、改時間那些查不到。</p>';
             // 幾點最熱鬧：每小時的報名和取消
             const hr = Array.from({ length: 24 }, () => [0, 0]); for (const e of d.ev) { const i = KINDS.up.includes(e.act) ? 0 : KINDS.off.includes(e.act) ? 1 : -1; if (i >= 0) hr[tp(e.at).getUTCHours()][i]++; }
@@ -608,6 +613,7 @@ const VIEW = {
             o += ev.length ? '<h2>一個一個看</h2><div>' + ev.map(e => evRow(e, true)).join('') + '</div>' : '<p class="empty">這天沒有' + (st.tl.kind || st.tl.g ? '符合的' : '') + '紀錄。' + (days.length ? '有紀錄的日子：' + days.slice(0, 6).map(md).join('、') : '') + '</p>';
             $('v').innerHTML = o;
             if ($('hc')) $('hc').querySelectorAll('button').forEach(b => { b.onclick = b.onmouseenter = () => { $('hd').textContent = tell(Number(b.dataset.i)); $('hc').querySelectorAll('button').forEach(y => y.setAttribute('aria-pressed', y === b)); }; });
+            $('v').querySelectorAll('[data-u]').forEach(b => { const u = d.undo[Number(b.dataset.u)]; b.onclick = () => undo(u.id, u.t); });
             const go = x => { st.tl.day = x; load(); };
             $('dp').onclick = () => go(add(d.day, -1)); $('dn').onclick = () => go(add(d.day, 1));
             $('dd').onchange = e => { if (e.target.value) go(e.target.value); };

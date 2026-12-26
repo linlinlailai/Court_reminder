@@ -6,7 +6,7 @@ export { Monitor };
 /**
  * Cloudflare Worker - 台元健身中心會員查詢代理
  * 部署：main 有新的 worker.js，Cloudflare Workers Builds 會自動部署（設定在 wrangler.toml；這個檔會載入 monitor.js、monitor_page.js）
- * 後台版本：2026-12-27 配對頁標出不在群組的人、取消配對按鈕、丹尼斯配對清單只列群組裡的人、備份、球團連結、可愛風、返回上一頁、直接操作、AI 記憶、各種開關、預覽、LINE 配對（Cloudflare 可能只看這個檔有沒有動，改 monitor*.js 時這行也要改）
+ * 後台版本：2026-12-27 復原、配對頁標出不在群組的人、取消配對按鈕、丹尼斯配對清單只列群組裡的人、備份、球團連結、可愛風、返回上一頁、直接操作、AI 記憶、各種開關、預覽、LINE 配對（Cloudflare 可能只看這個檔有沒有動，改 monitor*.js 時這行也要改）
  * 
  * 部署：Cloudflare Worker → Edit code → 貼上 → Deploy
  */
@@ -1546,7 +1546,69 @@ async function handleLineWebhook(request, env, ctx) {
 const auditStore = new AsyncLocalStorage();
 const AUDIT_KEY_RE = /^(?:g:([^:]+):)?(line_signup:|line_signup_journal:|line_notice:|line_nogame:|line_clear_undo$|ban_records$|line_extra_players$|roster$)/;
 function newAudit(event) {
-    return { event, at: Date.now(), gid: null, act: null, kv: { r: 0, w: 0, d: 0, l: 0 }, first: new Map(), last: new Map(), meta: new Map(), ops: [], ai: [], err: [], admin: null, extra: [] };
+    return { event, at: Date.now(), gid: null, act: null, kv: { r: 0, w: 0, d: 0, l: 0 }, first: new Map(), last: new Map(), meta: new Map(), ops: [], ai: [], err: [], admin: null, extra: [], wrote: new Set() };
+}
+// === 後台的「復原」 ===
+// 後台每改一次，就把動到的資料改之前、改之後的樣子放在 Monitor 10 分鐘。這些資料後來又被別人（群組、網站、後台自己）改過就不給復原，免得蓋掉。
+// 誰改過看 Monitor 記的（touch），不看 KV，因為 KV 在別的地方會慢一分鐘
+const UNDO_KEY_RE = /^(?:g:[^:]+:)?(?:line_signup:|line_notice:|line_nogame:|line_ai_mem:|line_heads:|(?:ban_records|roster|group_config|line_members|line_unknown|line_ignored|line_pending_names|line_pair_manual|line_extra_players|line_ai_chats|line_nick_edits)$)/;
+function undoKV(kv, rec) {
+    const before = async k => {
+        if (!UNDO_KEY_RE.test(k) || rec.before.has(k)) return;
+        const r = await kv.getWithMetadata(k);
+        let old = r.value == null ? null : { v: r.value, m: r.metadata || undefined };
+        const m = k.match(/^((?:g:[^:]+:)?)(line_signup:([\d-]+):.+)$/);
+        // 剛報名的，KV 可能還看不到：看報名日誌
+        if (!old && m) { const j = JSON.parse((await kv.get(`${m[1]}line_signup_journal:${m[3]}`)) || '{}'); if ((j.added || {})[m[2]]) old = { v: '', m: j.added[m[2]] }; }
+        rec.before.set(k, old);
+    };
+    return {
+        get: (k, o) => kv.get(k, o), getWithMetadata: (k, o) => kv.getWithMetadata(k, o), list: o => kv.list(o),
+        put: async (k, v, o) => { await before(k); await kv.put(k, v, o); if (rec.before.has(k)) rec.after.set(k, { v, m: (o && o.metadata) || undefined }); },
+        delete: async k => { await before(k); await kv.delete(k); if (rec.before.has(k)) rec.after.set(k, null); },
+    };
+}
+const UNDO_WHAT = [[/line_notice:|line_heads:/, '排好的名單'], [/line_nogame:/, '成團的狀態'], [/line_signup:/, '這個報名'], [/ban_records$/, '記點'], [/roster$|line_extra_players$|line_nick_edits$/, '球員名單'], [/line_ai_mem:/, 'AI 記憶'], [/line_ai_chats$/, 'AI 的開關'], [/group_config$/, '這團的設定']];
+const undoWhat = k => (UNDO_WHAT.find(x => x[0].test(k)) || [0, 'LINE 配對'])[1];
+async function adminUndo(raw, id, audit) {
+    const no = text => ({ ok: false, text });
+    const stub = monitorStub(raw);
+    const u = stub && await stub.undoGet(String(id || ''));
+    if (!u) return no('這一步已經復原過，或超過 10 分鐘了');
+    audit.gid = u.gid;
+    const clash = what => no(`不能復原：後來又有人動過${what}，復原會把那次的改動蓋掉`);
+    if (u.touched.length) return clash(undoWhat(u.touched[0]));
+    const pre = u.gid === 'main' || u.gid === 'dm' ? '' : `g:${u.gid}:`;
+    const env = pre ? clubEnv(raw, { gid: u.gid, code: u.g }) : raw;
+    const put = [], signups = new Map(); // 日期 → { del: [], back: [] }
+    for (const [k, was, now] of u.rows) {
+        const m = k.match(/^(?:g:[^:]+:)?(line_signup:([\d-]+):.+)$/);
+        if (m) {
+            const d = signups.get(m[2]) || signups.set(m[2], { del: [], back: [] }).get(m[2]);
+            if (was) d.back.push({ key: m[1], meta: was.m }); else if (now) d.del.push(m[1]);
+            continue;
+        }
+        const cur = await raw.BALL_KV.get(k);
+        if (cur !== (now ? now.v : null) && cur !== (was ? was.v : null)) return clash(undoWhat(k));
+        put.push([k, was]);
+    }
+    for (const [day, d] of signups) {
+        if (!d.back.length) continue;
+        const mine = new Set(d.back.map(x => x.key)), list = await loadSignups(env, day, false);
+        const want = new Set(d.back.map(x => signupKey({ ...x.meta, key: x.key })));
+        if (!d.del.length && list.some(s => !mine.has(s.key) && want.has(signupKey(s)))) return no('不用復原：這個人後來又報名了');
+    }
+    for (const [day, d] of signups) {
+        if (d.del.length) await deleteSignupKeys(env, day, d.del);
+        if (d.back.length) await putBackSignups(env, day, d.back);
+    }
+    for (const [k, was] of put) {
+        if (!was) await raw.BALL_KV.delete(k);
+        else await raw.BALL_KV.put(k, was.v, /line_nogame:/.test(k) ? { expirationTtl: 3 * 86400 } : undefined);
+    }
+    await stub.undoDone(u.id);
+    audit.extra.push({ gid: u.gid, act: 'set', d: { t: `復原了：${u.t}` } });
+    return { ok: true, text: `復原好了：${u.t}` };
 }
 function auditAct(act) { const a = auditStore.getStore(); if (a) a.act = act; }
 function auditErr(place, e) {
@@ -1578,12 +1640,14 @@ function watchKV(kv, a) {
         put: async (k, v, o) => {
             await before(k);
             a.kv.w++;
+            a.wrote.add(k);
             await kv.put(k, v, o);
             if (AUDIT_KEY_RE.test(k)) { a.last.set(k, v); a.ops.push({ op: 'put', k, m: o && o.metadata }); }
         },
         delete: async k => {
             await before(k);
             a.kv.d++;
+            a.wrote.add(k);
             await kv.delete(k);
             if (AUDIT_KEY_RE.test(k)) { a.last.set(k, null); a.ops.push({ op: 'del', k }); }
         },
@@ -1600,7 +1664,7 @@ async function auditFlush(rawEnv, a) {
     try {
         const stub = monitorStub(rawEnv);
         if (!stub || !(a.kv.w || a.kv.d || a.kv.l || a.ai.length || a.err.length || a.ops.length)) return;
-        const pack = { at: a.at, gid: a.gid, kv: a.kv, err: a.err, su: [], nt: [], ev: [], ai: [] };
+        const pack = { at: a.at, gid: a.gid, kv: a.kv, err: a.err, su: [], nt: [], ev: [], ai: [], touch: [...a.wrote].filter(k => UNDO_KEY_RE.test(k)) };
         try { await auditDiff(rawEnv, a, pack); } catch (e) { pack.err.push({ place: 'monitor', msg: String(e && e.message).slice(0, 160) }); }
         await stub.log(pack);
     } catch (e) { console.log('monitor log failed', e && e.message); }
@@ -1739,15 +1803,25 @@ function adminDeps() {
 // 全部用 LINE 打字那一套函式，結果跟在群組打「名字+1」「名字-1」「名字 改 20:00」一樣；不在群組發訊息，紀錄寫「韋伶在後台改的」。
 // 登入、同源檢查在 monitor.js 的 handleAdmin 做完才會到這裡。回 { ok, text }，text 直接給韋伶看。
 async function adminAct(env, b) {
-    const audit = newAudit(null);
-    const raw = { ...env, BALL_KV: watchKV(env.BALL_KV, audit) };
+    const audit = newAudit(null), rec = { before: new Map(), after: new Map() };
+    const raw = { ...env, BALL_KV: watchKV(undoKV(env.BALL_KV, rec), audit) };
     const mine = Object.entries(await kvGetJson(raw, KV_MEMBERS, {})).find(([, m]) => m && DEFAULT_GROUP_CONFIG.adminCards.includes(cardOf(m.playerId)));
     audit.admin = mine ? { uid: mine[0], name: shortName(mine[1].label), card: cardOf(mine[1].playerId) } : { uid: 'admin', name: SUPER_ADMIN_NAME, card: null };
+    let res;
     try {
-        return await auditStore.run(audit, () => adminDo(raw, b || {}, audit));
+        res = await auditStore.run(audit, () => (b && b.act === 'undo' ? adminUndo(raw, b.id, audit) : adminDo(raw, b || {}, audit)));
     } finally {
         await auditFlush(env, audit); // 等它寫完，後台重新讀才看得到
     }
+    const rows = [...rec.after].map(([k, now]) => [k, rec.before.get(k), now]).filter(([, was, now]) => JSON.stringify(was) !== JSON.stringify(now));
+    const stub = monitorStub(env);
+    if (res && res.ok && rows.length && b.act !== 'undo' && stub) {
+        const gone = rows.filter(([k, was, now]) => /line_signup:/.test(k) && was && !now).map(([, was]) => (was.m.label ? shortName(was.m.label) : was.m.displayName || was.m.rawName || '這個人'));
+        const word = b.day === taipeiToday() ? '今天' : '明天';
+        const t = b.act === 'off' ? `取消 ${[...new Set(gone)].join('、')} ${word}的報名` : audit.what || (audit.extra[0] && audit.extra[0].d.t) || res.text;
+        try { res = { ...res, undo: await stub.undoAdd({ gid: audit.gid, g: b.g || null, t: String(t).split('\n')[0].slice(0, 80), rows }) }; } catch (e) { /* 存不了就只是不能復原 */ }
+    }
+    return res;
 }
 // 哪一團：main＝丹尼斯，其他是球團代碼；球經已經離開的團不能改
 async function adminGroup(raw, g) {
@@ -1941,6 +2015,7 @@ async function adminDo(raw, b, audit) {
             const list = await loadSignups(env, b.day);
             const lines = [];
             if (done.length) lines.push(`幫 ${done.map(x => x.name).join('、')} 報名${word}了，現在 ${list.length} 人`);
+            audit.what = `幫 ${done.map(x => x.name).join('、')} 報名${word}`;
             if (dup.length) lines.push(`${dup.map(x => x.name).join('、')} 本來就報名了`);
             if (self) lines.push(self);
             return { ok: done.length > 0, text: lines.join('\n') || '沒有報名成功' };
@@ -4015,6 +4090,18 @@ async function deleteSignupKeys(env, date, keys) {
     await saveSignupJournal(env, date, j);
 }
 
+// 把取消掉的報名放回去（復原名單、後台的復原）。entries：[{ key, meta }]
+async function putBackSignups(env, date, entries) {
+    const j = await loadSignupJournal(env, date);
+    const now = new Date().toISOString();
+    for (const { key, meta } of entries) {
+        await env.BALL_KV.put(key, '', { metadata: meta, expirationTtl: SIGNUP_TTL });
+        j.removed = j.removed.filter(k => k !== key);
+        j.added[key] = { ...meta, jat: now };
+    }
+    await saveSignupJournal(env, date, j);
+}
+
 // 日誌：added 只留最近 5 分鐘（之後 list 已經看得到），removed 留整天
 async function loadSignupJournal(env, date) {
     const j = await kvGetJson(env, `line_signup_journal:${date}`, null) || {};
@@ -4542,14 +4629,7 @@ async function maybeClearList(env, groupId, compact) {
     // 復原
     const b = await kvGetJson(env, CLEAR_UNDO_KEY, null);
     if (!b || Date.now() - Date.parse(b.at) > 30 * 60 * 1000) return '沒有可以復原的名單（只能復原 30 分鐘內清掉的）';
-    const j = await loadSignupJournal(env, b.date);
-    const now = new Date().toISOString();
-    for (const { key, meta } of b.entries) {
-        await env.BALL_KV.put(key, '', { metadata: meta, expirationTtl: SIGNUP_TTL });
-        j.removed = j.removed.filter(k => k !== key);
-        j.added[key] = { ...meta, jat: now };
-    }
-    await saveSignupJournal(env, b.date, j);
+    await putBackSignups(env, b.date, b.entries);
     if (b.notice && !(await env.BALL_KV.get(noticeKey(b.date)))) await kvPutJson(env, noticeKey(b.date), b.notice);
     if (b.bans && b.bans.length) {
         const bans = await loadBanRecords(env);

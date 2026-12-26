@@ -17,6 +17,7 @@ const SYNC_EVERY_MS = 30 * 60e3; // KV 的 list 免費一天只有 1,000 次（�
 const FAIL_WINDOW_MS = 15 * 60e3, FAIL_MAX = 5;            // 同一個來源 15 分鐘內猜錯 5 次就先擋
 const FAIL_ALL_WINDOW_MS = 60 * 60e3, FAIL_ALL_MAX = 100;  // 全部加起來一小時 100 次
 const SESSION_DAYS = 30;
+const UNDO_MS = 10 * 60e3;
 export const ADMIN_PW_MIN = 6; // 韋伶 12-26 選的
 // 「至少 6 個字…」：後台頁和球經私訊用同一句
 export const ADMIN_PW_RULE = `至少 ${ADMIN_PW_MIN} 個字，不能跟網站的密碼一樣`;
@@ -43,6 +44,8 @@ export class Monitor extends DurableObject {
                 CREATE TABLE IF NOT EXISTS sess (h TEXT PRIMARY KEY, exp INTEGER);
                 CREATE TABLE IF NOT EXISTS fail (b TEXT PRIMARY KEY, n INTEGER, since INTEGER);
                 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
+                CREATE TABLE IF NOT EXISTS undo (id TEXT PRIMARY KEY, at INTEGER, gid TEXT, g TEXT, t TEXT, j TEXT);
+                CREATE TABLE IF NOT EXISTS touch (k TEXT PRIMARY KEY, at INTEGER);
             `);
             this.sql.exec("INSERT OR IGNORE INTO meta VALUES ('born', ?)", String(Date.now()));
         });
@@ -70,6 +73,8 @@ export class Monitor extends DurableObject {
                     this.sql.exec('UPDATE su SET gone = ?, goneby = ?, seen = ? WHERE gid = ? AND k = ?', b.at, s.by || null, b.at, s.gid, s.k);
                 } else this.putSu(s.gid, s, b.at);
             }
+            this.undoClean();
+            for (const k of b.touch || []) this.sql.exec('INSERT OR REPLACE INTO touch VALUES (?, ?)', k, Date.now());
             for (const n of b.nt || []) this.putNt(n, b.at);
             for (const e of b.ev || []) this.putEv(e);
             for (const a of b.ai || []) this.sql.exec('INSERT INTO ai (at, uday, model, purpose, gid, uid, who, tin, tout, neu, ok, note) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
@@ -81,6 +86,39 @@ export class Monitor extends DurableObject {
             this.purge();
         });
         return true;
+    }
+    // === 復原：改之前的樣子只留 10 分鐘 ===
+    undoClean() {
+        this.sql.exec('DELETE FROM undo WHERE at < ?', Date.now() - UNDO_MS);
+        this.sql.exec('DELETE FROM touch WHERE at < ?', Date.now() - 2 * UNDO_MS);
+    }
+    async undoAdd(r) {
+        this.undoClean();
+        const id = [...crypto.getRandomValues(new Uint8Array(8))].map(b => b.toString(16).padStart(2, '0')).join('');
+        this.sql.exec('INSERT INTO undo VALUES (?,?,?,?,?,?)', id, Date.now(), r.gid, r.g, r.t, JSON.stringify(r.rows));
+        this.ctx.storage.setAlarm(Date.now() + UNDO_MS + 1000);
+        return id;
+    }
+    async alarm() { this.undoClean(); }
+    // 存下來之後又被動過的鑰匙；報名的那天，排好的名單被動過也算
+    touched(u) {
+        const ks = new Set();
+        for (const [k] of JSON.parse(u.j)) {
+            ks.add(k);
+            const m = k.match(/^((?:g:[^:]+:)?)line_signup:([\d-]+):/);
+            if (m) ks.add(m[1] + 'line_notice:' + m[2]);
+        }
+        return [...ks].filter(k => this.all('SELECT 1 FROM touch WHERE k = ? AND at > ?', k, u.at).length);
+    }
+    async undoGet(id) {
+        this.undoClean();
+        const u = this.all('SELECT * FROM undo WHERE id = ?', id)[0];
+        return u ? { id: u.id, gid: u.gid, g: u.g, t: u.t, rows: JSON.parse(u.j), touched: this.touched(u) } : null;
+    }
+    async undoDone(id) { this.sql.exec('DELETE FROM undo WHERE id = ?', id); }
+    async undoList() {
+        this.undoClean();
+        return this.all('SELECT * FROM undo ORDER BY at DESC LIMIT 8').map(u => ({ id: u.id, at: u.at, g: u.g, t: u.t, stale: this.touched(u).length > 0 }));
     }
     putNt(n, at) {
         if ('j' in n) this.sql.exec('INSERT INTO nt (gid, day, j, at) VALUES (?,?,?,?) ON CONFLICT(gid, day) DO UPDATE SET j = excluded.j, at = excluded.at', n.gid, n.day, n.j ? JSON.stringify(n.j) : null, at);
@@ -505,7 +543,7 @@ const VIEWS = {
     async timeline({ stub, st, q }) {
         const day = /^\d{4}-\d{2}-\d{2}$/.test(q.get('day') || '') ? q.get('day') : dayOf(Date.now());
         const g = st.groups.find(x => x.key === q.get('g')), nick = await stub.names();
-        return { now: Date.now(), day, born: st.born, groups: st.groups.map(x => ({ key: x.key, name: x.name })), days: await stub.evDays(), ev: (await stub.timeline({ gid: g && g.gid, day })).map(e => evOut(e, st, nick)) };
+        return { now: Date.now(), day, undo: await stub.undoList(), born: st.born, groups: st.groups.map(x => ({ key: x.key, name: x.name })), days: await stub.evDays(), ev: (await stub.timeline({ gid: g && g.gid, day })).map(e => evOut(e, st, nick)) };
     },
     async people({ env, stub, d, st }) {
         const { list } = await peopleData(env, stub, d, st);
