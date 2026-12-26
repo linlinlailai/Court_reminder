@@ -99,15 +99,14 @@ const DEFAULT_GROUP_CONFIG = {
     headCount: 2,                       // 每天排幾張人頭卡（2 張＝原本丹尼斯的排法；別的球團可以多張，從 headCardSlot 起每個時段 headPerSlot 張）
     headPerSlot: 2,                     // 別的球團：人頭卡一個時段排幾張（1 到 4）
     headAuto: true,                     // 別的球團：每天自動排人頭卡（關掉＝只有在群組跟球經說才排）
-    shortCall: true,                    // 報名差一個人時，球經在 +1／-1 的回覆後面喊「缺一」（韋伶 12-26）
+    shortCall: false,                   // 報名差一個人時，球經在 +1／-1 的回覆後面喊「缺一」（韋伶 12-26：後台每團各自開關，預設關）
     siteUrl: 'https://linlinlailai.github.io/Court_reminder/', // 網站網址（讀名單、pinyin.txt、產生連結）
     clubQuestion: '',                   // 網站寫入前的驗證題目（空白＝網站內建的）
     clubChoices: [],                    // 題目選項（空白＝網站內建的；別的球團沒填就改成打字輸入密碼）
 };
 // 新球團一開始的設定：規則跟丹尼斯一樣（同一個場館），團名、團主、電話空白
 // 別的球團也都在台元打，場館電話先帶一樣的（設定頁可以改）
-// 別的球團：喊缺人先關著，等韋伶決定要不要每團都開（設定頁可以自己勾）
-const CLUB_DEFAULT_CONFIG = { ...DEFAULT_GROUP_CONFIG, groupName: '', organizerName: '', adminCards: [], shortCall: false };
+const CLUB_DEFAULT_CONFIG = { ...DEFAULT_GROUP_CONFIG, groupName: '', organizerName: '', adminCards: [] };
 
 const TIME_RE = /^\d{2}:\d{2}$/;
 const CARD_ONLY_RE = /^[A-Z]{2}[0-9A-Z]{5}$/;
@@ -5016,8 +5015,35 @@ async function playingSignups(env, day) {
     const heads = new Set((await loadSitePlayers()).filter(p => p.headCard).map(p => cardOf(p.id)));
     return list.filter(s => !(s.via === 'proxy' && s.playerId && heads.has(cardOf(s.playerId))));
 }
+// 後台的「喊缺人」開關（後台網頁那邊呼叫）：target 是 'main'（丹尼斯）或球團代碼。
+// 存在那團的 group_config.shortCall：丹尼斯是 KV「group_config」，球團是「g:<群組ID>:group_config」（設定頁也是存這裡）
+async function shortCallConfigKey(rawEnv, target) {
+    if (target === 'main') return { key: GROUP_CONFIG_KV_KEY, base: DEFAULT_GROUP_CONFIG, name: DEFAULT_GROUP_CONFIG.groupName || '丹尼斯羽球團' };
+    const club = /^[a-z0-9]{6,20}$/.test(String(target || '')) ? await kvGetJson(rawEnv, CLUB_KEY_PREFIX + target, null) : null;
+    if (!club) return null;
+    return { key: `g:${club.gid}:${GROUP_CONFIG_KV_KEY}`, base: CLUB_DEFAULT_CONFIG, name: club.name || target, left: !!club.leftAt };
+}
+export async function setShortCall(rawEnv, target, on) {
+    const k = await shortCallConfigKey(rawEnv, target);
+    if (!k) return { ok: false, error: '找不到這個球團' };
+    const saved = (await kvGetJson(rawEnv, k.key, null)) || {};
+    saved.shortCall = !!on;
+    await kvPutJson(rawEnv, k.key, saved);
+    return { ok: true, target, name: k.name, on: !!on };
+}
+// 每團現在開了沒：[{ target: 'main' | 球團代碼, name, on, left }]
+export async function shortCallList(rawEnv) {
+    const out = [];
+    for (const target of ['main', ...(await allClubs(rawEnv)).map(c => c.code)]) {
+        const k = await shortCallConfigKey(rawEnv, target);
+        if (!k) continue;
+        const c = normalizeGroupConfig(await kvGetJson(rawEnv, k.key, null), k.base);
+        out.push({ target, name: k.name, on: c.shortCall === true, left: !!k.left });
+    }
+    return out;
+}
 async function shortCallLine(env, day) {
-    if (cfg().shortCall === false) return null;
+    if (cfg().shortCall !== true) return null;
     if (await kvGetJson(env, noGameKey(day), null)) return null;
     const n = (await playingSignups(env, day)).length;
     const word = day === taipeiToday() ? '今天' : '明天';
