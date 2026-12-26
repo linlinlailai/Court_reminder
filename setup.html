@@ -1,159 +1,329 @@
 <!DOCTYPE html>
 <html lang="zh-Hant">
+
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>⚙️ 球團設定</title>
+    <title>可愛球經的球團設定</title>
+    <meta name="description" content="幫你的球團設定可愛球經">
+    <meta property="og:title" content="可愛球經的球團設定">
+    <meta property="og:description" content="幫你的球團設定可愛球經">
+    <meta property="og:type" content="website">
+    <meta property="og:image" content="https://linlinlailai.github.io/Court_reminder/og.png">
+    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffc7d6">
+    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#54294a">
+    <link rel="icon" href="icon.png">
+    <link rel="apple-touch-icon" href="icon.png">
     <style>
-        * { box-sizing: border-box; }
-        body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans TC", sans-serif; background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); min-height: 100vh; color: #333; }
-        .container { max-width: 760px; margin: 0 auto; padding: 16px; }
-        h1 { color: #fff; text-align: center; font-size: 22px; margin: 8px 0 16px; }
-        .card { background: #fff; border-radius: 14px; padding: 16px; margin-bottom: 14px; box-shadow: 0 4px 14px rgba(0,0,0,.12); }
-        .card h2 { font-size: 17px; margin: 0 0 10px; }
-        .hint { font-size: 13px; color: #666; line-height: 1.6; margin: 4px 0 10px; }
-        .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 12px; }
-        .grid .full { grid-column: 1 / -1; }
-        label { display: block; font-size: 13px; font-weight: 600; color: #444; }
-        label small { font-weight: 400; color: #888; }
-        label.check { display: flex; align-items: center; gap: 12px; font-weight: 600; padding: 10px 12px; background: #f5f3ff; border-radius: 12px; cursor: pointer; }
-        label.check input { width: 26px; height: 26px; flex: none; margin: 0; accent-color: #5b5bd6; }
-        input[type=checkbox], input[type=radio] { width: 22px; height: 22px; accent-color: #5b5bd6; }
-        .radio-row { display: flex; flex-wrap: wrap; gap: 10px; }
-        .radio-row label { display: flex; align-items: center; gap: 8px; padding: 10px 14px; border: 2px solid #ddd8f5; border-radius: 12px; cursor: pointer; font-weight: 600; }
-        .radio-row label:has(input:checked) { border-color: #5b5bd6; background: #f5f3ff; }
-        .bad-lines { white-space: pre-line; background: #fff4f4; color: #b42318; border-radius: 10px; padding: 8px 10px; font-size: 14px; margin-top: 8px; }
-        .chips { display: flex; flex-wrap: wrap; gap: 6px; }
-        .chips button { padding: 4px 10px; font-size: 13px; border-radius: 14px; background: #eef3ff; color: #2952cc; border: 1px solid #c9d6ff; }
-        .chips button.on { background: #2952cc; color: #fff; }
-        input[type=text], input[type=password], input[type=number], textarea { width: 100%; margin-top: 4px; padding: 9px 10px; border: 1px solid #ccd; border-radius: 8px; font-size: 15px; font-family: inherit; }
-        textarea { min-height: 110px; }
-        button { font-family: inherit; font-size: 15px; border: none; border-radius: 8px; padding: 10px 14px; cursor: pointer; background: #667eea; color: #fff; }
-        button.secondary { background: #eef0fb; color: #4a54c9; }
-        button.danger { background: #fdecec; color: #c0392b; padding: 6px 10px; font-size: 13px; }
-        button:disabled { opacity: .5; cursor: default; }
-        .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 10px; }
-        .msg { font-size: 14px; margin-top: 8px; min-height: 1em; white-space: pre-line; }
-        .msg.ok { color: #1e8e3e; }
-        .msg.err { color: #c0392b; }
-        .locked { opacity: .45; pointer-events: none; }
-        .player { border: 1px solid #e3e5f3; border-radius: 10px; padding: 10px; margin-bottom: 8px; display: grid; grid-template-columns: 1.1fr 1.2fr .8fr; gap: 6px 8px; }
-        .player .wide { grid-column: span 2; }
-        .player .flags { display: flex; gap: 12px; align-items: center; font-size: 14px; grid-column: 1 / -1; }
-        .player .flags label { display: inline-flex; align-items: center; gap: 4px; font-weight: 400; font-size: 14px; }
-        .player .flags .spacer { flex: 1; }
-        .player input { font-size: 14px; padding: 7px 8px; }
-        .count { font-size: 13px; color: #666; }
-        code { background: #f3f4fb; padding: 2px 6px; border-radius: 5px; font-size: 13px; word-break: break-all; }
-        ol { padding-left: 20px; margin: 6px 0; line-height: 1.8; font-size: 14px; }
-        a { color: #4a54c9; }
-        @media (max-width: 560px) {
-            .grid { grid-template-columns: 1fr; }
-            .player { grid-template-columns: 1fr 1fr; }
-            .player .wide { grid-column: 1 / -1; }
+        /* 可愛風：顏色跟球經後台（monitor_page.js）同一套。改顏色只要改這裡，深色模式在下面那一塊 */
+        :root {
+            color-scheme: light dark;
+            --bg: #fff1f3; --card: #fff; --ink: #3f2138; --dim: #755a6d; --line: #f3dbe2; --soft: #fde7ec;
+            --top: #ffc7d6; --ont: #4a1c38; --ont2: #6d3a57; --track: #fbd9e2;
+            --main: #c22d63; --main2: #97194a; --onm: #fff;
+            --mint: #c4ecd9; --onmint: #173f30; --mintb: #a5dfc4;
+            --butter: #ffe48f; --onb: #4d3500; --butter2: #e0bd55;
+            --good: #17704a; --goodb: #d9f5e6; --bad: #b3203f; --badb: #ffe0e4; --warn: #855000; --warnb: #ffefc2;
+            --s1: #dd4a7f; --s2: #2f7fd6; --s3: #e39a00; --s4: #7d5be0; --s5: #12977f; --s6: #ec6f25; --s7: #4a5fb0;
+            --court: #2f8a68; --tS: #ffe0e8; --tSi: #97194a; --tA: #ffe6d6; --tAi: #8a3a08; --tB: #fff0c4; --tBi: #6d4c00; --tC: #d6f4e5; --tCi: #14573d;
+            --font: ui-rounded, "SF Pro Rounded", system-ui, -apple-system, "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", sans-serif;
         }
+        @media (prefers-color-scheme: dark) {
+            :root {
+                --bg: #231826; --card: #33253a; --ink: #fbeef4; --dim: #c7afc0; --line: #4c3954; --soft: #43314b;
+                --top: #54294a; --ont: #ffeaf2; --ont2: #eec3d6; --track: #4f3a58;
+                --main: #ff9dbd; --main2: #d86d92; --onm: #3b0f27;
+                --mint: #235746; --onmint: #eafff5; --mintb: #1a4536;
+                --good: #84e0b3; --goodb: #1f4a3b; --bad: #ffa3b1; --badb: #5c2336; --warn: #ffd27a; --warnb: #574018;
+                --s1: #e0568a; --s2: #3d8be0; --s3: #c98a0c; --s4: #9079ea; --s5: #1aa08a; --s6: #dd6a2a; --s7: #6c84d8;
+                --court: #1f6b50; --tS: #5a2740; --tSi: #ffd0de; --tA: #583220; --tAi: #ffd3b8; --tB: #524114; --tBi: #ffe48f; --tC: #1f4a3b; --tCi: #b9f0d5;
+            }
+        }
+        * { box-sizing: border-box; min-width: 0; }
+        [hidden] { display: none !important; }
+        html { -webkit-text-size-adjust: 100%; background: var(--bg); }
+        body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.5 var(--font); overflow-x: hidden; }
+        button, input, select, textarea { font: inherit; color: inherit; }
+        button { cursor: pointer; }
+        :focus-visible { outline: 3px solid var(--s2); outline-offset: 2px; }
+        .w { max-width: 880px; margin: 0 auto; padding: 0 16px; }
+        .i { width: 22px; height: 22px; flex: none; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+
+        /* 頁首：可愛球經＋小學妹，下面的小標籤寫正在幫哪一團 */
+        .top { background: var(--top); color: var(--ont); border-radius: 0 0 34px 34px; padding-top: env(safe-area-inset-top, 0px); }
+        .top .w { display: grid; grid-template-columns: minmax(0, 1fr) 108px; align-items: end; gap: 8px; min-height: 124px; }
+        .top .tx { align-self: center; padding: 14px 0 16px; }
+        h1 { font-size: clamp(30px, 8.6vw, 40px); line-height: 1.15; margin: 0; font-weight: 800; }
+        .team { display: inline-block; margin: 8px 0 0; background: var(--card); color: var(--ink); border-radius: 16px; padding: 4px 13px; font-size: 15px; font-weight: 700; line-height: 1.45; overflow-wrap: anywhere; }
+        #mas { height: 116px; margin-bottom: -12px; }
+        #mas svg { width: 108px; height: 126px; display: block; }
+
+        h2 { font-size: 20px; line-height: 1.3; margin: 0 0 12px; font-weight: 800; }
+        h3 { font-size: 17px; line-height: 1.35; margin: 0 0 12px; font-weight: 800; }
+        p { margin: 0 0 10px; }
+        .hint { color: var(--dim); font-size: 14px; line-height: 1.55; margin: 10px 0 0; }
+        h2 + .hint { margin: -6px 0 14px; }
+        .card { background: var(--card); border-radius: 26px; padding: 18px 16px; margin: 14px 0; }
+        .card > :last-child { margin-bottom: 0; }
+
+        .btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 48px; padding: 0 18px; border: 0; border-radius: 24px; background: var(--soft); color: var(--ink); font-weight: 700; text-decoration: none; box-shadow: 0 3px 0 var(--track); cursor: pointer; }
+        .btn:active { transform: translateY(3px); box-shadow: none; }
+        .btn:disabled { opacity: .55; cursor: default; }
+        .btn.go { background: var(--main); color: var(--onm); box-shadow: 0 3px 0 var(--main2); }
+        .btn.del { background: var(--bad); color: var(--card); box-shadow: 0 3px 0 var(--badb); }
+        .btn.go:active, .btn.del:active { box-shadow: none; }
+        .btn.wide { display: flex; width: 100%; min-height: 52px; }
+        .btn.sm { min-height: 44px; padding: 0 14px; font-size: 15px; }
+        .ib { flex: none; width: 44px; height: 44px; display: inline-flex; align-items: center; justify-content: center; border: 0; border-radius: 22px; background: none; color: var(--dim); padding: 0; }
+        .ib:active { background: var(--soft); }
+
+        input:not([type=checkbox]):not([type=range]):not([type=radio]), select, textarea { width: 100%; min-height: 48px; border: 2px solid var(--line); border-radius: 18px; background: var(--card); color: var(--ink); padding: 0 14px; font-size: 16px; -webkit-appearance: none; appearance: none; }
+        select { background: var(--card) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='9'%3E%3Cpath d='M2 2l5 5 5-5' stroke='%23c96a90' stroke-width='2.6' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") no-repeat right 15px center; padding-right: 38px; text-overflow: ellipsis; }
+        textarea { padding: 12px 14px; line-height: 1.5; display: block; }
+        input[type=date]::-webkit-date-and-time-value { text-align: left; margin: 0; }
+        input::placeholder, textarea::placeholder { color: var(--dim); opacity: .8; }
+        input[readonly] { background: var(--soft) !important; border-color: var(--soft) !important; }
+        input:focus, select:focus, textarea:focus { border-color: var(--main) !important; }
+        input[type=checkbox] { width: 24px; height: 24px; flex: none; margin: 0; accent-color: var(--main); }
+        label { font-weight: 700; font-size: 15px; }
+        .seg { display: flex; background: var(--track); border-radius: 28px; padding: 4px; }
+        .seg button { flex: 1; border: 0; background: none; border-radius: 24px; min-height: 48px; padding: 5px 8px; color: var(--dim); font-weight: 700; line-height: 1.25; }
+        .seg button small { display: block; font-size: 13px; font-weight: 600; }
+        .seg button.active { background: var(--card); color: var(--ink); box-shadow: 0 2px 0 var(--line); }
+        .empty { display: flex; align-items: center; gap: 12px; background: var(--soft); border-radius: 18px; padding: 12px 16px; color: var(--dim); }
+        .empty svg { width: 52px; height: 60px; flex: none; }
+        .note { color: var(--dim); font-size: 15px; margin: 6px 0; }
+        .bad { color: var(--bad); font-weight: 700; }
+        .chev { width: 9px; height: 9px; flex: none; border-right: 3px solid var(--main); border-bottom: 3px solid var(--main); border-radius: 2px; transform: rotate(45deg); margin: 0 6px 4px auto; }
+        .open > .chev { transform: rotate(-135deg); margin-bottom: -4px; }
+        .foot { text-align: center; font-size: 14px; color: var(--dim); padding: 10px 16px 26px; }
+        .lk, .setup-link { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 52px; padding: 8px 18px; margin: 14px 0; border-radius: 26px; background: var(--card); color: var(--ink); text-decoration: none; font-weight: 700; }
+        .lk::after, .setup-link[href]::after { content: ""; width: 9px; height: 9px; border-right: 3px solid var(--main); border-top: 3px solid var(--main); border-radius: 2px; transform: rotate(45deg); margin-right: 3px; flex: none; }
+        .setup-link.setup-banner { background: var(--butter); color: var(--onb); box-shadow: 0 3px 0 var(--butter2); }
+        .setup-link.setup-banner::after { border-color: currentColor; }
+
+        /* 訊息、確認、輸入的小視窗 */
+        .ask-overlay { position: fixed; inset: 0; z-index: 2000; background: rgba(42, 16, 34, .65); display: none; align-items: center; justify-content: center; padding: 16px; }
+        .ask-overlay.open { display: flex; }
+        .ask-box { background: var(--card); color: var(--ink); border-radius: 28px; padding: 22px 20px; width: 100%; max-width: 400px; max-height: calc(100vh - 32px); overflow: auto; }
+        .ask-title { font-size: 20px; font-weight: 800; line-height: 1.35; margin-bottom: 6px; overflow-wrap: anywhere; }
+        .ask-message { color: var(--dim); margin-bottom: 12px; white-space: pre-line; overflow-wrap: anywhere; }
+        .ask-message.error { color: var(--bad); font-weight: 700; }
+        .ask-actions { display: flex; gap: 10px; margin-top: 16px; }
+        .ask-actions .btn { flex: 1; min-height: 50px; }
+        #sayMsg { font-size: 17px; font-weight: 700; margin: 0; white-space: pre-line; overflow-wrap: anywhere; }
+        #sayMas svg { display: block; width: 76px; height: 88px; margin: -6px auto 4px; }
+        @media (prefers-reduced-motion: no-preference) {
+            #mas svg { animation: hop .5s ease-out; transform-origin: 50% 100%; }
+            @keyframes hop { 0% { transform: translateY(0) scale(1.06, .92) } 45% { transform: translateY(-9px) scale(.97, 1.04) } 100% { transform: none } }
+        }
+
+        /* 設定頁 */
+        body { padding-bottom: 20px; }
+        .top { position: static; }
+        .top h1 { font-size: clamp(27px, 7.4vw, 38px); }
+        .card h2 { display: flex; align-items: center; gap: 10px; }
+        .no { flex: none; width: 34px; height: 34px; border-radius: 17px; background: var(--butter); color: var(--onb); display: flex; align-items: center; justify-content: center; font-size: 18px; }
+        .count { font-size: 15px; font-weight: 700; color: var(--dim); }
+        h3 { margin: 24px 0 10px; padding-top: 18px; border-top: 2px dotted var(--line); }
+        .hint + h3 { margin-top: 6px; }
+        .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px 10px; align-items: end; }
+        .grid .full { grid-column: 1 / -1; }
+        .grid label input, .grid label select, .grid label textarea, #connCard label input { margin-top: 5px; }
+        label { display: block; line-height: 1.4; }
+        label small { display: block; font-weight: 400; font-size: 14px; color: var(--dim); line-height: 1.5; }
+        label.check { position: relative; padding: 13px 82px 13px 14px; background: var(--soft); border-radius: 20px; cursor: pointer; }
+        label.check input { position: absolute; right: 13px; top: 13px; width: 60px; height: 36px; margin: 0; -webkit-appearance: none; appearance: none; border-radius: 18px; background: var(--switch); cursor: pointer; }
+        label.check input::after { content: ""; position: absolute; left: 4px; top: 4px; width: 28px; height: 28px; border-radius: 14px; background: #fff; }
+        label.check input:checked { background: var(--main); }
+        label.check input:checked::after { left: 28px; }
+        :root { --switch: #a08c98; }
+        @media (prefers-color-scheme: dark) { :root { --switch: #79667a; } }
+        input:disabled { opacity: .5; }
+        .radio-row { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 14px; }
+        .radio-row label { display: flex; align-items: center; gap: 10px; min-height: 48px; padding: 0 16px; border-radius: 24px; background: var(--soft); cursor: pointer; }
+        .radio-row input { width: 22px; height: 22px; margin: 0; accent-color: var(--main); }
+        .chips { display: flex; flex-wrap: wrap; gap: 8px; }
+        .chips button { min-height: 44px; padding: 0 15px; border: 2px solid var(--line); border-radius: 22px; background: var(--card); font-weight: 700; }
+        .chips button.on { background: var(--main); border-color: var(--main); color: var(--onm); }
+        .row { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 16px; }
+        .row .btn { flex: 1; white-space: nowrap; }
+        .row .btn.go { min-height: 52px; }
+        .msg { margin-top: 10px; font-weight: 700; white-space: pre-line; overflow-wrap: anywhere; }
+        .msg:empty { display: none; }
+        .msg.ok, .msg.err { border-radius: 18px; padding: 10px 14px; }
+        .msg.ok { color: var(--good); background: var(--goodb); }
+        .msg.err { color: var(--bad); background: var(--badb); }
+        .bad-lines { white-space: pre-line; background: var(--badb); border-radius: 18px; padding: 12px 14px; font-size: 15px; margin-top: 12px; overflow-wrap: anywhere; }
+        .locked { opacity: .5; pointer-events: none; }
+        .open-note { background: var(--mint); color: var(--onmint); border-radius: 20px; padding: 12px 16px; margin: 14px 0; font-weight: 700; font-size: 15px; }
+        .player { background: var(--soft); border-radius: 22px; padding: 12px; margin-bottom: 12px; display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+        .player .wide { grid-column: 1 / -1; }
+        .player input[type=text] { min-height: 46px !important; border-color: transparent !important; padding: 0 12px !important; border-radius: 16px !important; }
+        .player input[type=text]:focus { border-color: var(--main) !important; }
+        .player .flags { grid-column: 1 / -1; display: flex; align-items: center; gap: 14px; }
+        .player .flags label { display: inline-flex; align-items: center; gap: 7px; min-height: 44px; white-space: nowrap; }
+        .player .flags .spacer { flex: 1; }
+        .player .nth { grid-column: 1 / -1; font-weight: 800; padding-left: 4px; }
+        .btn.danger { min-height: 44px; padding: 0 16px; font-size: 15px; background: var(--card); color: var(--bad); }
+        code { background: var(--soft); border-radius: 8px; padding: 1px 7px; font: inherit; font-size: 14px; overflow-wrap: anywhere; }
+        #siteLink { display: block; padding: 12px 14px; border-radius: 18px; font-size: 15px; user-select: all; -webkit-user-select: all; }
+        #siteLink:empty { display: none; }
+        ol { padding-left: 24px; margin: 14px 0; }
+        ol li { margin-bottom: 8px; }
+        ol li::marker { font-weight: 800; color: var(--main); }
+        .lk { background: var(--soft); margin: 14px 0 0; }
+        #connCard:not(.locked) .chips:empty { display: none; }
+        @media (min-width: 700px) { .player { grid-template-columns: 1fr 1fr 1fr; } }
     </style>
 </head>
 <body>
-<div class="container">
-    <h1>⚙️ 球團設定</h1>
+<header class="top">
+    <div class="w">
+        <div class="tx">
+            <h1>幫你的球團<br>設定可愛球經</h1>
+            <p class="team" id="clubName" hidden></p>
+        </div>
+        <div id="mas" aria-hidden="true"></div>
+    </div>
+</header>
+<main class="container w">
 
-    <div class="card" id="connCard">
-        <h2>1. 輸入密碼 <span class="count" id="clubName"></span></h2>
+    <section class="card" id="connCard">
+        <h2><span class="no">1</span>輸入密碼</h2>
         <p class="hint" id="connHint">輸入這團的密碼。</p>
         <label>密碼
             <input type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" id="clubPw">
         </label>
-        <div class="chips" id="loginChoices" style="margin-top:8px"></div>
+        <div class="chips" id="loginChoices" style="margin-top:12px"></div>
+        <div class="row"><button class="btn go" id="loginBtn">打開設定</button></div>
+        <div class="msg" id="connMsg" role="status"></div>
+    </section>
 
-        <div class="row"><button id="loginBtn">打開設定</button></div>
-        <div class="msg" id="connMsg"></div>
-    </div>
-
-    <div class="card locked" id="cfgCard">
-        <h2>2. 球團資料</h2>
-        <p class="hint">這些會出現在 LINE 球經的回覆和網站產生的通知裡。時間都用 24 小時制，像 18:30。</p>
+    <section class="card locked" id="cfgCard">
+        <h2><span class="no">2</span>球團資料</h2>
+        <p class="hint">球經在 LINE 的回覆、網站產生的通知都會用到。時間用 24 小時制，像 18:30。</p>
         <div class="grid">
-            <label>球團名稱<input type="text" id="groupName" placeholder="例如：週三羽球團"></label>
-            <label>有問題找誰 <small>（球經說明最後一句，空白就不寫）</small><input type="text" id="organizerName" placeholder="例如：小明"></label>
-            <label>場館電話<input type="text" id="venuePhone" placeholder="03-560-1068"></label>
-            <label>幾點開始打電話約場地<input type="text" id="bookingTime" placeholder="14:00"></label>
-            <label>場地預約順序<input type="text" id="courtOrder" placeholder="ABCD"></label>
-            <label class="full">時段 <small>（用逗號隔開。照打電話訂場的順序寫，通知就照這個順序排；後面可以加場地，例如 20:00C, 19:30C, 20:30C, 19:00C）</small><input type="text" id="times" placeholder="19:00, 19:30, 20:00, 20:30"></label>
-            <label class="full">每人固定時段 <small>（一行一個時段，時間後面寫固定的人，名字或卡號都可以，例如「20:00 簡永達 韓嘉祺」。寫在這裡的人 +1 就排到自己的時段；沒寫的人照上面時段的順序補空位；固定的人沒 +1 就不排。不用就留空）</small><textarea id="fixedSlots" style="min-height:90px" placeholder="20:00 簡永達 韓嘉祺&#10;19:30 吳如瓊 嚴友志"></textarea></label>
-            <label class="full check"><input type="checkbox" id="headAuto"> 每天自動排人頭卡 <small>（不勾＝平常不排，要排的時候在群組跟球經說，例如「排8個人頭 從19:00開始 一個時段排3個」）</small></label>
-            <label class="full check"><input type="checkbox" id="shortCall"> 報名差一個人時，球經自己喊「缺一」 <small>（3 人時喊缺一就成團；5、7 這種單數喊缺一可以湊滿一個時段。人頭卡不算人）</small></label>
-            <label>每天人頭卡幾張 <small>（勾了每天自動排才會用到；哪天要不一樣在群組說就好）</small><input type="number" id="headCount" min="0" max="20"></label>
-            <label>人頭卡一個時段排幾張 <small>（1 到 4）</small><input type="number" id="headPerSlot" min="1" max="4"></label>
-            <label>人頭卡從幾點開始排 <small>（沒說的時候用）</small><input type="text" id="headCardSlot" placeholder="18:30"></label>
-            <label>報名的人從哪個時段開始排<input type="text" id="firstPlayerSlot" placeholder="19:00"></label>
-            <label class="full">通知開頭 <small>（先幫你照上面的時間、電話、場地順序寫好了，想改直接改；清空就照上面自動寫）</small><textarea id="noticeHeader" style="min-height:70px"></textarea></label>
+            <label class="full">球團名稱<input type="text" id="groupName" placeholder="例如：週三羽球團"></label>
+            <label class="full">有問題找誰 <small>球經說明的最後一句，空白就不寫</small><input type="text" id="organizerName" placeholder="例如：小明"></label>
         </div>
-        <div class="row"><button id="saveCfgBtn">儲存球團資料</button></div>
-        <div class="msg" id="cfgMsg"></div>
-    </div>
 
-    <div class="card locked" id="rosterCard">
-        <h2>3. 球員名單 <span class="count" id="rosterCount"></span></h2>
-        <p class="hint" id="rosterHint">一位一張卡。卡號像 CK12345；全名和身分證末三碼會照原樣出現在搶場地通知裡（場館約場地要用）。人頭卡＝排在人頭卡時段、用了就自動禁用的卡；板凳＝不常來，網站上收在板凳區。</p>
-        <div id="playerList"></div>
-        <div class="row">
-            <button class="secondary" id="addPlayerBtn">＋ 新增一位</button>
-            <button class="secondary" id="toggleBulkBtn">📋 一次貼上多位</button>
+        <h3>場地</h3>
+        <div class="grid">
+            <label>場館電話<input type="text" id="venuePhone" placeholder="03-560-1068"></label>
+            <label>幾點打電話約<input type="text" id="bookingTime" placeholder="14:00"></label>
+            <label class="full">場地預約順序<input type="text" id="courtOrder" placeholder="ABCD"></label>
         </div>
-        <div id="bulkBox" style="display:none; margin-top:10px">
-            <p class="hint">可以直接貼以前手動複製的搶場地通知（一行「CK12345王小明123」），時段和說明的行會自動跳過，中文名先用名字後兩個字，貼完再改。<br>也可以一行一位，用空白隔開：<code>卡號 全名 末三碼 中文名 英文名</code>，後面可以加 <code>人頭卡</code>、<code>板凳</code>、<code>綽號:小胖,胖胖</code>。英文名可以不寫。<br>例如：<code>CK12345 王小明 123 小明 Ming 綽號:明明</code></p>
-            <textarea id="bulkText"></textarea>
-            <div class="row"><button class="secondary" id="bulkAddBtn">加進名單</button></div>
+
+        <h3>時段</h3>
+        <div class="grid">
+            <label class="full">每天的時段 <small>用逗號隔開。照打電話訂場的順序寫，通知就照這個順序排；後面可以加場地，例如 20:00C, 19:30C, 20:30C, 19:00C</small><input type="text" id="times" placeholder="19:00, 19:30, 20:00, 20:30"></label>
+            <label class="full">報名的人從哪個時段開始排<input type="text" id="firstPlayerSlot" placeholder="19:00"></label>
+            <label class="full">每人固定時段 <small>一行一個時段，時間後面寫固定的人，名字或卡號都可以，例如「20:00 王小明 陳美美」。寫在這裡的人 +1 就排到自己的時段；沒寫的人照上面時段的順序補空位；固定的人沒 +1 就不排。不用就留空</small><textarea id="fixedSlots" rows="3" placeholder="20:00 王小明 陳美美&#10;19:30 林大雄 張阿華"></textarea></label>
+        </div>
+
+        <h3>人頭卡</h3>
+        <div class="grid">
+            <label class="full check"><input type="checkbox" id="headAuto">每天自動排人頭卡 <small>關掉＝平常不排，要排的時候在群組跟球經說，例如「排8個人頭 從19:00開始 一個時段排3個」</small></label>
+            <label class="full">每天人頭卡幾張 <small>打開每天自動排才會用到；哪天要不一樣在群組說就好</small><input type="number" id="headCount" min="0" max="20"></label>
+            <label>一個時段排幾張 <small>1 到 4</small><input type="number" id="headPerSlot" min="1" max="4"></label>
+            <label>從幾點開始排 <small>沒說的時候用</small><input type="text" id="headCardSlot" placeholder="18:30"></label>
+        </div>
+
+        <h3>群組和通知</h3>
+        <div class="grid">
+            <label class="full check"><input type="checkbox" id="shortCall">報名差一個人時，球經自己喊「缺一」 <small>3 人時喊缺一就成團；5、7 這種單數喊缺一可以湊滿一個時段。人頭卡不算人</small></label>
+            <label class="full">通知開頭 <small>先幫你照上面的時間、電話、場地順序寫好了，想改直接改；清空就照上面自動寫</small><textarea id="noticeHeader" rows="4"></textarea></label>
+        </div>
+        <div class="row"><button class="btn go" id="saveCfgBtn">儲存球團資料</button></div>
+        <div class="msg" id="cfgMsg" role="status"></div>
+    </section>
+
+    <section class="card locked" id="rosterCard">
+        <h2><span class="no">3</span>球員名單 <span class="count" id="rosterCount"></span></h2>
+        <p class="hint" id="rosterHint">一位一張卡，卡號像 CK12345。全名和身分證末三碼會照原樣出現在搶場地通知裡，場館約場地要用。</p>
+        <p class="hint"><b>人頭卡</b>：排在人頭卡時段，用了就自動禁用。<br><b>板凳</b>：不常來的人，網站上收在板凳區。</p>
+        <div id="playerList" style="margin-top:14px"></div>
+        <div class="row">
+            <button class="btn sm" id="addPlayerBtn">新增一位</button>
+            <button class="btn sm" id="toggleBulkBtn">一次貼上多位</button>
+        </div>
+        <div id="bulkBox" style="display:none; margin-top:14px">
+            <p class="hint">可以直接貼以前手動複製的搶場地通知（一行「CK12345王小明123」），時段和說明的行會自動跳過，中文名先用名字後兩個字，貼完再改。</p>
+            <p class="hint">也可以一行一位，用空白隔開：<code>卡號 全名 末三碼 中文名 英文名</code>，後面可以加 <code>人頭卡</code>、<code>板凳</code>、<code>綽號:小胖,胖胖</code>。英文名可以不寫。<br>例如：<code>CK12345 王小明 123 小明 Ming 綽號:明明</code></p>
+            <textarea id="bulkText" rows="5" aria-label="一次貼上多位" style="margin-top:12px"></textarea>
+            <div class="row"><button class="btn sm" id="bulkAddBtn">加進名單</button></div>
             <div class="bad-lines" id="bulkBad" style="display:none"></div>
         </div>
-        <div class="row"><button id="saveRosterBtn">儲存球員名單</button></div>
-        <div class="msg" id="rosterMsg"></div>
-    </div>
+        <div class="row"><button class="btn go" id="saveRosterBtn">儲存球員名單</button></div>
+        <div class="msg" id="rosterMsg" role="status"></div>
+    </section>
 
-    <div class="card locked" id="nextCard">
-        <h2>4. 給團員</h2>
-        <p class="hint">這團的網站只看得到這團的名單、記點和帳，傳給團員就好：</p>
+    <section class="card locked" id="nextCard">
+        <h2><span class="no">4</span>給團員</h2>
+        <p class="hint">這是可愛球經幫你們開的網站，只看得到這團的名單、記點和帳，傳給團員就好：</p>
         <code id="siteLink"></code>
-        <div class="row"><button class="secondary" id="copyLinkBtn">複製網站連結</button></div>
-        <div class="msg" id="linkMsg"></div>
+        <div class="row"><button class="btn sm" id="copyLinkBtn">複製網站連結</button></div>
+        <div class="msg" id="linkMsg" role="status"></div>
         <ol>
-            <li>大家在群組打「我是 自己的名字」（或卡號），球經就認得誰是誰；也可以在網站「🔗 LINE 配對」分頁幫大家選。</li>
+            <li>大家在群組打「我是 自己的名字」（或卡號），球經就認得誰是誰；也可以在網站「LINE 配對」分頁幫大家選。</li>
             <li>在群組打「功能」看球經會什麼；打「這團的連結」可以再看一次網站和設定頁連結。</li>
         </ol>
-        <div class="row"><a id="siteAnchor" href="index.html">打開這團的網站 →</a></div>
-    </div>
+        <a class="lk" id="siteAnchor" href="index.html">打開網站</a>
+    </section>
 
-    <div class="card locked" id="pwCard">
-        <h2>5. 這團的密碼</h2>
+    <section class="card locked" id="pwCard">
+        <h2><span class="no">5</span>這團的密碼</h2>
         <p class="hint" id="pwHint">設定頁和網站改資料都用這個密碼，設好後告訴團裡負責改資料的人。</p>
-        <p class="hint">大家在網站改資料時，會先被問這團的密碼。有兩種方式，選一種：</p>
+        <p class="hint" style="margin-bottom:14px">大家在網站改資料時，會先被問這團的密碼。有兩種方式，選一種：</p>
         <div class="radio-row">
             <label><input type="radio" name="pwMode" id="pwModeChoice" value="choice" checked> 選擇題（建議）</label>
             <label><input type="radio" name="pwMode" id="pwModeText" value="text"> 直接打密碼</label>
         </div>
         <div class="grid" id="pwChoiceBox">
             <p class="hint full">像考試的選擇題：出一個題目、給幾個選項，大家點對的那個就能改資料。<b>選對的那個答案，就是這團的密碼。</b></p>
-            <label class="full">1. 題目<input type="text" id="clubQuestion" placeholder="團主是誰？"></label>
-            <label class="full">2. 選項 <small>（至少兩個，用逗號隔開）</small><input type="text" id="clubChoices" placeholder="例如：小明, 阿華, 大雄, 小美"></label>
+            <label class="full">題目<input type="text" id="clubQuestion" placeholder="團主是誰？"></label>
+            <label class="full">選項 <small>至少兩個，用逗號隔開</small><input type="text" id="clubChoices" placeholder="例如：小明, 阿華, 大雄, 小美"></label>
             <div class="full">
-                <p class="hint" id="chipHint" style="margin:0 0 6px"></p>
+                <p class="hint" id="chipHint" style="margin:0 0 8px"></p>
                 <div class="chips" id="choiceChips"></div>
             </div>
-            <label class="full" id="pwChoiceRow">3. 哪一個是正確答案？<select id="pwAnswer"></select></label>
+            <label class="full" id="pwChoiceRow">哪一個是正確答案？<select id="pwAnswer"></select></label>
         </div>
         <div class="grid" id="pwTextBox" style="display:none">
-            <label>密碼 <small>（2 到 30 個字）</small><input type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" id="newPw"></label>
-            <label>再輸入一次<input type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" id="newPw2"></label>
+            <label class="full">密碼 <small>2 到 30 個字</small><input type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" id="newPw"></label>
+            <label class="full">再輸入一次<input type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" id="newPw2"></label>
         </div>
-        <div class="row"><button id="savePwBtn">儲存這團的密碼</button></div>
-        <div class="msg" id="pwMsg"></div>
-    </div>
-</div>
+        <div class="row"><button class="btn go" id="savePwBtn">儲存這團的密碼</button></div>
+        <div class="msg" id="pwMsg" role="status"></div>
+    </section>
+</main>
+<footer class="foot">© 2025 可愛球經 · made by linlin</footer>
 
 <script>
     const PW_KEY = 'clubPassword';
     const $ = id => document.getElementById(id);
+    // 羽球小學妹，跟 index.html、球經後台同一個
+    const mascot = (mood, prop) => {
+        const o = '#6d3556', fe = (a, c) => '<path transform="rotate(' + a + ' 60 78)" d="M52 74C46 50 47 24 60 11c13 13 14 39 8 63z" fill="' + c + '" stroke="' + o + '" stroke-width="2.4" stroke-linejoin="round"/><path transform="rotate(' + a + ' 60 78)" d="M60 24v44" stroke="#e9b9ca" stroke-width="2" stroke-linecap="round"/>';
+        const eye = { happy: '<path d="M43 91q5-7 10 0M67 91q5-7 10 0"/>', nap: '<path d="M43 89q5 5 10 0M67 89q5 5 10 0"/>', oops: '<path d="M44 86l8 4-8 4M76 86l-8 4 8 4"/>' }[mood] || '<g fill="' + o + '" stroke="none"><ellipse cx="48" cy="90" rx="4" ry="5"/><ellipse cx="72" cy="90" rx="4" ry="5"/></g><g fill="#fff" stroke="none"><circle cx="' + (mood === 'wait' ? 50 : 49.5) + '" cy="88" r="1.6"/><circle cx="' + (mood === 'wait' ? 74 : 73.5) + '" cy="88" r="1.6"/></g>';
+        const mouth = { happy: '<path d="M54 96q6 9 12 0z" fill="#d9466f"/>', nap: '<circle cx="60" cy="99" r="2.4" fill="#d9466f"/>', oops: '<path d="M55 101q5-6 10 0"/>', wait: '<path d="M57 99q3-3 6 0"/>' }[mood] || '<path d="M55 97q5 5 10 0"/>';
+        const thing = {
+            list: '<g transform="rotate(9 98 104)"><rect x="86" y="88" width="25" height="32" rx="5" fill="#ffe48f"/><path d="M93 88h11" stroke-width="6"/><path d="M91 99l2 2 4-4M101 99h5M91 109l2 2 4-4M101 109h5" stroke-width="2"/></g>',
+            flag: '<path d="M99 120V78"/><path d="M99 78c8-5 11 4 19-1v17c-8 5-11-4-19 1z" fill="#8fdcb8"/>',
+            racket: '<path d="M96 122l4-22" stroke-width="4"/><ellipse cx="103" cy="84" rx="12" ry="16" transform="rotate(10 103 84)" fill="#fff"/><path d="M97 74l-3 19M104 71l-4 27M110 74l-4 21M93 80l21 4M92 88l21 4" stroke-width="1.3" stroke="#d77d9d"/>',
+            coin: '<circle cx="101" cy="96" r="14" fill="#ffe48f"/><path d="M105 92c-1-3-8-3-8 0 0 4 8 3 8 7 0 3-7 3-8 0M101 87v18" stroke-width="2"/>',
+            glass: '<path d="M97 118l3-12" stroke-width="4.5"/><circle cx="102" cy="92" r="13" fill="#dff3ff"/><path d="M95 90q2-6 8-6" stroke="#fff"/>',
+            zz: '<path d="M94 64h9l-9 10h9M108 48h7l-7 8h7" stroke-width="2.6"/>',
+        }[prop] || '';
+        return '<svg viewBox="0 0 120 140" fill="none" stroke="' + o + '" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">' +
+            fe(-44, '#ffeef3') + fe(44, '#ffd3e0') + fe(-23, '#fff7f9') + fe(23, '#ffe1ea') + fe(0, '#ffffff') +
+            '<path d="M50 124v8M70 124v8" stroke-width="5"/><path d="M34 106q-10 3-13 11" stroke-width="5"/>' + (thing && prop !== 'zz' ? '<path d="M86 106q8 1 11 5" stroke-width="5"/>' : '<path d="M86 106q10 3 13 11" stroke-width="5"/>') +
+            '<path d="M28 82c0-9 6-14 14-14h36c8 0 14 5 14 14v12c0 19-14 32-32 32S28 113 28 94z" fill="#fff3d6"/><path d="M89 84c1 20-10 36-30 39 21 3 33-11 33-29 0-5-1-8-3-10z" fill="#f7dcae" stroke="none"/><path d="M28 82c0-9 6-14 14-14h36c8 0 14 5 14 14v12c0 19-14 32-32 32S28 113 28 94z"/>' +
+            '<path d="M33 66h54a5 5 0 0 1 0 11H33a5 5 0 0 1 0-11z" fill="#ee6a94"/><g fill="#ffd0de"><path d="M82 71l-10-8c-3 5-3 11 0 16zM82 71l10-8c3 5 3 11 0 16z"/><circle cx="82" cy="71" r="4" fill="#ee6a94"/></g>' +
+            '<g fill="#ffb1c4" stroke="none"><ellipse cx="40" cy="99" rx="5.5" ry="3.6"/><ellipse cx="80" cy="99" rx="5.5" ry="3.6"/></g>' + eye + mouth + thing + '</svg>';
+    };
+    $('mas').innerHTML = mascot('happy', 'flag');
     let workerUrl = '';
     const CLUB_CODE = (new URLSearchParams(location.search).get('g') || '').toLowerCase().replace(/[^a-z0-9]/g, '');
     if (CLUB_CODE) document.addEventListener('DOMContentLoaded', () => { const a = document.getElementById('siteAnchor'); if (a) a.href = 'index.html?g=' + CLUB_CODE; });
@@ -197,7 +367,7 @@
         return String(s || '').split(/[,，、\s]+/).map(x => x.trim()).filter(Boolean);
     }
 
-    // 每人固定時段：{ 卡號: 時間 } ⇄ 「20:00 簡永達 韓嘉祺」一行一個時段
+    // 每人固定時段：{ 卡號: 時間 } ⇄ 「20:00 王小明 陳美美」一行一個時段
     let fixedSaved = {};
     function playerName(card) {
         const p = players.find(x => x.card.toUpperCase() === card);
@@ -215,7 +385,7 @@
         const key = s => String(s || '').normalize('NFKC').replace(/\s+/g, '').toLowerCase();
         String($('fixedSlots').value).split('\n').map(x => x.trim()).filter(Boolean).forEach(line => {
             const m = line.normalize('NFKC').match(/^(\d{1,2}):?(\d{2})\s*-?\s*[A-Za-z]?(?=\s|$)\s*(.*)$/);
-            if (!m) { errs.push(`固定時段「${line}」開頭要是時間，例如 20:00 簡永達 韓嘉祺`); return; }
+            if (!m) { errs.push(`固定時段「${line}」開頭要是時間，例如 20:00 王小明 陳美美`); return; }
             const t = `${m[1].padStart(2, '0')}:${m[2]}`;
             if (plain.length && !plain.includes(t)) { errs.push(`固定時段 ${t} 不在上面的時段裡`); return; }
             m[3].split(/[\s,，、]+/).filter(Boolean).forEach(w => {
@@ -344,10 +514,15 @@
         players.forEach((p, i) => {
             const box = document.createElement('div');
             box.className = 'player';
+            const nth = document.createElement('div');
+            nth.className = 'nth';
+            nth.textContent = `第 ${i + 1} 位`;
+            box.appendChild(nth);
             const field = (key, ph, cls) => {
                 const inp = document.createElement('input');
                 inp.type = 'text';
                 inp.placeholder = ph;
+                inp.setAttribute('aria-label', ph);
                 inp.value = p[key];
                 if (cls) inp.className = cls;
                 inp.oninput = () => { p[key] = inp.value.trim(); };
@@ -372,13 +547,13 @@
                 l.appendChild(document.createTextNode(text));
                 return l;
             };
-            flags.appendChild(check('headCard', '👤 人頭卡'));
-            flags.appendChild(check('bench', '🪑 板凳'));
+            flags.appendChild(check('headCard', '人頭卡'));
+            flags.appendChild(check('bench', '板凳'));
             const sp = document.createElement('span');
             sp.className = 'spacer';
             flags.appendChild(sp);
             const del = document.createElement('button');
-            del.className = 'danger';
+            del.className = 'btn danger';
             del.textContent = '刪除';
             del.onclick = () => { players.splice(i, 1); renderPlayers(); };
             flags.appendChild(del);
@@ -461,7 +636,7 @@
             $('pwHint').textContent = d.hasPassword
                 ? '要換這團的密碼就在這裡改。設定頁和網站改資料都用這個密碼。'
                 : '這團還沒有密碼：設好之前，拿到這個連結的人都能改這團的資料，所以請先設好。之後設定頁和網站改資料都用這個密碼，這一頁隨時都能打開來改。';
-            if (d.noPassword) $('cfgCard').insertAdjacentHTML('beforebegin', '<p class="hint" style="color:#fff;margin:0 4px 10px">不用密碼：有這個連結的人都能改這團的名單和設定，連結貼在群組裡就好。</p>');
+            if (d.noPassword) $('cfgCard').insertAdjacentHTML('beforebegin', '<p class="open-note">不用密碼：有這個連結的人都能改這團的名單和設定，連結貼在群組裡就好。</p>');
             setMsg('connMsg', d.setup ? `第一次設定「${d.name || '球團'}」：填好名單和規則後，記得到最下面第 5 步設這團的密碼` : `已打開「${d.name || '球團'}」，目前 ${players.length} 位球員`, true);
         } catch (e) {
             setMsg('connMsg', '連不上球經：' + e.message);
@@ -483,7 +658,7 @@
         try {
             const d = await post('/group-config', { config: c });
             fillConfig(d.config, d.hasPassword);
-            setMsg('cfgMsg', '已儲存 ✓', true);
+            setMsg('cfgMsg', '已儲存', true);
         } catch (e) { setMsg('cfgMsg', '沒存成功：' + e.message); }
     };
     $('addPlayerBtn').onclick = () => {
@@ -519,7 +694,7 @@
         if (errs.length) { setMsg('rosterMsg', errs.join('\n')); return; }
         try {
             const d = await post('/roster', { players: players.map(toEntry) });
-            setMsg('rosterMsg', `已儲存 ${d.count} 位球員 ✓ 網站重新整理就會看到`, true);
+            setMsg('rosterMsg', `已儲存 ${d.count} 位球員，網站重新整理就會看到`, true);
         } catch (e) { setMsg('rosterMsg', '沒存成功：' + e.message); }
     };
 
@@ -542,12 +717,12 @@
             await post('/group-config', { config: c });
             try { localStorage.setItem(PW_STORE, a); } catch (e) { }
             $('newPw').value = $('newPw2').value = '';
-            setMsg('pwMsg', '已儲存 ✓ 以後用這個密碼打開這一頁和網站', true);
+            setMsg('pwMsg', '已儲存，以後用這個密碼打開這一頁和網站', true);
             needPw = true;
         } catch (e) { setMsg('pwMsg', '沒存成功：' + e.message); }
     };
     $('copyLinkBtn').onclick = async () => {
-        try { await navigator.clipboard.writeText($('siteLink').textContent); setMsg('linkMsg', '已複製 ✓', true); }
+        try { await navigator.clipboard.writeText($('siteLink').textContent); setMsg('linkMsg', '已複製', true); }
         catch (e) { setMsg('linkMsg', '請長按上面的連結複製'); }
     };
 
@@ -562,14 +737,15 @@
         try {
             const d = await (await fetch(api('/group-config'))).json();
             if (!d.success) { setMsg('connMsg', d.error || '找不到這個球團'); $('loginBtn').disabled = true; return; }
-            $('clubName').textContent = `（${d.name || '新球團'}）`;
+            $('clubName').textContent = `正在設定 ${d.name || '新球團'}`;
+            $('clubName').hidden = false;
             // 新球團還沒設密碼：直接打開，不用密碼
             if (d.noPassword) {
                 // 別的球團不用密碼：不顯示輸入密碼和設密碼那兩步，直接打開
                 needPw = false;
                 $('connCard').style.display = 'none';
                 $('pwCard').style.display = 'none';
-                ['cfgCard', 'rosterCard', 'nextCard'].forEach((id, i) => { const h = $(id) && $(id).querySelector('h2'); if (h && h.firstChild && h.firstChild.nodeType === 3) h.firstChild.nodeValue = h.firstChild.nodeValue.replace(/^\d+\./, (i + 1) + '.'); });
+                ['cfgCard', 'rosterCard', 'nextCard'].forEach((id, i) => { const n = $(id).querySelector('.no'); if (n) n.textContent = i + 1; });
                 connect();
             }
             else if (!d.hasPassword) { needPw = false; $('connHint').textContent = '這團還沒設密碼，直接打開。'; connect(); }

@@ -59,6 +59,16 @@ On the frontend, **every write must use `apiWrite(path, options)`, not raw `fetc
 
 `askText({ title, message, placeholder, type, isError, choices })` is the shared modal (`#askOverlay`): a text input normally, or a grid of option buttons when `choices` is given. Resolves to the string, or `null` on cancel.
 
+## Look of index.html and setup.html (Lynn 12-26: 可愛風)
+
+Same family as `/admin`: the color tokens in `:root` (light, plus a `prefers-color-scheme: dark` block) and the character `mascot(mood, prop)` are copied from `monitor_page.js`; change them in all three files. Plain hex + media query instead of `light-dark()`, because members may have older iPhones.
+
+- **Brand (Lynn 12-26):** every group's site and setup page is 可愛球經's, not the group's own. `<h1>`, `<title>` and the `og:` tags always say 可愛球經; the group's name only shows in the small tag under the title (`#teamTag` 「正在幫 ○○ 排人」, `#clubName` 「正在設定 ○○」). Say 排人, never 排球. `og.png` (link preview in LINE) and `icon.png` show the mascot.
+- **No emoji icons:** icons are `<symbol id="i-…">` at the top of `<body>`; use `ico('name')` in JS. Status is always a word too, never color alone (`.tag ok / no / mid`).
+- **No native dialogs in index.html:** `say(message)` replaces `alert`, `await sure(message, yes, danger)` replaces `confirm` (`#sayOverlay`; one at a time, later ones queue).
+- **Player buttons:** `paintPlayerBtn()` writes the name on two lines and a time sticker (`.at`); 「+1」 and 「禁用中」 stickers come from the `signed-up` / `banned` classes in CSS.
+- Buttons are `.btn` (`.go` main, `.del` delete, `.sm`), sections `.card`, collapsible headers `.fold`, two-way switches `.seg`.
+
 ## Frontend Structure (index.html)
 
 Seven tabs (🛒 買球記帳 was merged into 💰 分帳計算; 🔗 LINE 配對 was added for the LINE bot):
@@ -77,8 +87,8 @@ The page always opens on 📋 通知產生器 — the last-used tab is intention
 
 ### Mobile layout (≤768px)
 
-- **Tab bar:** a sticky 4-column grid (7 tabs = 4 + 3) (`.tab-icon` emoji above `.tab-label`). After scrolling down past ~160px, `initCompactTabs()` adds `.compact`, shrinking it to a single thin row of emoji only; it expands again near the top (<40px). The two thresholds are deliberately different to avoid flicker.
-- **Time slot buttons:** all six sit in one row (6-column grid).
+- **Tab bar:** fixed at the bottom with two-character labels (`.s`), like `/admin`; from 900px wide it sits under the header with the full names (`.l`). `showTab()` also sets `body[data-tab]` (戰術板 and 計分板 get a smaller header), redraws the mascot and scrolls to the top.
+- **Time slot buttons:** all six sit in one row (`auto-fit` grid).
 
 ### Fullscreen mode (戰術板 & 計分板)
 
