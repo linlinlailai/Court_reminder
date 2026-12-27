@@ -3864,8 +3864,10 @@ function grabUndoTexts(t, day, l, need, court0, tag = grabTag()) {
 function personLine(id) {
     const [card, name, d3] = Array.isArray(id) ? id : idParts(id);
     const sp = (text, o = {}) => ({ type: 'span', text, ...o });
-    return { type: 'text', size: 'sm', color: '#222222', wrap: true, text: [card, name, d3].filter(Boolean).join(' '),
-        contents: [sp(card), ...(name ? [sp('　'), sp(name, { weight: 'bold' })] : []), ...(d3 ? [sp('　' + d3)] : [])] };
+    // 字大一號（韋伶 12-27「卡號名字後三碼字好像太小可以大一點好閱讀嗎」）；scaling：跟著看的人 LINE 設定的字級放大，一人一行會換行不會切斷
+    return { type: 'text', size: 'md', scaling: true, color: '#222222', wrap: true, text: [card, name, d3].filter(Boolean).join(' '),
+        // 中間用半個字寬的空白（字放大後，一般手機一行還放得下卡號、名字、末三碼）
+        contents: [sp(card), ...(name ? [sp('\u2002'), sp(name, { weight: 'bold' })] : []), ...(d3 ? [sp('\u2002' + d3)] : [])] };
 }
 const grabPeople = ids => (ids || []).map(personLine);
 // 一個時段的方塊（生通知卡片和狀況卡共用）：
@@ -3875,7 +3877,7 @@ function grabSlotBox(o) {
     const box = { type: 'box', layout: 'vertical', backgroundColor: bg, cornerRadius: '8px', paddingAll: '6px', margin: 'sm' };
     if (l.length >= need) return { ...box, contents: [{ type: 'box', layout: 'horizontal', spacing: 'sm', contents: [
         fText(grabLine(t, l, need, court0), { size: 'sm', weight: 'bold', color: '#1F6E3D', flex: 0, wrap: false }),
-        fText(names.join('、'), { size: 'sm', color: '#333333', flex: 1 }), ...grabUndoTexts(t, day, l, need, court0, tag)] }] };
+        fText(names.join('、'), { size: 'md', scaling: true, color: '#333333', flex: 1 }), ...grabUndoTexts(t, day, l, need, court0, tag)] }] };
     const leftCol = [fText(t, { size: 'md', weight: 'bold', color: fg })];
     if (l.length) {
         const cs = [...new Set(l.map((x, i) => grabEntryCourt(x, i, court0)).filter(Boolean))].join('、');
@@ -5371,7 +5373,7 @@ async function handleLineEventCore(env, event) {
         const name = bindMe[1];
         const empty = !(await loadSitePlayers().catch(() => [])).length;
         const msgText = empty ? `這團還沒有球員名單，先到設定頁填好，再打一次「我是 ${name}」` : `名單上找不到「${name}」，先到設定頁加進去，或打名單上的名字`;
-        return setupCard(msgText);
+        return setupCard(msgText, empty ? '要先設定名單' : '名單上找不到');
     }
 
     // 用「回覆」登記貼圖：大家都可以（登記錯了，任何人回覆那張貼圖打「取消貼圖」就好）
@@ -5745,10 +5747,10 @@ async function whoAskLine(env, userId, res) {
 // 「我是 …」後面這些多半是聊天，不回「找不到」
 const IAM_CHAT_RE = /^(說|誰|不|沒|在|要|想|來|去|打|新|那|這|你|妳|他|她|真|超|很|有|跟|剛|最|第|也|又|會|可|就|都|還|只)|[的了嗎呢吧啊喔啦耶？?!！~～。，,]|^[0-9０-９]+$/;
 // 只有設定頁按鈕的小卡（文字版把網址寫出來）
-function setupCard(msgText) {
+function setupCard(msgText, title = '要先設定名單') {
     const club = scope().club;
     if (!club) return msgText;
-    return linksCard(`${msgText}\n設定頁：${clubLinks(club.code).setup}`, { club, name: cfg().groupName || club.name, title: '要先設定名單', lines: [msgText], help: false, setupOnly: true, extraFirst: true });
+    return linksCard(`${msgText}\n設定頁：${clubLinks(club.code).setup}`, { club, name: cfg().groupName || club.name, title, lines: [msgText], help: false, setupOnly: true, extraFirst: true });
 }
 // 被問過的人回名字
 const WHO_PREFIX_RE = /^(?:我是|我叫|叫我|是|名單上是|名單上的|我在名單上是|我在名單上叫)/;
@@ -6994,21 +6996,27 @@ function noticeCardData(head, slots, courts = {}) {
     return { day, word, title: `${word ? word + ' ' : ''}${fmtMD(day)}搶場地名單`, lines: noticeHeader().split('\n').map(x => x.trim()).filter(x => x && x !== phone), phone, rows };
 }
 const fText = (text, o = {}) => ({ type: 'text', text: String(text || ' ').slice(0, 2000) || ' ', wrap: true, ...o });
+// 表格卡片的固定欄寬（16px 字：卡號 7 個字、末三碼 3 個數字、時段 5 個字），不夠時字自己縮小不會被切掉
+const NOTICE_COL = { time: '52px', card: '76px', d3: '36px' };
 function noticeFlex(data, extra = [], notes = []) {
     const col = (text, flex, o = {}) => fText(text, { size: 'sm', color: '#333333', flex, ...o });
-    const head = { type: 'box', layout: 'horizontal', spacing: 'sm', paddingStart: '8px', paddingEnd: '8px', contents: [
-        col('時段', 3, { size: 'xs', color: '#8A8A8A' }), col('卡號', 4, { size: 'xs', color: '#8A8A8A' }), col('名字', 5, { size: 'xs', color: '#8A8A8A' }), col('末三碼', 3, { size: 'xs', color: '#8A8A8A', align: 'end' })] };
+    // 表格卡片：卡號、末三碼固定寬度一行不換（窄手機也不會從中間斷開），名字吃剩下的寬度、太長換行；表頭用一樣的寬度才對得齊
+    // 一個字一個 box 很佔卡片大小：字的設定盡量少（沒寫 wrap 就是不換行）
+    const fixed = (w, t, o = {}) => ({ type: 'box', layout: 'vertical', width: w, flex: 0, contents: [{ type: 'text', text: String(t || ' ') || ' ', adjustMode: 'shrink-to-fit', ...o }] });
+    const W = NOTICE_COL;
+    const head = { type: 'box', layout: 'horizontal', spacing: 'sm', paddingStart: '6px', paddingEnd: '6px', contents: [
+        fixed(W.time, '時段', { size: 'xs', color: '#8A8A8A' }), fixed(W.card, '卡號', { size: 'xs', color: '#8A8A8A' }), col('名字', 1, { size: 'xs', color: '#8A8A8A' }), fixed(W.d3, '末三碼', { size: 'xs', color: '#8A8A8A', align: 'end' })] };
     const slotBox = (r, i) => {
         const [bg, fg] = CARD_COLORS[i % CARD_COLORS.length];
         // 沒開搶場打勾的表格卡片照舊（韋伶 12-27「沒開搶場的還可以閱讀」）；開了的一人一行（personLine）
         const people = data.grab ? r.people.map(personLine) : r.people.map(([card, name, d3]) => ({ type: 'box', layout: 'horizontal', spacing: 'sm', contents: [
-            col(card, 4, { color: '#222222' }), col(name || ' ', 5, { color: '#222222', weight: 'bold' }), col(d3 || ' ', 3, { color: '#222222', align: 'end' })] }));
+            fixed(W.card, card, { size: 'md' }), { type: 'text', text: name || ' ', size: 'md', weight: 'bold', wrap: true, flex: 1 }, fixed(W.d3, d3 || ' ', { size: 'md', align: 'end' })] }));
         const lone = r.people.length === 1 ? [fText('還差一位，想打的 +1', { size: 'xs', color: fg })] : [];
         if (!data.grab) people.push(...lone);
         const g = data.grab;
-        if (!g) return { type: 'box', layout: 'horizontal', spacing: 'sm', backgroundColor: bg, cornerRadius: '10px', paddingAll: '8px', contents: [
-            { type: 'box', layout: 'vertical', flex: 3, justifyContent: 'center', contents: [fText(r.t, { size: 'md', weight: 'bold', color: fg }), ...(r.court ? [fText('場地 ' + r.court, { size: 'xs', color: fg })] : [])] },
-            { type: 'box', layout: 'vertical', flex: 12, spacing: 'xs', contents: people }] };
+        if (!g) return { type: 'box', layout: 'horizontal', spacing: 'sm', backgroundColor: bg, cornerRadius: '10px', paddingAll: '6px', contents: [
+            { type: 'box', layout: 'vertical', width: W.time, flex: 0, justifyContent: 'center', contents: [{ type: 'text', text: r.t, size: 'md', weight: 'bold', color: fg, adjustMode: 'shrink-to-fit' }, ...(r.court ? [fText('場地 ' + r.court, { size: 'xs', color: fg })] : [])] },
+            { type: 'box', layout: 'vertical', flex: 1, spacing: 'xs', contents: people }] };
         // 搶場打勾：時段和場地按鈕同一行，下面名單；搶完了縮成一行「✅ 19:00 D　名字　取消」
         const l = g.ticks[r.t] || [], need = grabNeed(r.people.length);
         return grabSlotBox({ t: r.t, l, need, court0: r.court, people, extra: lone, names: r.people.map(p => p[1] || p[0]), bg, fg, day: g.day, tag: g.tag, level: g.level || 0, base: g.courts || [] });
@@ -7025,7 +7033,7 @@ function noticeFlex(data, extra = [], notes = []) {
         type: 'bubble', size: 'giga',
         styles: { header: { backgroundColor: '#FFC7D6' }, body: { backgroundColor: '#FFFFFF' }, footer: { backgroundColor: '#FFFFFF' } },
         header: { type: 'box', layout: 'vertical', paddingAll: '14px', spacing: 'xs', contents: [fText(data.title, { size: 'lg', weight: 'bold', color: '#4A1C38' }), ...data.lines.map(x => fText(x, { size: 'sm', color: '#6B2D52' }))] },
-        body: { type: 'box', layout: 'vertical', spacing: data.grab ? 'none' : 'sm', paddingAll: data.grab ? '10px' : '12px', contents: body },
+        body: { type: 'box', layout: 'vertical', spacing: data.grab ? 'none' : 'sm', paddingAll: '10px', contents: body },
     };
     const tel = data.phone.replace(/[^\d+]/g, '');
     if (tel.length >= 6) bubble.footer = { type: 'box', layout: 'vertical', paddingAll: '10px', contents: [{ type: 'button', style: 'primary', color: '#C22D63', height: 'sm', action: { type: 'uri', label: ('打電話 ' + data.phone).slice(0, 40), uri: 'tel:' + tel } }] };
