@@ -3226,10 +3226,11 @@ function grabApply(all, t, op) {
     let res;
     if (op.add) {
         const r = op.add;
-        const blank = r.court && list.find(x => !x.court && (x.uid === r.uid || list.length >= op.need));
+        const blank = r.court && list.length >= op.need && list.find(x => !x.court);
         if (r.court && list.some(x => x.court === r.court)) res = 'same';
         else if (blank) { blank.court = r.court; res = 'court'; } // 先按了按鈕、後來打「730a」：補上場地
-        else if (!r.court && list.some(x => x.uid && x.uid === r.uid)) res = 'same'; // 同一個人又按一次
+        // 同一個人又按一次：時段還缺面的話不直接記（免得手滑連按），請他打場地；滿了就不出聲
+        else if (!r.court && list.some(x => x.uid && x.uid === r.uid)) res = list.length < op.need ? 'again' : 'same';
         else if (list.length >= op.need) res = 'full';
         else { list.push(r); res = 'added'; }
     } else {
@@ -3273,7 +3274,7 @@ async function grabState(env, day) {
 }
 function grabRows(s, ticks) {
     return s.times.map(t => {
-        const l = ticks[t] || [], need = grabNeed(s.all[t].length), cs = l.map(x => x.court).filter(Boolean);
+        const l = ticks[t] || [], need = grabNeed(s.all[t].length), cs = [...new Set(l.map(x => x.court || s.courts[t]).filter(Boolean))]; // 按按鈕沒說場地的算名單上寫的
         return { t, l, need, done: l.length >= need, part: l.length > 0 && l.length < need, court: cs.length ? cs.join('、') : (s.courts[t] || ''), names: s.all[t].map(s.nameOf), left: Math.max(0, need - l.length) };
     });
 }
@@ -3342,7 +3343,7 @@ async function grabDo(env, event, on, day, items, from) {
     if (!ok.length) return from === 'report' ? null : `${off.map(x => x.t).join('、')} 不在今天的名單上${from === 'button' ? '了（名單後來改過），請看最新的通知' : ''}`;
     const space = grabSpace(env, event), who = await grabWho(env, event);
     let ticks = null;
-    const did = [], dup = [], moved = [];
+    const did = [], dup = [], moved = [], again = [];
     for (const x of ok) {
         const op = on ? { add: { by: who.by, uid: who.uid, court: x.court || '', at: Date.now() }, need: grabNeed(s.all[x.t].length) } : { del: who.uid };
         const r = await grabEdit(env, space, today, x.t, op);
@@ -3352,17 +3353,19 @@ async function grabDo(env, event, on, day, items, from) {
             grabLog(event, who, 'grab', x.t + (x.court ? ' ' + x.court : ''));
             if (x.court && s.courts[x.t] && x.court !== s.courts[x.t]) moved.push(`${x.t} 名單上寫 ${s.courts[x.t]}，照回報記 ${x.court}`);
         } else if (on && r.res === 'full') dup.push(x);
+        else if (on && r.res === 'again') again.push(x);
         else if (!on && r.res && r.res.removed) { did.push({ ...x, was: r.res.removed.by }); grabLog(event, who, 'ungrab', x.t); }
     }
     if (!ticks) ticks = await grabRead(env, space, today);
     const rows = grabRows(s, ticks);
     if (on && !did.length) {
-        // 同一個人再按一次：不出聲；別人按已經搶到的：說一句
-        if (!dup.length) return null;
-        return dup.map(x => { const r = rows.find(y => y.t === x.t); return `${x.t} ${r && r.l.length ? r.l.map(y => y.by).join('、') + ' ' : ''}已經搶到了 👍`; }).join('\n');
+        // 同一個人再按一次：不出聲；別人按已經搶到的：說一句；還缺面的時段同一個人再按：請他打場地才記
+        const ag = again.map(x => `${who.by}已經有 ${x.t} 一面了，如果又搶到一面，打「搶到 ${x.t} E」（E 換成你的場地）`);
+        if (!dup.length) return ag.length ? ag.join('\n') : null;
+        return [...ag, ...dup.map(x => { const r = rows.find(y => y.t === x.t); return `${x.t} ${r && r.l.length ? r.l.map(y => y.by).join('、') + ' ' : ''}已經搶到了 👍`; })].join('\n');
     }
     if (!on && !did.length) return `${ok.map(x => x.t).join('、')} 本來就還沒有人按搶到`;
-    const label = x => { const r = rows.find(y => y.t === x.t); return x.t + (x.court ? ' ' + x.court : r && r.court ? ' ' + r.court : ''); };
+    const label = x => { const c = x.court || s.courts[x.t] || ''; return x.t + (c ? ' ' + c : ''); };
     let head = on ? `${who.by}搶到 ${did.map(label).join('、')} 了 🎉` : `好，${did.map(x => x.t).join('、')} 改回還沒搶到` + (did.some(x => x.was && x.was !== who.by) ? `（原本是 ${[...new Set(did.map(x => x.was))].join('、')} 按的）` : '');
     if (moved.length) head += `\n（${moved.join('；')}）`;
     if (off.length && from !== 'report') head += `\n${off.map(x => x.t).join('、')} 不在今天的名單上，沒記`;
@@ -3429,7 +3432,7 @@ async function grabShow(env, event, out, notices) {
         for (const n of list.filter(x => x.data.day === day && x.style === 'text')) {
             const i = out.findIndex(x => typeof x === 'string' && x.includes(n.text));
             if (i < 0) continue;
-            const courtOf = t => { const cs = ticks[t].map(x => x.court).filter(Boolean), r = n.data.rows.find(x => x.t === t); return cs.length ? cs.join('、') : (r && r.court) || ''; };
+            const courtOf = t => { const r = n.data.rows.find(x => x.t === t), cs = [...new Set(ticks[t].map(x => x.court || (r && r.court)).filter(Boolean))]; return cs.length ? cs.join('、') : (r && r.court) || ''; };
             const line = '搶到了：' + done.sort().map(t => `${t}${courtOf(t) ? ' ' + courtOf(t) : ''}（${ticks[t].map(x => x.by).join('、')}）`).join('、');
             if (typeof out[i + 1] === 'string' && !notices.some(x => out[i + 1].includes(x.text))) out[i + 1] = line + '\n' + out[i + 1];
             else if (out.length < 5) out.splice(i + 1, 0, line);
@@ -6325,7 +6328,7 @@ function noticeFlex(data, extra = [], notes = []) {
             col(card, 4, { color: '#222222' }), col(name || ' ', 5, { color: '#222222', weight: 'bold' }), col(d3 || ' ', 3, { color: '#222222', align: 'end' })] }));
         if (r.people.length === 1) people.push(fText('還差一位，想打的 +1', { size: 'xs', color: fg }));
         // 搶場打勾：還沒搶到的放「搶到了」，搶到的寫誰（一個時段好幾面的，每面各自按）
-        const g = data.grab, l = g ? (g.ticks[r.t] || []) : [], need = grabNeed(r.people.length), cs = l.map(x => x.court).filter(Boolean);
+        const g = data.grab, l = g ? (g.ticks[r.t] || []) : [], need = grabNeed(r.people.length), cs = [...new Set(l.map(x => x.court || r.court).filter(Boolean))];
         const court = cs.length ? cs.join('、') : r.court;
         const mark = !g ? [] : [
             ...(l.length ? [fText('✅ ' + l.map(x => x.by).join('、'), { size: 'xxs', color: fg, weight: 'bold' })] : []),

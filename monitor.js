@@ -520,7 +520,7 @@ function dayView(gi, day, rows, d, cardDays = new Map(), plan = null) {
             for (const p of all[t]) { placed.set(p.c, t); if (!p.h && !signed.has(p.c)) p.x = 1; if (!cardDays.has(day + p.c)) cardDays.set(day + p.c, new Set()); cardDays.get(day + p.c).add(gi.key); }
             // 搶場打勾：今天的名單才有；一個時段兩位一面，好幾面各自打勾
             const gl = !isPlan && day === dayOf(Date.now()) && gi.grab ? gi.grab[t] || [] : [], need = Math.max(1, Math.floor(all[t].length / 2));
-            const gc = gl.map(x => x.court).filter(Boolean);
+            const gc = [...new Set(gl.map(x => x.court || (j.courts || {})[t]).filter(Boolean))];
             slots.push({ t, court: gc.length ? gc.join('、') : (j.courts || {})[t] || '', p: all[t], ...(gl.length ? { g: { by: gl.map(x => x.by), n: gl.length, need } } : {}) });
         }
     }
