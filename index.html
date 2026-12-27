@@ -1718,6 +1718,9 @@
             for (const s of signups) {
                 const p = s.playerId && findP(s.playerId);
                 if (!p || (p.headCard && !isSelfHead(p)) || autoPlaced.has(p.id)) continue;
+                // 球經已經排好通知（生通知、生明天通知、貼的名單；之後每個 +1／-1 它都會更新）：通知上沒有的人是「再約一場」，
+                // 網站不自己塞進空位，不然網站和群組的名單不一樣；先不記成排過，之後球經把他排進通知網站才跟著排
+                if (notice && notice.slots && !noticeSlotOf(p.id) && !playerStatus[p.id]) continue;
                 autoPlaced.add(p.id);
                 // 人頭卡本人 +1，但之前被排在 18:30 當人頭：移出來照一般人排，18:30 補另一張
                 if (isSelfHead(p) && playerStatus[p.id] === AUTO_HEAD_SLOT) {
