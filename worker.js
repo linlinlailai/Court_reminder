@@ -3203,6 +3203,18 @@ const HELP_TEXT = '我是可愛球經 🏸 我會這些：\n' +
 // 不是報名、也不是要球經做什麼：不回、不交給 AI（韋伶 12-24：AI 曾把「830D」猜成 +1）
 const COURT_ITEM = '(?:(?:搶到|訂到|拿到|約到|搶)了?\\s*)?(?:\\d{1,2}[:：.]?\\d{2}|\\d{1,2}點半?)\\s*-?\\s*[A-Za-z](?![A-Za-z])\\s*場?';
 const COURT_REPORT_RE = new RegExp(`^${COURT_ITEM}(?:\\s*[,，、/\\s]\\s*${COURT_ITEM})*\\s*[!！~～。.]*$`);
+// 句子裡夾著搶場、借卡的話（韋伶 12-27「韋伶卡片到期 先用誰誰誰的約19:30 A」「我建議如果有這種不要有反應 他會貼一個新的報名表格進來」「但AI會誤認嗎」）：
+// 程式規則沒認出來的，不交給 AI 猜（不會變成報名、取消、改時間、名單），也不插話。叫了球經的 AI 只能聊天。
+// 「卡片到期怎麼辦？」這種問句不算。
+const COURT_IN_TEXT_RE = /(?:\d{1,2}[:：.]?\d{2}|\d{1,2}點半?)\s*-?\s*[A-Za-z](?![A-Za-z])/;
+const CARD_BORROW_RE = /(?:卡片?|會員)(?:已經|快要?|剛剛?|也)?(?:到期|過期|不能用|停用|被停|還沒續)|先(?:用|借|拿)\S{1,8}?的(?:卡|會員|名字)?|(?:借|用)\S{1,8}?的(?:卡|會員)|的卡(?:片)?先?借|幫忙(?:約|搶|訂)|卡約/;
+const CARD_BORROW_Q_RE = /[?？]|嗎|怎麼辦|怎麼|如何|能不能|可不可以|可以嗎|要不要/;
+function isCardBorrowTalk(text) {
+    const t = String(text || '').normalize('NFKC').replace(new RegExp('@' + BOT_NAME + '\\s*', 'g'), '').trim();
+    if (!t || isCourtReport(t)) return false;
+    if (COURT_IN_TEXT_RE.test(t)) return true;
+    return CARD_BORROW_RE.test(t) && !CARD_BORROW_Q_RE.test(t);
+}
 function isCourtReport(text) {
     const t = String(text || '').normalize('NFKC').replace(new RegExp('@' + BOT_NAME + '\\s*', 'g'), '')
         .replace(/[\u{1F000}-\u{1FFFF}\u2600-\u27BF\uFE0F]/gu, '').trim();
@@ -3558,6 +3570,7 @@ async function handleLineEvent(env, event) {
         // 沒有 @，但叫了「球經」（例如「球經你在嗎」）：開了 AI 的群組就可愛地回一句
         // 標了別人（「@CC 來跟球經聊天」）只是提到球經，不算在叫她：照插話的規則（標別人的不插話）
         if (/球經/.test(text) && !mentionsOthers(msg)) return (await aiIntentOrChat(env, event, text, text)) || (aiTimedOut() ? AI_STUCK_TEXT : null);
+        if (isCardBorrowTalk(text)) return null; // 借卡、句子裡的搶場：安靜，等他們貼新的名單
         return (await aiFallback(env, event, text)) || await aiChimeIn(env, event, text);
     }
     const stripped = String(msg.text || '').replace(new RegExp('@' + BOT_NAME + '\\s*', 'g'), '').trim()
@@ -4580,6 +4593,7 @@ async function aiFallback(env, event, text) {
     if (!env.AI || !text || text.length < 2 || text.length > 60 || /https?:\/\//.test(text)) return null;
     if (!/[A-Za-z\u4e00-\u9fff]/.test(text)) return null;
     if (VAGUE_AGREE_RE.test(text.replace(/\s+/g, ''))) return null; // 附和、說想打，不算報名（之前就決定「我也要」「我可以」不算 +1）
+    if (isCardBorrowTalk(text)) return null; // 借卡、句子裡的搶場：不讓 AI 變成報名、取消、改時間
     const id = chatIdOf(event);
     if (!id || !(await kvGetJson(env, KV_AI_CHATS, {}))[id]) return null;
     let intent;
