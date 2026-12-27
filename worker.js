@@ -423,7 +423,7 @@ async function maybeClubCommand(rawEnv, env, event) {
             if (!called && MAIN_LINKS_BARE_RE.test(compact)) return null;
             return linksCard(`網站：${cfg().siteUrl}\n改資料要先答對驗證題；跟我在群組說話不用`, { siteOnly: cfg().siteUrl, title: '網站', lines: ['看今天的 LINE 報名、產生搶場通知、看禁用紀錄、記帳', '改資料要先答對驗證題；跟我在群組說話不用'] });
         }
-        return linksCard(`「${cfg().groupName || club.name}」\n` + await clubLinksText(env, club), { club, title: `「${cfg().groupName || club.name}」的連結`, lines: ['設定頁：填名單和規則，隨時可以打開來改', '網站：團員看名單、產生搶場通知'] });
+        return linksCard(`「${cfg().groupName || club.name}」\n` + await clubLinksText(env, club), { club, name: cfg().groupName || club.name, title: `「${cfg().groupName || club.name}」的連結`, lines: ['設定頁：填名單和規則，隨時可以打開來改', '網站：團員看名單、產生搶場通知'] });
     }
     return null;
 }
@@ -470,7 +470,7 @@ async function clubOnJoin(rawEnv, event) {
     const ce = clubEnv(rawEnv, club);
     if (wasLeft) {
         const back = `歡迎回來 🏸 我還記得這團原本的名單和設定，連結也一樣：\n${await clubLinksText(ce, club)}\n想看我會什麼，打「功能」`;
-        return linksCard(back, { club, title: '歡迎回來 🏸', lines: ['我還記得這團原本的名單和設定，連結也一樣', '之後打「這團的連結」可以再看一次'], mascot: true });
+        return linksCard(back, { club, title: '歡迎回來 🏸', mascot: true, lines: ['我還記得這團原本的名單和設定，連結也一樣', '還沒認過的人在群組打「我是 小明」（換成自己在名單上的名字），我才對得上', '之後打「這團的連結」可以再看一次'] });
     }
     const sc = await buildScope(rawEnv, ce);
     const greet = inScope(sc, () => joinGreeting());
@@ -481,9 +481,9 @@ async function clubOnJoin(rawEnv, event) {
     // 卡片：網址放進按鈕；卡片送不出去就送上面那段文字（網址照舊寫出來）
     return linksCard(text, { club, title: `大家好，我是${bot}`, mascot: true, lines: [
         '報名、排搶場名單都可以交給我 🏸',
-        info.pwHash ? '這團的連結在下面的按鈕' : '第一次用：先按「設定這一團」填名單和時段',
-        '第一次報名先打「我是 自己的名字」，之後 +1 就認得你',
-        ask, '之後打「這團的連結」可以再看一次',
+        `① 先按下面「${setupLabel(club.name)}」，填好球員名單和時段`,
+        '② 名單填好後，每個人在群組打「我是 小明」（換成自己在名單上的名字，要一樣），我才對得上',
+        ask, info.pwHash ? '設定頁要用這團的密碼；之後打「這團的連結」可以再看一次' : '之後打「這團的連結」可以再看一次',
     ] });
 }
 
@@ -3270,7 +3270,7 @@ function helpPages() {
     ], notes: ['按鈕在生通知的卡片上，每個時段下面'] });
     pages.push({ key: 'more', title: '貼圖和加球員', say: '貼圖說明', sum: '貼圖算報名、加新球員', rows: [
         R('回覆貼圖打 算+1', '這張貼圖算 +1'), R('回覆貼圖打 算+2', '算帶一位朋友'), R('回覆貼圖打 取消貼圖', '不算了'),
-        R('加入球員', '卡號 全名 暱稱 末三碼', 'fill', 'addp'), R('幫我加小明', '問要報名還是加名單', 'fill', 'casual'), R('我是 富翔', '第一次用先認我', 'fill', 'iam'),
+        R('加入球員', '卡號 全名 暱稱 末三碼', 'fill', 'addp'), R('幫我加小明', '問要報名還是加名單', 'fill', 'casual'), R('我是 富翔', club ? '先認我，名字跟名單上一樣' : '第一次用先認我', 'fill', 'iam'),
     ], notes: ['回覆貼圖：長按貼圖按「回覆」'] });
     pages.push({ key: 'site', title: '網站和其他', say: '網站說明', sum: '網站、成團了沒、問球經', rows: [
         club ? R('這團的連結', '網站和設定頁', 'do') : R('網站說明', '網站在哪、能做什麼', 'do'), R('工具', '網站小工具按鈕', 'do'), R('今天有成團嗎', '4 人以上就成團', 'do'),
@@ -3319,9 +3319,9 @@ const helpButton = (label, text, style = 'primary') => ({ type: 'button', style,
 const uriButton = (label, uri, style = 'primary') => ({ type: 'button', style, color: style === 'secondary' ? '#F2E6EB' : HELP_PINK, height: 'sm', action: { type: 'uri', label, uri } });
 // 文字版（卡片送不出去時用）：一行一件，左邊要打的字，右邊會怎樣
 const helpLines = (rows, notes = []) => [...rows.map(r => `${r.c}　${r.d}`), ...notes.map(n => `（${n}）`)].join('\n');
-function regHelpCard(text, flex) {
+function regHelpCard(text, flex, extraFirst = false) {
     const a = auditStore.getStore();
-    if (a && a.notices) a.notices.push({ text, style: 'card', flex, keepExtra: true });
+    if (a && a.notices) a.notices.push({ text, style: 'card', flex, keepExtra: true, extraFirst });
     return text;
 }
 // 回覆下面的快速按鈕（LINE 的快速回覆；手機才有，下一則訊息出來就消失）。items: [[按鈕上的字, 點了送出的字]]
@@ -3369,6 +3369,39 @@ function helpOverviewBubble(pages, tools) {
         body: { type: 'box', layout: 'vertical', paddingAll: '12px', spacing: 'sm', contents: body },
     };
 }
+// 只標了球經：後面空白、表情符號、標點都算沒講事情；回覆別人的訊息時標球經照舊
+const BARE_TAG_REST_RE = /^[\p{P}\p{S}\p{Z}\p{Extended_Pictographic}\uFE0F\u200D\s]*$/u;
+const BARE_TAG_GAP_MS = 10 * 60 * 1000;
+async function bareTagCard(env, event, msg, rest) {
+    const src = event.source || {};
+    if (!src.groupId && !src.roomId) return null;
+    if (msg.quotedMessageId) return null;
+    if (!(msg.mention && (msg.mention.mentionees || []).some(m => m.isSelf))) return null;
+    if (!BARE_TAG_REST_RE.test(String(rest || ''))) return null;
+    if (await chatMetaGet(env, event, 'baretag')) return null; // 10 分鐘內出過了：照舊回一句
+    await chatMetaSet(env, event, 'baretag', Date.now(), BARE_TAG_GAP_MS);
+    return bareTagFlex();
+}
+function bareTagFlex() {
+    const [bg, ink] = helpTheme('overview');
+    const pick = helpRowAction(R('改時間', '換時段', 'pick', 'today'));
+    const btn = (label, action, style = 'primary') => ({ type: 'button', style, color: style === 'secondary' ? '#F2E6EB' : HELP_PINK, height: 'sm', action: { ...action, label } });
+    const top = [fText('叫我嗎？🏸', { size: 'lg', weight: 'bold', color: ink }), fText('可以點下面，或直接跟我說', { size: 'sm', color: ink, wrap: true })];
+    const m = helpMascotBox();
+    const flex = { type: 'flex', altText: '叫我嗎？可以點下面，或直接跟我說', contents: {
+        type: 'bubble', size: 'kilo',
+        styles: { header: { backgroundColor: bg }, body: { backgroundColor: '#FFFFFF' } },
+        header: { type: 'box', layout: 'horizontal', paddingAll: '12px', spacing: 'md', contents: [...(m ? [{ ...m, size: '56px' }] : []), { type: 'box', layout: 'vertical', justifyContent: 'center', spacing: 'xs', contents: top }] },
+        body: { type: 'box', layout: 'vertical', paddingAll: '10px', spacing: 'sm', contents: [
+            btn('我要報名', { type: 'message', text: '+1' }),
+            btn('看名單', { type: 'message', text: '名單' }, 'secondary'),
+            btn('改時間', pick, 'secondary'),
+            btn('看全部功能', { type: 'message', text: '功能' }, 'link'),
+        ] },
+    } };
+    const text = '叫我嗎？🏸 可以直接跟我說，或打：\n+1　我要報名\n名單　看誰報名\n改 20:00　換時段\n功能　看我會什麼';
+    return regHelpCard(text, flex);
+}
 function helpMenuRows() {
     return [R('+1', '我要打', 'do'), R('-1', '不打了', 'do'), R('名單', '看誰報名', 'do'), R('生通知', '排好搶場名單', 'ask', 'notice'), R('改 20:00', '換時段', 'pick', 'today')].map(r => ({ ...r, c: localizeExamples(r.c), d: localizeExamples(r.d) }));
 }
@@ -3394,7 +3427,7 @@ function helpTopicCard(key) {
     const foot = [];
     if (key === 'site') {
         const club = scope().club;
-        if (club) { const l = clubLinks(club.code); foot.push(uriButton('設定這一團', l.setup), uriButton('打開網站', l.site, 'secondary')); }
+        if (club) { const l = clubLinks(club.code); foot.push(uriButton(setupLabel(cfg().groupName || club.name), l.setup), uriButton('打開網站', l.site, 'secondary')); }
         else if (/^https:\/\//.test(String(cfg().siteUrl || ''))) foot.push(uriButton('打開網站', cfg().siteUrl));
     }
     foot.push(helpButton('看全部功能', '功能', foot.length ? 'link' : 'primary'));
@@ -3585,10 +3618,20 @@ function adminAllCard(env) {
 }
 // === 連結和歡迎：網址放進按鈕（韋伶 12-27「球經加進來的歡迎文字也可以改嗎 感覺原本網址列超長難以閱讀」）===
 // text 是卡片送不出去時的文字版（網址照舊寫在裡面）
-function linksCard(text, { club, title, lines = [], mascot = false, help = true, theme = 'overview', siteOnly = '' }) {
+// 設定頁按鈕上寫「設定 團名」（韋伶 12-27「設定這一團可以變成 設定+這團的名字嗎」）；LINE 按鈕最多 20 個字，太長用 … 收尾
+function setupLabel(name) {
+    const full = `設定 ${String(name || '').trim() || '這一團'}`;
+    if (full.length <= 20) return full;
+    // 一個字一個字加（表情符號整個算一個，不切半），加到 19 個長度為止
+    const parts = typeof Intl !== 'undefined' && Intl.Segmenter ? [...new Intl.Segmenter('zh', { granularity: 'grapheme' }).segment(full)].map(x => x.segment) : [...full];
+    let out = '';
+    for (const ch of parts) { if ((out + ch).length > 19) break; out += ch; }
+    return out.trimEnd() + '…';
+}
+function linksCard(text, { club, name = '', title, lines = [], mascot = false, help = true, theme = 'overview', siteOnly = '', setupOnly = false, extraFirst = false }) {
     const [bg, ink] = helpTheme(theme);
     const btns = [];
-    if (club) { const l = clubLinks(club.code); btns.push(uriButton('設定這一團', l.setup), uriButton('打開網站', l.site, 'secondary')); }
+    if (club) { const l = clubLinks(club.code); btns.push(uriButton(setupLabel(name || club.name), l.setup)); if (!setupOnly) btns.push(uriButton('打開網站', l.site, 'secondary')); }
     else if (/^https:\/\//.test(siteOnly)) btns.push(uriButton('打開網站', siteOnly));
     if (help) btns.push(helpButton('看我會什麼', '功能', 'link'));
     const pic = mascot ? helpMascotBox() : null;
@@ -3600,13 +3643,13 @@ function linksCard(text, { club, title, lines = [], mascot = false, help = true,
         body: { type: 'box', layout: 'vertical', paddingAll: '12px', spacing: 'sm', contents: lines.filter(Boolean).map((l, i) => fText(l, { size: i === 0 ? 'sm' : 'xs', color: i === 0 ? '#333333' : '#8A8A8A' })) },
         footer: { type: 'box', layout: 'vertical', paddingAll: '10px', spacing: 'sm', contents: btns },
     } };
-    return regHelpCard(text, flex);
+    return regHelpCard(text, flex, extraFirst);
 }
 function clubJoinGreeting() {
     return `大家好，我是${cfg().botName} 🏸 以後報名、排搶場地名單、人頭卡記點都可以交給我！\n\n` +
         '✨ 想知道我會什麼，打「功能」\n\n' +
         '先試試這幾個：\n' +
-        '• 第一次用打「我是 自己的名字」\n' +
+        '• 先打開下面的設定頁填好球員名單，名單填好後每個人打「我是 自己的名字」（跟名單上一樣）\n' +
         '• 要打球打 +1，不打了打 -1\n' +
         '• 打「生通知」我就排好搶場地名單' + askLine();
 }
@@ -4056,6 +4099,9 @@ async function handleLineEvent(env, event) {
     }
     const stripped = String(msg.text || '').replace(new RegExp('@' + BOT_NAME + '\\s*', 'g'), '').trim()
         .replace(/^(可愛)?球經[\s,，:：~～!！、]*/, '').trim();
+    // 群組裡只標了球經、後面沒講事情：回一張小卡（10 分鐘一張，其他時候照舊）（韋伶 12-27「@可愛球經 但沒有接要幹嘛 可以也出現功能頁嗎」）
+    const bare = await bareTagCard(env, event, msg, stripped);
+    if (bare) return bare;
     if (THANKS_WORDS_RE.test(stripped.replace(/\s+/g, ''))) return cuteThanks(stripped);
     const reply = stripped ? (await handleLineEventCore(env, { ...event, message: { ...msg, text: stripped, toBot: true } })) : null;
     // 只是 @ 我、或講的話我聽不懂：開了 AI 的群組讓 AI 用可愛的個性回一句；沒開就回固定的可愛句子
@@ -5319,6 +5365,14 @@ async function handleLineEventCore(env, event) {
         if (cards.length === 1) return await bindLineUser(env, userId, cards[0], false, sound[cards[0]]);
         if (lines.length && /有 \d+ 位/.test(lines[0])) return lines[0];
     }
+    // 別團：明明白白的「我是 小明」（我是後面空一格、一個名字）對不到人：說要先去設定頁（韋伶 12-27「第一次報名打我是xxx 要提醒要先去設定頁設定才對的上」）
+    // 「我是說…」「我是學妹」（沒空格）這種聊天照舊不出聲
+    if (bindMe && userId && groupId && scope().club && /^我是\s+\S/.test(text) && !IAM_CHAT_RE.test(bindMe[1])) {
+        const name = bindMe[1];
+        const empty = !(await loadSitePlayers().catch(() => [])).length;
+        const msgText = empty ? `這團還沒有球員名單，先到設定頁填好，再打一次「我是 ${name}」` : `名單上找不到「${name}」，先到設定頁加進去，或打名單上的名字`;
+        return setupCard(msgText);
+    }
 
     // 用「回覆」登記貼圖：大家都可以（登記錯了，任何人回覆那張貼圖打「取消貼圖」就好）
     if (msg.quotedMessageId && /^(算\+[1-5]|算開團|取消貼圖)$/.test(compact)) {
@@ -5673,8 +5727,14 @@ async function whoAskLine(env, userId, res) {
     if (!scope().club || !userId || !res || (res.status !== 'added' && res.status !== 'already')) return null;
     if ((await kvGetJson(env, KV_MEMBERS, {}))[userId] || (await kvGetJson(env, KV_IGNORED, {}))[userId]) return null;
     if ((await kvGetJson(env, KV_PAIR_MANUAL, {}))[userId]) return null;
-    if (!(await loadSitePlayers()).length) return null; // 還沒填名單，問了也對不到
     const asked = await kvGetJson(env, KV_WHO_ASKED, {});
+    // 還沒填名單：問了也對不到，改成說要先去設定頁（每天說一次）
+    if (!(await loadSitePlayers()).length) {
+        if (asked._empty === taipeiToday()) return null;
+        asked._empty = taipeiToday();
+        await kvPutJson(env, KV_WHO_ASKED, asked);
+        return setupCard('這團還沒有球員名單，先到設定頁填好，大家再打「我是 自己的名字」，我才認得出誰是誰');
+    }
     if (asked[userId]) return null;
     asked[userId] = taipeiToday();
     await kvPutJson(env, KV_WHO_ASKED, asked);
@@ -5682,6 +5742,14 @@ async function whoAskLine(env, userId, res) {
     return WHO_ASK_LINE;
 }
 
+// 「我是 …」後面這些多半是聊天，不回「找不到」
+const IAM_CHAT_RE = /^(說|誰|不|沒|在|要|想|來|去|打|新|那|這|你|妳|他|她|真|超|很|有|跟|剛|最|第|也|又|會|可|就|都|還|只)|[的了嗎呢吧啊喔啦耶？?!！~～。，,]|^[0-9０-９]+$/;
+// 只有設定頁按鈕的小卡（文字版把網址寫出來）
+function setupCard(msgText) {
+    const club = scope().club;
+    if (!club) return msgText;
+    return linksCard(`${msgText}\n設定頁：${clubLinks(club.code).setup}`, { club, name: cfg().groupName || club.name, title: '要先設定名單', lines: [msgText], help: false, setupOnly: true, extraFirst: true });
+}
 // 被問過的人回名字
 const WHO_PREFIX_RE = /^(?:我是|我叫|叫我|是|名單上是|名單上的|我在名單上是|我在名單上叫)/;
 const WHO_SUFFIX_RE = /(?:就好|就可以|就行|啦|喔|哦|唷|呦|囉|喲|耶|吧|呀|ㄛ|～|~|!|！|。|\.)+$/;
@@ -6990,7 +7058,7 @@ function lineMessages(list, notices) {
         const tooBig = card.contents && card.contents.type === 'carousel' ? flexBytes(card) > 48000 || card.contents.contents.some(b => new TextEncoder().encode(JSON.stringify(b)).length > CARD_MAX_BYTES) : flexBytes(card) > CARD_MAX_BYTES;
         if (tooBig) { out.push(s); continue; }
         flex = true;
-        if (n.keepExtra && extra.length) out.push(card, extra.join('\n')); // 功能卡片後面接的話（管理員提示、還沒配對的人）另外送一則
+        if (n.keepExtra && extra.length) { if (n.extraFirst) out.push(extra.join('\n'), card); else out.push(card, extra.join('\n')); } // 功能卡片後面接的話（管理員提示、還沒配對的人）另外送一則
         else if (n.style === 'both') out.push(card, s);
         else { out.push(card); if (nextIsNotes) i++; }
     }
