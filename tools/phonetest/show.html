@@ -1,0 +1,4 @@
+<!DOCTYPE html><meta charset="utf-8"><title>show</title><style>body{margin:0;background:#ddd;font:600 13px system-ui}#b{display:flex;gap:12px;padding:6px;align-items:flex-start}#b>div{flex:none}</style><body><div id="b"></div><script src="lib.js"></script><script>
+// i=網頁:狀態:寬:高:字級:深色:捲到
+(async()=>{const q=new URLSearchParams(location.search);const L=(q.get('i')||'').split(';').filter(Boolean);await Promise.all(L.map(async it=>{const[pg,s,w,h,fs,dk,y,cap]=it.split(':');const d=document.createElement('div');const c=document.createElement('div');c.textContent=cap||w+(fs&&fs!=='1'?' 字×'+fs:'');d.append(c);b.append(d);const f=await OPEN(d,pg.includes('.html')?pg.replace('~','?').replaceAll('+','&'):pg+'.html',+w,+h,s,{fs:+fs||1,dark:dk==='1',y:y==='end'?'end':+y||0});if(f.err)c.textContent+=f.err}));document.title='READY'})();
+</script></body>
