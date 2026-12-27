@@ -1594,6 +1594,8 @@ async function handleLineWebhook(request, env, ctx) {
                 normalizeBotMention(event);
                 // 卡片上點了「好」：換成那個人打了那句話；「幫報名 小明」這種換成「小明+1」（韋伶 12-27「我覺得都可以做成按的欸」）
                 helpTapRewrite(event);
+                // 同一張確認卡的「好」只算一次：連點不會生兩次通知（韋伶 12-28「球經會一直跳出」）
+                if (event._tap && await helpTapUsed(env, event)) { event.type = 'postback'; event.postback = { data: 'help|used' }; delete event.message; delete event._tap; }
                 // 只有丹尼斯羽球團動真的資料；登記過的球團用自己那份（名單、配對、設定都分開）；
                 // 其他群組（例如測試群組）和不認得的人私訊，各自用一份分開的資料
                 const scoped = await envForEvent(env, event);
@@ -3304,10 +3306,13 @@ function helpRowBox(row) {
     if (act) box.action = act;
     return box;
 }
+// 電腦版 LINE 點「填字」不會把字放進輸入框，群組裡球經也不出聲，所以卡片上說一次
+const HELP_FILL_NOTE = '「填字」會把字放進你的輸入框，補好再送出；電腦版不會填，照左邊的字自己打';
 function helpBubble(title, rows, notes = [], footer = null, sub = '', theme = 'overview') {
     const [bg, ink] = helpTheme(theme);
     const body = rows.map(helpRowBox);
     for (const n of notes) body.push(fText(n, { size: 'xs', color: '#8A8A8A', margin: 'md' }));
+    if (rows.some(r => r.k === 'fill')) body.push(fText(HELP_FILL_NOTE, { size: 'xxs', color: '#8A8A8A', margin: 'md' }));
     const header = [fText(title, { size: 'lg', weight: 'bold', color: ink })];
     if (sub) header.push(fText(sub, { size: 'xs', color: ink }));
     const b = {
@@ -3483,8 +3488,9 @@ function helpTapRewrite(event) {
     if (!event || event.type !== 'postback' || !event.postback) return false;
     const p = String(event.postback.data || '').split('|');
     if (p[0] !== 'help' || p[1] !== 'y') return false;
-    const [, , key, day, uid] = p;
+    const [, , key, day, uid, n] = p;
     if (!uid || uid !== ((event.source || {}).userId || '') || day !== taipeiToday()) return false;
+    event._tapCard = `${key}|${day}|${n || ''}`;
     const cmd = ({ notice: '生通知', renotice: '重新生通知', tnotice: '生明天通知', rtnotice: '重新生明天通知', nogame: '今天不成團', regame: '恢復成團', noheads: '今天不用人頭', resetheads: '取消人頭', forgetall: '忘記 全部' })[key];
     if (!cmd) return false;
     event.type = 'message';
@@ -3493,20 +3499,43 @@ function helpTapRewrite(event) {
     delete event.postback;
     return true;
 }
+async function helpTapUsed(env, event) {
+    const k = `tapok:${((event && event.source) || {}).userId || ''}:${event._tapCard || ''}`;
+    if (await chatMetaGet(env, event, k).catch(() => null)) return true;
+    await chatMetaSet(env, event, k, Date.now(), /\|$/.test(event._tapCard || '') ? 10 * 60 * 1000 : 24 * 3600 * 1000).catch(() => {});
+    return false;
+}
+// 同一個人在同一個群組、短時間內點同一個東西：第二次起不出聲（記在群組自己的 Durable Object，不多寫 KV）
+const HELP_TAP_GAP_MS = 60 * 1000;
+// 點的人叫什麼：配對過的用名單上的名字，否則 LINE 名字；都不知道就空白（句子照原本的寫法）
+const tapName = async (env, uid, gid) => { const n = await nameOfUser(env, uid, gid).catch(() => ''); return n && n !== '你' ? n : ''; };
+async function helpTapRepeat(env, event, what, gap = HELP_TAP_GAP_MS) {
+    const uid = ((event && event.source) || {}).userId || '';
+    const k = `tap:${uid}:${what}`;
+    if (await chatMetaGet(env, event, k).catch(() => null)) return true;
+    await chatMetaSet(env, event, k, Date.now(), gap).catch(() => {});
+    return false;
+}
 async function helpPostback(env, event) {
     const p = String((event.postback || {}).data || '').split('|');
     if (p[0] !== 'help') return null;
     const src = event.source || {}, uid = src.userId || '', gid = src.groupId || src.roomId || '';
     const kind = p[1], key = p[2] || '';
+    // 群組裡人多（韋伶 12-28「如果群組人很多是不是別人不知道誰點了什麼球經會一直跳出」）：
+    // 填字只填進點的人自己的輸入框，球經不出聲；其他會回話的，同一個人短時間內連點只回第一次
+    if (kind === 'f') {
+        if (gid) return null;
+        const f = HELP_FILLS[key];
+        return f ? localizeExamples(f[1]) : null;
+    }
+    if (gid && uid && kind !== 'c' && kind !== 'y' && kind !== 'x' && await helpTapRepeat(env, event, `${kind}|${key}`)) return null;
     if (kind === 't') {
         const tmr = key === 'tmr';
         const times = await helpPickTimes(env, tmr);
-        if (!times.length) return `打「${tmr ? '明天改' : '改'} 20:00」這樣就好`;
-        return regQuick(`要${tmr ? '把明天的' : ''}改到幾點？點下面的時間（改的是點的人自己）`, times.map(t => [t, `${tmr ? '明天改' : '改'} ${t}`]));
-    }
-    if (kind === 'f') {
-        const f = HELP_FILLS[key];
-        return f ? localizeExamples(f[1]) : null;
+        const who = gid ? await tapName(env, uid, gid) : '';
+        if (!times.length) return `${who ? who + '，' : ''}打「${tmr ? '明天改' : '改'} 20:00」這樣就好`;
+        const q = who ? `${who}要把${tmr ? '明天的' : ''}時間改到幾點？點下面的時間（改的是${who}自己）` : `要${tmr ? '把明天的' : ''}改到幾點？點下面的時間（改的是點的人自己）`;
+        return regQuick(q, times.map(t => [t, `${tmr ? '明天改' : '改'} ${t}`]));
     }
     if (kind === 'a') {
         const a = helpAsks()[key];
@@ -3524,7 +3553,7 @@ async function helpPostback(env, event) {
                 fText(a[2], { size: 'xs', color: ink }),
                 fText(`只有${who}按才算`, { size: 'xxs', color: '#8A6A2A' }),
                 { type: 'box', layout: 'horizontal', spacing: 'sm', margin: 'md', contents: [
-                    { type: 'button', style: 'primary', color: HELP_PINK, height: 'sm', action: { type: 'postback', label: '好', data: `help|y|${key}|${day}|${uid}`, displayText: `好，${a[0]}` } },
+                    { type: 'button', style: 'primary', color: HELP_PINK, height: 'sm', action: { type: 'postback', label: '好', data: `help|y|${key}|${day}|${uid}|${Number(event.timestamp || Date.now()).toString(36)}`, displayText: `好，${a[0]}` } },
                     { type: 'button', style: 'secondary', color: '#FFFFFF', height: 'sm', action: { type: 'postback', label: '不用了', data: `help|x|${uid}`, displayText: '不用了' } },
                 ] },
             ] } } };
@@ -3534,11 +3563,21 @@ async function helpPostback(env, event) {
         // 走到這裡的是不能算的「好」（換成打字的那種已經在 webhook 一開始處理掉了）
         const [, , k, day, owner] = p;
         const a = helpAsks()[k];
-        if (owner && owner !== uid) return `這是${await nameOfUser(env, owner, gid) || '別人'}點的，要的話自己點一次「${a ? a[0] : '那個指令'}」`;
+        if (owner && owner !== uid) {
+            // 別人的「好」：同一個人一張卡只說一次，很多人亂按也不會一直跳
+            if (gid && uid && await helpTapRepeat(env, event, `y|${k}|${owner}|${day}`, 10 * 60 * 1000)) return null;
+            const me = gid ? await tapName(env, uid, gid) : '';
+            return `${me ? me + '，' : ''}這是${await nameOfUser(env, owner, gid) || '別人'}點的，要的話自己點一次「${a ? a[0] : '那個指令'}」`;
+        }
         if (day && day !== taipeiToday()) return `這是 ${fmtMD(day)} 問的，已經過了；要的話再點一次「${a ? a[0] : '那個指令'}」`;
         return null;
     }
-    if (kind === 'x') return key && key !== uid ? null : '好，先不用';
+    if (kind === 'x') {
+        if (key && key !== uid) return null;
+        if (gid && uid && await helpTapRepeat(env, event, `x|${key}`)) return null;
+        const me = gid ? await tapName(env, uid, gid) : '';
+        return me ? `好，${me}先不用` : '好，先不用';
+    }
     // 私訊：韋伶點「UC 名單」這種，先選哪一團
     if (kind === 'c') {
         if (gid || !(await isSuperAdmin(env, uid))) return null;
@@ -3603,6 +3642,7 @@ function adminRowBox(row) {
 function adminBubble(title, rows, notes, footer, sub) {
     const b = helpBubble(title, [], notes, footer, sub, 'admin');
     b.body.contents = [...rows.map(adminRowBox), ...b.body.contents];
+    if (rows.some(r => r.k === 'fill')) b.body.contents.push(fText(HELP_FILL_NOTE, { size: 'xxs', color: '#8A8A8A', margin: 'md' }));
     return b;
 }
 function adminBackBubble(title, env) {
