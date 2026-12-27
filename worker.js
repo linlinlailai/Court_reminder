@@ -3087,7 +3087,7 @@ async function handleLineEvent(env, event) {
     const stripped = String(msg.text || '').replace(new RegExp('@' + BOT_NAME + '\\s*', 'g'), '').trim()
         .replace(/^(可愛)?球經[\s,，:：~～!！、]*/, '').trim();
     if (THANKS_WORDS_RE.test(stripped.replace(/\s+/g, ''))) return cuteThanks(stripped);
-    const reply = stripped ? (await handleLineEventCore(env, { ...event, message: { ...msg, text: stripped } })) : null;
+    const reply = stripped ? (await handleLineEventCore(env, { ...event, message: { ...msg, text: stripped, toBot: true } })) : null;
     // 只是 @ 我、或講的話我聽不懂：開了 AI 的群組讓 AI 用可愛的個性回一句；沒開就回固定的可愛句子
     return reply || (stripped ? await aiIntentOrChat(env, event, stripped, stripped) : await aiChat(env, event, '（只叫了你的名字）'))
         || (aiTimedOut() ? AI_STUCK_TEXT : null)
@@ -3136,11 +3136,49 @@ const AI_PROMPT = `你是羽球團 LINE 群組的小幫手。把一則群組訊�
 
 // 有人叫球經、但不是指令時的聊天回覆（只回一句話，不做任何事）
 const AI_FAKE_ACTION_RE = /(?:幫|替|給)[^，。！!？?\n]{0,8}(?:記下|記好|記錄|加(?:進|入|好|上)|新增|報名好|報好|登記|改好|排好|取消好|記點)|(?:已|已經)(?:幫|替)[^，。！!？?\n]{0,6}(?:記下|加(?:進|入|好|上)|新增|報名|登記|改好|排好|取消|記點)|記下(?:囉|了|啦)|加(?:進去|好)了|新增(?:好)?了|登記(?:好)?了/;
-const AI_CANT_ACT_TEXT = '我自己沒辦法改名單或報名喔 🙏 報名打「名字+1」，新球員要先加到網站或設定頁的名單裡';
+const AI_CANT_ACT_TEXT = '我自己沒辦法直接改名單喔 🙏 報名打「名字+1」；加新球員在群組打「加入球員 卡號 全名 要叫的名字 身分證末三碼」，例如：加入球員 CK55677 朋佳佳 佳佳 193';
+const AI_CANT_ACT_DM_TEXT = '我在私訊裡沒辦法改名單喔 🙏 報名、加新球員都要在群組裡打：報名打「名字+1」；加新球員打「加入球員 卡號 全名 要叫的名字 身分證末三碼」';
 // AI 自己記不住事情：說「記住了」「我會記得」也換掉（真的記下來是球經的規則回「好，記住了」，不是 AI 說的）
-const AI_FAKE_MEMORY_RE = /記住了|記起來了|會記住|會記得|我記下|幫你記/;
+const AI_FAKE_MEMORY_RE = /記住了|記起來了|會記住|會記得|會牢記|我記下|記在心(?:裡|上)|幫你記|(?:絕對)?不會忘(?:記|掉)?|忘不了/;
 const SUPER_ADMIN_NAME = DEFAULT_GROUP_CONFIG.organizerName || '球經的管理員';
 const AI_CANT_REMEMBER_TEXT = `我自己記不住事情喔 🙈 要${SUPER_ADMIN_NAME}教我才會記得`;
+// 對方是不是真的在叫球經記事情、做事（是的話才用上面兩句整句回）
+const USER_ASKS_MEMORY_RE = /記住|記一下|記起來|記下來|幫我記|記得(?:要|幫|提醒|叫|說)|別忘|不要忘/;
+const USER_ASKS_ACTION_RE = /幫(?:我|忙|他|她|大家)|請你|可以.{0,4}(?:加|報|記|改|排|取消)|加(?:進|入|一下|上)|新增|登記|記點/;
+// 否定、問句不算說謊：「我沒辦法幫你記下」「我記不住」「你記得嗎？」
+const CLAIM_NEG_RE = /不會|不能|沒辦法|無法|做不到|沒有|沒法|不行|不太會|還不能|記不住|記不起來|沒記/;
+const CLAIM_Q_RE = /[嗎呢][\s\p{P}\p{Extended_Pictographic}\uFE0F\u200D~～]*$|[？?][\s\p{Extended_Pictographic}\uFE0F\u200D~～]*$/u;
+const AI_SOFT_TEXT = '嘿嘿 我在這裡喔 😊 剛剛那句我沒接好，再跟我說一次好嗎？';
+const AI_REDO_NOTE = '（系統提醒：你剛剛那句說了你會記得、記下或幫忙做了某件事，但你其實記不住事情、也不能改名單或報名。請重新回他剛剛那句話，一樣簡短可愛、要接得上他說的，不要提到記得、記住、幫他加或幫他報名。只輸出要說的話。）';
+// 把回答切成一小段一小段（逗號、句號、表情都算斷點；標點、表情跟著前一段）
+function claimSentences(c) {
+    return String(c || '').match(/[^。！？!?\n～~，,；;\p{Extended_Pictographic}]+[。！？!?\n～~，,；;]*(?:[\s\p{Extended_Pictographic}\uFE0F\u200D]*)|[\s\p{Extended_Pictographic}\uFE0F\u200D]+/gu) || [];
+}
+// 這一句是不是在假裝做了事（act）或假裝會記得（mem）；否定句、問句不算
+function claimKind(sent) {
+    const t = String(sent || '');
+    const act = t.match(AI_FAKE_ACTION_RE), mem = t.match(AI_FAKE_MEMORY_RE);
+    const m = act || mem;
+    if (!m) return null;
+    if (CLAIM_Q_RE.test(t.trim())) return null;
+    // 否定詞要在同一個小句裡：「我不會忘記，會記得你」還是在說會記得
+    const from = Math.max(0, m.index - 8, ...['，', ',', '、', '；'].map(p => t.lastIndexOf(p, m.index) + 1));
+    if (!/^(?:絕對)?不會忘|^忘不了/.test(m[0]) && CLAIM_NEG_RE.test(t.slice(from, m.index + m[0].length))) return null;
+    return act ? 'act' : 'mem';
+}
+// 回 { text } 直接用；{ retry } 要請 AI 重答
+function fixFakeClaims(c, userText, dm = false) {
+    const sents = claimSentences(c);
+    const kinds = sents.map(claimKind);
+    if (!kinds.some(Boolean)) return { text: c };
+    const fixed = kinds.includes('act') ? (dm ? AI_CANT_ACT_DM_TEXT : AI_CANT_ACT_TEXT) : AI_CANT_REMEMBER_TEXT;
+    // 對方真的叫球經記事情、做事：照舊整句換成「我沒辦法…」
+    if ((kinds.includes('act') && USER_ASKS_ACTION_RE.test(userText || '')) || (kinds.includes('mem') && USER_ASKS_MEMORY_RE.test(userText || ''))) return { text: fixed };
+    // 平常聊天：拿掉那幾句，剩下的夠像一句話就用
+    const rest = sents.filter((_, i) => !kinds[i]).join('').trim().replace(/^[，,、；;\s]+/, '').replace(/[，,、；;]+(\s*[\p{Extended_Pictographic}\uFE0F\u200D\s]*)$/u, '$1').trim();
+    if (quoteCore(rest).length >= 4) return { text: rest };
+    return { retry: true };
+}
 const AI_CHAT_PROMPT = `你是「可愛球經」，{WHO}，個性可愛、活潑、有點撒嬌，像團裡的小學妹。
 有人叫你或跟你聊天時，用繁體中文（台灣用字）回答，簡短自然，一般 1～2 句、60 個字以內，可以加一個 emoji。
 規則：
@@ -3156,7 +3194,7 @@ const AI_CHAT_PROMPT = `你是「可愛球經」，{WHO}，個性可愛、活潑
 - 費用、場租、球錢、會費、誰付錢、免不免費：【今天的資料】裡沒有寫就說你不知道（可以請他問管理員），絕對不要自己編。
 - 有人說你講錯、吐槽你（「你又知道」「亂講」「不對」）：先可愛地認錯，說你剛剛是猜的或你其實不知道，不要硬拗、不要再編理由。
 - 羽球的術語、招式、球員或你沒聽過的詞，不確定意思就說不確定、可以請大家解釋，不要自己編解釋或編人名。
-- 你自己沒辦法改任何資料：不能幫人報名、取消、加球員、改名單、記點、改時間。有人要你做這些，絕對不要說「記下了」「幫你加了」「好了」「改好了」，要老實說你這樣做不到，再教他用上面的指令（加新球員要到網站或設定頁的名單加）。
+- 你自己沒辦法改任何資料：不能幫人報名、取消、加球員、改名單、記點、改時間。有人要你做這些，絕對不要說「記下了」「幫你加了」「好了」「改好了」，要老實說你這樣做不到，再教他用上面的指令（加新球員在群組打「加入球員 卡號 全名 要叫的名字 身分證末三碼」，例如「加入球員 CK55677 朋佳佳 佳佳 193」；私訊裡不能加，要在群組打）。
 - 不要說「團長」「團主」；管理球經的人用【今天的資料】裡的名字稱呼。
 - 有【要記住的事】的話一定要照做，跟上面的個性設定不一樣時照【要記住的事】（例如要你叫某人「學妹」，就直接這樣叫他，不要反駁、不要說你自己才是學妹）。
 - 你自己記不住事情：有人叫你記住什麼，不要說「記住了」「我會記得」，就說要管理員教你才會記得。
@@ -3604,9 +3642,23 @@ async function aiChat(env, event, text, opts = {}) {
         c = stripWrapQuotes(c.replace(/<think>[\s\S]*?<\/think>/g, '').trim());
         if (opts.uninvited && (!c || /^skip\b/i.test(c) || /\bSKIP\b/.test(c))) return null;
         if (/^skip[.。!！]?$/i.test(c)) return null;
-        // AI 不能真的改資料：回覆裡說「記下了」「幫你加了」這類就換掉，免得大家以為真的做了
-        if (c && AI_FAKE_ACTION_RE.test(c)) c = AI_CANT_ACT_TEXT;
-        else if (c && AI_FAKE_MEMORY_RE.test(c)) c = AI_CANT_REMEMBER_TEXT;
+        // AI 不能真的改資料、也記不住事情：回覆裡說「記下了」「幫你加了」「我會記得」就處理掉，免得大家以為真的做了。
+        // 韋伶 12-27（晶宏的 Carol 問「AI也會生氣嗎」被回「我自己記不住事情喔」）：只有對方真的叫球經記事情、做事時才整句換掉；
+        // 平常聊天只拿掉那一句，剩太少就請小模型不要那樣講、重答一次（一樣算在 20 秒裡）
+        if (c) {
+            let f = fixFakeClaims(c, text, !gid);
+            if (f.retry) {
+                const again = [...messages, { role: 'assistant', content: c }, { role: 'user', content: AI_REDO_NOTE }];
+                let c2 = null;
+                try { c2 = aiText(await aiRun(env, { messages: again, max_tokens: 200, chat_template_kwargs: { enable_thinking: false } }, AI_MODEL, purpose)); } catch (e) { /* 重答不了就用下面的 */ }
+                c2 = c2 && stripWrapQuotes(c2.replace(/<think>[\s\S]*?<\/think>/g, '').trim());
+                if (c2 && opts.uninvited && /\bSKIP\b/i.test(c2)) return null;
+                const f2 = c2 ? fixFakeClaims(c2, text, !gid) : null;
+                // 重答也不行：對方叫的就回一句不會亂講的話；沒叫球經的插話就不說了
+                f = f2 && !f2.retry ? f2 : { text: opts.uninvited ? null : AI_SOFT_TEXT };
+            }
+            c = f.text;
+        }
         if (!c) return null;
         // 群組裡 AI 有時會學對話的格式在前面加「你（球經）：」，拿掉
         c = cutAtSentence(c.replace(/^(?:你（球經）|球經|可愛球經)\s*[:：]\s*/, ''), 300);
@@ -4011,6 +4063,8 @@ function aiIntentBlocked(msg, text, intent) {
     const others = mentionsOthers(msg) || /@(?!可愛球經)\S/.test(t);
     const rest = t.replace(/@\S+/g, ' ');
     if (AI_NOT_SIGNUP_RE.test(t) && !AI_SIGNUP_WORD_RE.test(rest)) return true; // 叫人來聊天、看訊息
+    // 「幫我加時段」「幫我加場地」「幫我加一下」：AI 把「時段」當人名幫他報名（韋伶 12-27）
+    if ((act === 'proxy_plus' || act === 'proxy_minus') && (intent.names || []).length && intent.names.every(x => CASUAL_NOT_NAME_RE.test(String(x).trim()))) return true;
     if (!others) return false;
     if (AI_ASK_OTHER_RE.test(rest)) return true;                                  // 問別人要不要來
     if ((act === 'plus' || act === 'minus') && !/我|本人|自己/.test(rest)) return true; // 在跟別人說話，不是自己要來
@@ -4145,6 +4199,9 @@ async function handleLineEventCore(env, event) {
         if (tmrAsk === 'fresh' && !scope().club && !(await isAdmin(env, userId))) return `只有${await adminName()}可以重新生通知`;
         return await buildTomorrowNotice(env, tmrAsk === 'fresh');
     }
+    // 隨口說「幫我加小明」：先問報名還是加名單（韋伶 12-27）；回答也在這裡接
+    const casual = await maybeCasualAdd(env, event, groupId, userId, text, compact);
+    if (casual) return casual;
     // 「加入球員 CK55677 朋佳佳 佳佳 193」：加進名單；少了什麼就問，回了再加
     const addReply = await maybeAddPlayer(env, groupId, userId, text);
     if (addReply) return addReply;
@@ -5189,6 +5246,7 @@ function parsePlayerParts(body, into = {}) {
         if (dm) { out.last3 = dm[2]; tok = dm[1]; if (!tok) continue; }
         if (/^(沒有|無|没有|不知道|沒)$/.test(tok)) { out.last3 = ''; continue; }
         if (/^[\u4e00-\u9fff]{2,4}$/.test(tok)) {
+            if (tok === out.full || tok === out.short) continue; // 前面已經說過的名字
             if (!out.full && tok.length >= 3) out.full = tok;
             else if (!out.short) out.short = tok;
             else if (!out.full) out.full = tok;
@@ -5214,6 +5272,10 @@ async function maybeAddPlayer(env, groupId, userId, text) {
         parts = parsePlayerParts(t, pend.parts);
         if (JSON.stringify(parts) === JSON.stringify(pend.parts)) return null; // 這句跟加球員無關
     }
+    return await addPlayerWithParts(env, userId, parts);
+}
+// 有了卡號、全名、末三碼就加；少了就記著，等他回
+async function addPlayerWithParts(env, userId, parts) {
     if (!scope().club && MAIN_ADD_PLAYER_ADMIN_ONLY && !(await isAdmin(env, userId))) return `只有${await adminName()}可以加新球員，請跟${await adminName()}說`;
     const players = await loadSitePlayers();
     const had = parts.card && players.find(p => cardOf(p.id) === parts.card);
@@ -5234,6 +5296,102 @@ async function maybeAddPlayer(env, groupId, userId, text) {
     if (!(await addPlayerEntry(env, id, label))) return '這筆資料格式不對，請再打一次，例如：加入球員 CK55677 朋佳佳 佳佳 193';
     return `已加入名單：${label}（${id}）\n之後打「${short}+1」就可以報名`;
 }
+// === 隨口說「幫我加小明」（韋伶 12-27）===
+// 以前這種話交給聊天的 AI，它只會說「我沒辦法改名單」。現在用固定規則接：
+//   名單上沒有小明 → 問「要幫小明報名，還是把他加進球員名單？」：回「加名單」走加球員（問卡號、全名、末三碼）；回「報名」照「小明+1」處理
+//   名單上有小明 → 問「要幫他報名今天嗎？」：回「對」就幫他 +1（有人剛喊明天就問今天還是明天，不會連問兩次）
+//   說清楚「加進名單」的 → 直接問缺的資料。寫進名單的一律是 addPlayerWithParts()，不是 AI。只在群組；問題存在聊天室的 ChatLog（10 分鐘）
+const CASUAL_NAME = "([\\u4e00-\\u9fff]{2,4}?|[A-Za-z][A-Za-z.'-]{1,11})";
+const CASUAL_TAIL = '(?:嗎|好嗎|好不好|一下|喔|哦|啦|吧|謝謝|拜託)*[?？!！。~～]*$';
+const CASUAL_LIST = '(?:球員|我們的|這團的|打球的)?名單(?:裡面|裡|中|上)?';
+const CASUAL_PLEASE = '(?:請|麻煩)?(?:你)?(?:幫(?:我|忙|忙我)?|可以幫我|可不可以幫我|能不能幫我)';
+// 加進名單說得很清楚的
+const CASUAL_ROSTER_RES = [
+    new RegExp(`^${CASUAL_PLEASE}?(?:把|將)${CASUAL_NAME}(?:也)?(?:加|放|新增)(?:進|入|到)${CASUAL_LIST}${CASUAL_TAIL}`),
+    new RegExp(`^${CASUAL_PLEASE}?(?:加|新增)${CASUAL_NAME}(?:到|進|入)${CASUAL_LIST}${CASUAL_TAIL}`),
+    new RegExp(`^${CASUAL_PLEASE}?${CASUAL_NAME}(?:也)?(?:加|放)(?:進|入|到)${CASUAL_LIST}${CASUAL_TAIL}`),
+];
+// 只說「幫我加小明」：要有「幫我／把」，或是在叫球經
+const CASUAL_ADD_RES = [
+    new RegExp(`^${CASUAL_PLEASE}(?:把)?加(?:一下)?${CASUAL_NAME}(?:一下|進來|進去)?${CASUAL_TAIL}`),
+    new RegExp(`^${CASUAL_PLEASE}把${CASUAL_NAME}加(?:進來|進去|一下)?${CASUAL_TAIL}`),
+];
+const CASUAL_ADD_BARE_RE = new RegExp(`^加(?:一下)?${CASUAL_NAME}(?:一下|進來|進去)?${CASUAL_TAIL}`);
+// 這些不是人名：「幫我加時段」「幫我加場地」「加油」
+const CASUAL_NOT_NAME_RE = /^(?:一下|這個|那個|這些|那些|東西|什麼|甚麼|我們|你們|他們|她們|自己|進度|行程|日曆|行事曆|提醒|鬧鐘|通知|備註|照片|相簿|筆記|一個人|兩個人|時段|時間|場地|球場|場次|名單|好友|群組|line|賴|進來|進去|大家|一些|幾個|多少|一個|一位|兩個|兩位|人頭|人頭卡|球員|新人|朋友|同事|一場|一面|一點|預算|錢|球|油|班)$/i;
+const CASUAL_WINDOW_MS = 10 * 60 * 1000;
+const CASUAL_CANCEL_RE = /^(?:算了|不用了?|不要了?|不加了|先不要|取消|沒事|免了)[!！。~～]*$/;
+const CASUAL_TO_LIST_RE = /^(?:要)?(?:幫他|幫她|把他|把她)?(?:加(?:進|入|到)?(?:球員)?名單(?:裡)?|加名單|名單|加球員|新球員|加新球員|加進去|加入|加他|加她|加)[!！。~～喔啦]*$/;
+const CASUAL_SIGN_RE = /^(?:幫(?:他|她)?)?(?:報名|\+1|報)(今天|明天|兩天)?(?:的)?[!！。~～喔啦]*$|^(?:報)?(今天|明天|兩天都要|兩天)(?:的)?(?:報名)?[!！。~～喔啦]*$/;
+const CASUAL_YES_RE = /^(?:對|要|好|嗯|是|ok|okay|可以|好啊|要啊|對啊|麻煩了?|拜託|好喔|要喔|對喔|好的)[!！。~～]*$/i;
+function casualAddMatch(compact, addressed) {
+    const c = String(compact || '').replace(/^@?可愛球經/, '').replace(/^球經/, '');
+    for (const re of CASUAL_ROSTER_RES) { const m = c.match(re); if (m && !CASUAL_NOT_NAME_RE.test(m[1])) return { name: m[1], kind: 'roster' }; }
+    for (const re of CASUAL_ADD_RES) { const m = c.match(re); if (m && !CASUAL_NOT_NAME_RE.test(m[1])) return { name: m[1], kind: 'ask' }; }
+    if (addressed) { const m = c.match(CASUAL_ADD_BARE_RE); if (m && !CASUAL_NOT_NAME_RE.test(m[1])) return { name: m[1], kind: 'ask' }; }
+    return null;
+}
+// 幫他報名：跟打「小明+1」一樣（days 是要報的那幾天）
+async function casualSignUp(env, event, name, days) {
+    const out = [];
+    for (const day of days) {
+        const message = { ...event.message, id: `${event.message.id || 'm'}_ca${day.slice(-2)}`, type: 'text', text: `${name}+1` };
+        const r = await inScope({ ...scope(), forceDay: day }, () => handleLineEventCore(env, { ...event, message }));
+        if (r) out.push(...(Array.isArray(r) ? r : [r]));
+    }
+    return out.length ? out.join('\n') : null;
+}
+function casualStartParts(name) {
+    if (/^[A-Za-z]/.test(name)) return { eng: name };
+    return name.length >= 3 ? { full: name } : { short: name };
+}
+async function maybeCasualAdd(env, event, groupId, userId, text, compact) {
+    if (!userId || scope().forceDay) return null;
+    // 私訊：加新球員不能在這裡做（名單上有的人照舊交給後面幫他報名）
+    if (!groupId) {
+        const hit = casualAddMatch(compact, true);
+        if (!hit) return null;
+        const inList = findPlayersByName(hit.name, await loadSitePlayers()).matches.length > 0;
+        return inList && hit.kind === 'ask' ? null : `私訊裡沒辦法加新球員喔 🙏 要在群組裡打「幫我加${hit.name}」，或「加入球員 卡號 全名 要叫的名字 身分證末三碼」`;
+    }
+    const key = 'add:' + userId;
+    const pend = await chatMetaGet(env, event, key);
+    const today = taipeiToday();
+    if (pend && Date.now() - pend.at < CASUAL_WINDOW_MS && pend.asked === today) {
+        const c = compact.replace(/^@?可愛球經/, '').replace(/^球經/, '');
+        if (CASUAL_CANCEL_RE.test(c)) { await chatMetaSet(env, event, key, null); return '好，不加了'; }
+        const sign = c.match(CASUAL_SIGN_RE);
+        const yes = pend.inList && CASUAL_YES_RE.test(c);
+        if (sign || yes) {
+            await chatMetaSet(env, event, key, null);
+            const w = sign ? (sign[1] || sign[2] || '') : '';
+            const days = /兩天/.test(w) ? [today, addDays(today, 1)] : w === '明天' ? [addDays(today, 1)] : [today];
+            return await casualSignUp(env, event, pend.name, days);
+        }
+        if (!pend.inList && CASUAL_TO_LIST_RE.test(c)) {
+            await chatMetaSet(env, event, key, null);
+            return await addPlayerWithParts(env, userId, casualStartParts(pend.name));
+        }
+        // 直接回了卡號：當成要加名單
+        if (!pend.inList) {
+            const parts = parsePlayerParts(text, casualStartParts(pend.name));
+            if (parts.card) { await chatMetaSet(env, event, key, null); return await addPlayerWithParts(env, userId, parts); }
+        }
+    }
+    const addressed = !!event.message.toBot || /@可愛球經|^\s*(?:可愛)?球經/.test(text);
+    const hit = casualAddMatch(compact, addressed);
+    if (!hit) return null;
+    const players = await loadSitePlayers();
+    const inList = findPlayersByName(hit.name, players).matches.length > 0;
+    const tmr = await tmrCallActive(env, event);
+    if (!inList && hit.kind === 'roster') return await addPlayerWithParts(env, userId, casualStartParts(hit.name));
+    await chatMetaSet(env, event, key, { name: hit.name, inList, at: Date.now(), asked: today }, CASUAL_WINDOW_MS);
+    if (inList) return tmr
+        ? `${hit.name} 已經在名單上了，要幫他報名今天還是明天？回我「今天」或「明天」就好（回了才報）`
+        : `${hit.name} 已經在名單上了，要幫他報名今天嗎？回「對」就幫他 +1（要報明天就回「明天」）`;
+    return `名單上還沒有 ${hit.name}。要幫 ${hit.name} 報名${tmr ? '（今天還是明天）' : '今天'}，還是把他加進球員名單？\n回「${tmr ? '今天」「明天' : '報名'}」或「加名單」就好，不用了打「算了」`;
+}
+
 // 加進這一團的名單（群組打「加入球員」、後台按的都走這裡）
 async function addPlayerEntry(env, id, label) {
     if (scope().club) {
