@@ -2445,17 +2445,30 @@ function failReplyText(event, e) {
     return '我剛剛當機了一下 😵 這則沒有做到，再打一次試試';
 }
 
+// 要送給 LINE 的訊息：文字包成 { type: 'text' }（太長截斷），卡片原樣；一次最多 5 則。
+// 檢查（validate）和真的送出（reply）都用這一個，兩邊送的才會一樣（韋伶 12-27：卡片加文字送出去只剩文字，就是檢查時文字沒包）
+function lineWire(textOrList) {
+    return (Array.isArray(textOrList) ? textOrList : [textOrList]).filter(Boolean).slice(0, 5).map(t => typeof t === 'string' ? { type: 'text', text: t.slice(0, 4900) } : t);
+}
+// LINE 回的錯誤原因（哪一則、哪個欄位不對），記到後台錯誤紀錄；不記內容，卡號樣子的字也拿掉
+async function lineWhy(resp) {
+    try {
+        const j = await resp.json();
+        const parts = [j.message, ...(j.details || []).map(d => [d.property, d.message].filter(Boolean).join(' '))].filter(Boolean);
+        return parts.join('；').replace(/[A-Z]{2}[0-9A-Z]{5}/g, '…').slice(0, 300);
+    } catch (e) { return ''; }
+}
 async function lineReply(env, replyToken, textOrList) {
-    const texts = (Array.isArray(textOrList) ? textOrList : [textOrList]).filter(Boolean).slice(0, 5);
+    const messages = lineWire(textOrList);
     const resp = await fetch('https://api.line.me/v2/bot/message/reply', {
         method: 'POST',
         headers: {
             'Content-Type': 'application/json',
             'Authorization': `Bearer ${env.LINE_CHANNEL_ACCESS_TOKEN}`,
         },
-        body: JSON.stringify({ replyToken, messages: texts.map(t => typeof t === 'string' ? { type: 'text', text: t.slice(0, 4900) } : t) }),
+        body: JSON.stringify({ replyToken, messages }),
     });
-    if (!resp.ok) { console.log('line reply failed', resp.status, (await resp.text()).slice(0, 300)); auditErr('reply', new Error(`LINE 沒收下回覆（${resp.status}）`)); return null; }
+    if (!resp.ok) { const why = await lineWhy(resp); console.log('line reply failed', resp.status, why); auditErr('reply', new Error(`LINE 沒收下回覆（${resp.status}）${why ? '：' + why : ''}`)); return null; }
     // 回傳 LINE 給的 sentMessages（每則的 id）：別人「回覆」球經的話時，quotedMessageId 就是這個 id
     try { const j = await resp.json(); return (j && j.sentMessages) || []; } catch (e) { return []; }
 }
@@ -6007,9 +6020,10 @@ function lineMessages(list, notices) {
 // 卡片先給 LINE 檢查一次（不會送出、不算則數），不行就送文字
 async function lineValidate(env, messages) {
     try {
-        const r = await fetch('https://api.line.me/v2/bot/message/validate/reply', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${env.LINE_CHANNEL_ACCESS_TOKEN}` }, body: JSON.stringify({ messages }) });
+        const r = await fetch('https://api.line.me/v2/bot/message/validate/reply', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${env.LINE_CHANNEL_ACCESS_TOKEN}` }, body: JSON.stringify({ messages: lineWire(messages) }) });
         if (r.ok) return true;
-        auditErr('reply', new Error(`LINE 不收這張卡片（${r.status}），改送文字`));
+        const why = await lineWhy(r);
+        auditErr('reply', new Error(`LINE 不收這張卡片（${r.status}），改送文字${why ? '：' + why : ''}`));
         return false;
     } catch (e) { return true; } // 檢查連不上就直接送，送不出去還會改送文字
 }
