@@ -1530,7 +1530,7 @@ async function deleteBanRecord(env, id, origin) {
 //   取消記點 裕生                → 刪掉這個人最新一筆還在禁用中的紀錄
 //   名字可以用網站上的中文名、英文名或全名；同名好幾位時 bot 會列出來請你打中文名
 //   禁用名單              → 列出目前禁用中的卡
-// 球員名單直接從網站的 index.html 讀（const players），新增球員只要改網站，不用改這裡。
+// 主群組的球員名單以網站的 index.html（const players）為準，KV main_roster 有一份一樣的（loadMainRoster）；新增球員只要改網站，不用改這裡。
 // 網站網址、禁用天數在 DEFAULT_GROUP_CONFIG（cfg().siteUrl、cfg().banDays），每個球團可以不同
 const CARD_RE = /\b([A-Z]{2}[0-9A-Z]{5})\b/gi;
 
@@ -1866,6 +1866,8 @@ function adminDeps() {
         // 在那一團的範圍裡讀 LINE 配對清單（別團看不到丹尼斯的人，規則在 groupUserIds）
         lineMembers: async env => (await (await getLineMembers(env, null)).json()).members,
         dmPeople: adminDmPeople,
+        // 丹尼斯的名單在 KV 那份跟網站一不一樣（只給狀況和人數，不給名單）
+        rosterState: async env => { const r = await inScope(await buildScope(env, env), () => loadMainRoster(true)); return { state: r.state, why: r.why, n: r.n, at: r.at }; },
         followNames, nickList, kvGetJson, allClubs, clubEnv, buildScope, inScope, cardOf, shortName, linksOf: key => (key === 'main' ? { site: DEFAULT_GROUP_CONFIG.siteUrl } : clubLinks(key)), mainName: DEFAULT_GROUP_CONFIG.groupName, aiFree: AI_FREE_NEURONS, aiStop: AI_STOP_NEURONS,
         loadPlayers: async (rawEnv, env) => {
             if (!env.CLUB) EXTRA_PLAYERS = await kvGetJson(rawEnv, KV_EXTRA_PLAYERS, []).catch(() => []);
@@ -1909,7 +1911,7 @@ async function adminGroup(raw, g) {
 // === 備份 ===
 // 要存的資料：只收認得的，以後多了新的一種會列在檔案的 unknown，不會不見也不會誤存。
 // 不存：聊天內容（line_msg、AI 最近訊息）、暫存（*_pending、清空的備份）、用量、陌生人的私訊（dm:）、球團密碼
-const BACKUP_KEY_RE = /^(?:g:[^:]+:)?(?:(?:group_config|roster|club_info|ball_purchases|frequency_tiers|payment_status|public_account|ball_inventory|ban_records|line_members|line_names|line_pics|line_unknown|line_ignored|line_pending_names|line_pair_manual|line_who_asked|line_stickers|line_extra_players|line_eng_pending|line_ai_chats|line_main_group)$|line_ai_mem:|line_signup:|line_signup_journal:|line_notice:|line_nogame:|line_heads:|club:|club_gid:)/;
+const BACKUP_KEY_RE = /^(?:g:[^:]+:)?(?:(?:group_config|roster|main_roster|club_info|ball_purchases|frequency_tiers|payment_status|public_account|ball_inventory|ban_records|line_members|line_names|line_pics|line_unknown|line_ignored|line_pending_names|line_pair_manual|line_who_asked|line_stickers|line_extra_players|line_eng_pending|line_ai_chats|line_main_group)$|line_ai_mem:|line_signup:|line_signup_journal:|line_notice:|line_nogame:|line_heads:|club:|club_gid:)/;
 const BACKUP_SKIP_RE = /^(?:dm:|(?:g:[^:]+:)?(?:line_msg:|line_prof_seen:|line_[a-z_]+_pending(?::|$)|line_clear_|line_meta:|line_ai_recent:|line_ai_chime:|line_ai_usage:|line_dup_pushed:|line_elsewhere$|line_here$))/;
 async function backupKV(raw) {
     const kv = raw.BALL_KV, keys = [], unknown = [];
@@ -1998,7 +2000,7 @@ async function adminDo(raw, b, audit) {
     if (b.act === 'backup') {
         audit.gid = 'dm';
         const data = await backupKV(raw);
-        // 丹尼斯的名單寫在網站程式裡（GitHub 也有一份），一起放進來，只看這個檔就知道卡號是誰
+        // 丹尼斯現在用的名單（含球經自己加的人、後台加的綽號），只看這個檔就知道卡號是誰；KV 的 main_roster 也在 kv 裡
         data.mainRoster = (await loadSiteData()).players;
         audit.extra.push({ gid: 'dm', act: 'backup', d: { n: data.count } });
         return { ok: true, text: `${data.count} 筆`, lists: audit.kv.l, data };
@@ -2256,6 +2258,7 @@ function dryKV(kv) {
     const mem = new Map();
     const parse = (v, o) => (v != null && (o === 'json' || (o && o.type === 'json')) ? JSON.parse(v) : v);
     return {
+        dry: true,
         get: async (k, o) => mem.has(k) ? parse(mem.get(k).v, o) : kv.get(k, o),
         getWithMetadata: async (k, o) => mem.has(k) ? { value: parse(mem.get(k).v, o), metadata: mem.get(k).m || null } : kv.getWithMetadata(k, o),
         put: async (k, v, o) => { mem.set(k, { v, m: o && o.metadata }); },
@@ -2513,7 +2516,6 @@ async function saveBanRecords(env, records) {
     await env.BALL_KV.put(BAN_RECORDS_KV_KEY, JSON.stringify(records));
 }
 
-// 從網站 index.html 抓 players 名單；抓不到就回空陣列（仍可用卡號記點）。
 // === bot 自動加的新球員 ===
 // 有人貼的名單裡有網站上沒有的卡號（例如「CK17812林杰凱808」），bot 先把他存在 KV line_extra_players，
 // 網站和 bot 都會把他當成球員（網站放在板凳）；英文名會問團主。要正式寫進 index.html 再請人改網站。
@@ -2544,12 +2546,109 @@ function clubRosterPlayers() {
 
 async function loadSitePlayers() {
     if (scope().club) return withExtraPlayers(clubRosterPlayers());
+    return withExtraPlayers((await loadMainRoster()).players);
+}
+
+// === 主群組名單在 KV 的那一份（韋伶 12-27：先複製一份，網站不動）===
+// main_roster = { v: 1, at, n, players: [跟 index.html 一模一樣的欄位和順序], times, sum }。sum 是內容的雜湊，少人、改壞都對不上。
+// 平常讀這一份。每個 Worker 最多一分鐘跟網站比一次，比完一分鐘內直接用記在記憶體的，不再讀：
+//   一樣 → 用 KV；網站讀不到或名單怪怪的 → 用 KV；不一樣 → 以網站為準，並把 KV 更新成跟網站一樣。
+//   KV 沒有、壞掉、讀不到 → 跟以前一樣讀網站，再補寫一份。
+// 只給球經自己用，API（/roster、/group-config…）不回傳這一份。
+const KV_MAIN_ROSTER = 'main_roster';
+const MAIN_ROSTER_CHECK_MS = 60e3;          // 比過之後（或網站讀不到時），多久再比一次
+const MAIN_ROSTER_WAIT_MS = 2500;           // 手上有 KV 那份時，最多等網站多久
+const MAIN_ROSTER_WRITE_GAP_MS = 10 * 60e3; // 兩次寫入至少隔這麼久（KV 一天只能寫 1,000 次）
+let mainRosterSeen = { copy: null, state: '', until: 0 }, mainRosterWrote = 0;
+const mainRosterTold = new Map();
+
+function tellRoster(msg) {
+    const now = Date.now();
+    if (!auditStore.getStore() || now - (mainRosterTold.get(msg) || 0) < 3600e3) return; // 同一件事一小時記一次就好
+    mainRosterTold.set(msg, now);
+    auditErr('roster', msg);
+}
+const rosterSum = (players, times) => sha256Hex(JSON.stringify([players, times]));
+const botPlayer = p => ({ id: p.id, label: p.label, headCard: !!p.headCard, nicks: String(p.nick || '').split(/[,，、]/).map(x => x.trim()).filter(Boolean) });
+
+// 讀 KV 那份並檢查；{ copy } 或 { why: 'none' | 'bad' | 'fail' }
+async function readMainRoster(env) {
+    let raw;
+    try { raw = await env.BALL_KV.get(KV_MAIN_ROSTER); } catch (e) { tellRoster('KV 的名單讀不到，先用網站的'); return { why: 'fail' }; }
+    if (!raw) return { why: 'none' };
+    try {
+        const c = JSON.parse(raw);
+        if (c && c.v === 1 && Array.isArray(c.players) && c.players.length > 0 && c.n === c.players.length && Array.isArray(c.times) && c.sum === await rosterSum(c.players, c.times)) return { copy: c };
+    } catch (e) { /* 不是 JSON，當成壞掉 */ }
+    tellRoster('KV 的名單不完整，先用網站的');
+    return { why: 'bad' };
+}
+
+// 網站的 index.html：players、times 是一直以來的讀法；full 是可以存進 KV 的完整內容（有一個字看不懂就是 null）
+async function fetchMainSite() {
     try {
         const resp = await fetch(cfg().siteUrl + 'index.html', { cf: { cacheTtl: 300 } });
-        if (!resp.ok) return [];
-        return withExtraPlayers(parsePlayersFromHtml(await resp.text()));
+        if (!resp.ok) return null;
+        const html = await resp.text();
+        const tm = html.match(/const times = \[([^\]]*)\]/);
+        const times = tm ? [...tm[1].matchAll(/"(\d{2}:\d{2})"/g)].map(m => m[1]) : [];
+        const players = parsePlayersFromHtml(html);
+        const start = html.indexOf('const players = ['), block = start < 0 ? '' : html.slice(start, html.indexOf('];', start));
+        const full = fullRosterFromBlock(block.slice('const players = ['.length));
+        const ok = full && times.length > 0 && JSON.stringify(full.map(botPlayer)) === JSON.stringify(players);
+        return { players, times, whole: players.length > 0 && (block.match(/\bid:/g) || []).length === players.length, full: ok ? full : null };
     } catch (e) {
-        return [];
+        return null;
+    }
+}
+function fullRosterFromBlock(block) {
+    const out = [], cards = new Set();
+    const rest = block.replace(/^\s*\/\/.*$/gm, '').replace(/\{\s*id:\s*"([^"\\]+)"\s*,\s*label:\s*"([^"\\]+)"((?:\s*,\s*(?:nick:\s*"[^"\\]*"|bench:\s*true|headCard:\s*true))*)\s*,?\s*\}/g, (all, id, label, more) => {
+        const p = { id, label }, nick = more.match(/nick:\s*"([^"]*)"/);
+        if (nick) p.nick = nick[1];
+        if (/bench:/.test(more.replace(/"[^"]*"/g, ''))) p.bench = true;
+        if (/headCard:/.test(more.replace(/"[^"]*"/g, ''))) p.headCard = true;
+        out.push(p); cards.add(cardOf(id));
+        return '';
+    });
+    return !/[^\s,]/.test(rest) && out.length && cards.size === out.length && out.every(p => /^[A-Z]{2}[0-9A-Z]{5}/.test(p.id)) ? out : null;
+}
+
+// force＝後台要看現在的狀況：不管剛剛有沒有比過，都重比一次
+async function loadMainRoster(force) {
+    const env = scope().raw, now = Date.now();
+    const useCopy = (copy, state) => {
+        mainRosterSeen = { copy, state, until: now + MAIN_ROSTER_CHECK_MS };
+        return fromCopy(copy, state);
+    };
+    const fromCopy = (copy, state) => ({ players: copy.players.map(botPlayer), times: [...copy.times], state, n: copy.n, at: copy.at });
+    if (!force && mainRosterSeen.copy && now < mainRosterSeen.until) return fromCopy(mainRosterSeen.copy, mainRosterSeen.state);
+    // KV 和網站同時讀，所以不會比以前慢
+    const siteP = fetchMainSite();
+    const { copy, why } = env ? await readMainRoster(env) : { why: 'none' };
+    let timer;
+    const site = copy ? await Promise.race([siteP, new Promise(r => { timer = setTimeout(() => r(null), MAIN_ROSTER_WAIT_MS); })]) : await siteP;
+    clearTimeout(timer);
+    if (!site) return copy ? useCopy(copy, 'site-down') : { players: [], times: [], state: 'nothing', why };
+    // 網站的名單讀不完整，或一下少了三分之一以上的人：多半是改壞了，先用 KV 那份
+    if (copy && (!site.whole || site.players.length * 3 < copy.n * 2)) {
+        tellRoster('網站的名單不完整或少了很多人，先用 KV 的');
+        return useCopy(copy, 'site-odd');
+    }
+    mainRosterSeen = { copy: null, state: '', until: 0 };
+    const fromSite = (state, n) => ({ players: site.players, times: site.times, state, n, why });
+    if (!site.full) { tellRoster('網站的名單有看不懂的寫法，沒有複製到 KV'); return fromSite('odd-format'); }
+    const sum = await rosterSum(site.full, site.times);
+    if (copy && copy.sum === sum) return useCopy(copy, 'same');
+    // 不一樣或還沒有：這次用網站的，順便寫一份新的
+    if (!env || env.BALL_KV.dry || now - mainRosterWrote < MAIN_ROSTER_WRITE_GAP_MS || (copy && now - copy.at < MAIN_ROSTER_WRITE_GAP_MS)) return fromSite('wait', site.full.length);
+    mainRosterWrote = now;
+    try {
+        await kvPutJson(env, KV_MAIN_ROSTER, { v: 1, at: now, n: site.full.length, players: site.full, times: site.times, sum });
+        return fromSite('wrote', site.full.length);
+    } catch (e) {
+        tellRoster('名單複製到 KV 沒成功，先用網站的');
+        return fromSite('wait', site.full.length);
     }
 }
 
@@ -5714,16 +5813,8 @@ async function unbanTodayNotice(env, today, ids) {
 // 網站的球員名單（含 headCard）和時段
 async function loadSiteData() {
     if (scope().club) return { players: withExtraPlayers(clubRosterPlayers()), times: cfg().times };
-    try {
-        const resp = await fetch(cfg().siteUrl + 'index.html', { cf: { cacheTtl: 300 } });
-        if (!resp.ok) return { players: [], times: [] };
-        const html = await resp.text();
-        const tm = html.match(/const times = \[([^\]]*)\]/);
-        const times = tm ? [...tm[1].matchAll(/"(\d{2}:\d{2})"/g)].map(m => m[1]) : [];
-        return { players: withExtraPlayers(parsePlayersFromHtml(html)), times };
-    } catch (e) {
-        return { players: [], times: [] };
-    }
+    const { players, times } = await loadMainRoster();
+    return { players: withExtraPlayers(players), times };
 }
 
 // 人頭卡本人 +1：如果他今天已經被當成 18:30 人頭卡記點了，馬上取消，並回一句讓大家知道

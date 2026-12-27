@@ -637,8 +637,9 @@ const VIEWS = {
     async system({ env, stub, d, st }) {
         const s = await stub.system(), main = await d.kvGetJson(env, 'group_config', null);
         const infos = await Promise.all(st.groups.filter(g => !g.left).map(g => groupInfo(env, d, g)));
+        const roster = d.rosterState ? await d.rosterState(env).catch(() => null) : null;
         const keyOf = gid => gid === 'web' || gid === 'dm' ? gid : (st.groups.find(x => x.gid === gid) || { key: 'other' }).key;
-        return { now: Date.now(), today: utcDay(Date.now()), dupPush: !(main && main.dupPush === false), backup: s.backup, born: s.born, synced: s.synced, stale: !!st.stale, limits: { w: 1000, d: 1000, l: 1000, r: 100000 },
+        return { now: Date.now(), today: utcDay(Date.now()), dupPush: !(main && main.dupPush === false), backup: s.backup, roster, born: s.born, synced: s.synced, stale: !!st.stale, limits: { w: 1000, d: 1000, l: 1000, r: 100000 },
             kvu: s.kvu.map(x => ({ uday: x.uday, g: keyOf(x.gid), r: x.r, w: x.w, d: x.d, l: x.l })), err: s.err.map(e => ({ at: e.at, place: e.place, msg: e.msg, g: e.gid ? keyOf(e.gid) : null })),
             unpaired: infos.map(gi => ({ key: gi.key, name: gi.name, list: gi.unknown.map(u => u.name) })), groups: st.groups.map(x => ({ key: x.key, name: x.name })) };
     },

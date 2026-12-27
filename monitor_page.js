@@ -802,6 +802,7 @@ const VIEW = {
             const ds = [...new Set(d.kvu.map(x => x.uday))].sort().reverse();
             if (ds.length > 1) o += '<details><summary>最近幾天</summary><div class="scroll"><table><thead><tr><th>日期</th><th>寫入</th><th>刪除</th><th>列清單</th><th>讀取</th></tr></thead><tbody>' + ds.map(u => { const s = f => num(d.kvu.filter(x => x.uday === u).reduce((a, x) => a + x[f], 0)); return '<tr><td>' + mdw(u) + '</td><td>' + s('w') + '</td><td>' + s('d') + '</td><td>' + s('l') + '</td><td>' + s('r') + '</td></tr>'; }).join('') + '</tbody></table></div></details>';
             o += '<h2>備份</h2><p>全部球團的名單、報名、記點、分帳、設定、LINE 配對和 AI 記憶，存成一個檔案。</p><p class="sub">' + (d.backup ? '上次備份：' + mdw(dOf(d.backup)) + ' ' + hm(d.backup) : '還沒備份過。') + '</p><button class="btn go" type="button" id="bu" style="width:100%">做一份備份</button>';
+            if (d.roster) o += '<h2>' + h(gname('main')) + '的名單</h2><p class="sub">' + rosterLine(d.roster) + '</p>';
             o += '<h2>私訊你的提醒</h2><div>' + sw('dp', '撞卡時私訊我', d.dupPush, '同一張卡同一天排在兩團，球經私訊你是哪幾團，一張卡一天一次') + '</div>';
             o += '<h2>還沒配對的 LINE 帳號</h2>' + (d.unpaired.some(g => g.list.length) ? d.unpaired.filter(g => g.list.length).map(g => '<a class="row" href="#l-' + h(g.key) + '"><span class="m"><b>' + h(g.name) + '</b><br>' + g.list.map(h).join('、') + '</span><span class="e">' + g.list.length + ' 個 ›</span></a>').join('') : '<p class="empty">大家都配對好了。</p>');
             o += '<h2>出錯紀錄</h2>' + (d.err.length ? d.err.map(e => '<div class="row"><time>' + hm(e.at) + '</time><span class="m">' + h(PLACE[e.place] || e.place) + (e.g ? ' <small>' + h(gname(e.g)) + '</small>' : '') + '<br><small>' + h(e.msg) + '</small></span><span class="e">' + md(dOf(e.at)) + '</span></div>').join('') : '<p class="empty">最近 30 天沒有出錯。</p>');
@@ -814,7 +815,15 @@ const VIEW = {
     },
 };
 const USES = { intent: '看懂 +1 之類的話', chat: '跟球經聊天', chime: '沒叫它、自己回的', heads: '看懂人頭卡怎麼排' };
-const PLACE = { line: '處理 LINE 訊息', reply: '回覆 LINE', web: '網站', ai: 'AI', login: '後台登入', monitor: '後台紀錄' };
+// 名單在 Cloudflare 那份的狀況（worker.js 的 loadMainRoster）
+function rosterLine(r) {
+    const n = (r.n || 0) + ' 人', at = r.at ? '，' + md(dOf(r.at)) + ' ' + hm(r.at) + ' 複製的' : '';
+    return { same: 'Cloudflare 那份有 ' + n + at + '，跟網站一模一樣。球經現在讀這份。', wrote: '剛從網站複製了 ' + n + '到 Cloudflare，一分鐘後按「更新」再看。',
+        wait: r.why ? '還沒看到 Cloudflare 那份，球經先用網站的，' + n + '。剛複製的話要等一分鐘。' : '網站剛改過名單，球經先用網站的，' + n + '。Cloudflare 那份十幾分鐘內會自己更新。',
+        'site-down': '網站現在讀不到，球經用 Cloudflare 那份，' + n + at + '。', 'site-odd': '網站的名單不完整或少了很多人，球經先用 Cloudflare 那份，' + n + at + '。',
+        'odd-format': '網站的名單有球經看不懂的寫法，所以沒有複製。球經先用網站的。', nothing: '網站和 Cloudflare 的名單現在都讀不到，球經會認不得人。' }[r.state] || '現在看不出來，按「更新」再試一次。';
+}
+const PLACE = { roster: '球員名單', line: '處理 LINE 訊息', reply: '回覆 LINE', web: '網站', ai: 'AI', login: '後台登入', monitor: '後台紀錄' };
 const KINDS = { up: ['plus', 'proxy'], off: ['minus', 'pminus', 'gone'], move: ['move'], notice: ['notice', 'renotice', 'sched'], ban: ['ban', 'unban'], game: ['nogame', 'regame', 'clear', 'restore', 'addp'], set: ['set', 'backup'] };
 const KI = { plus: 'plus', proxy: 'plus', minus: 'minus', pminus: 'minus', gone: 'minus', move: 'move', nogame: 'no', clear: 'no', regame: 'ok', restore: 'ok', ban: 'dot', unban: 'ok', addp: 'plus', set: 'set' };
 function evRow(e, showG) {
