@@ -3092,7 +3092,7 @@ function clubTopicText(key) {
             '• 幫別人換：「裕生 改 20:00」「把富翔換到7:30」\n' +
             '• 還沒生通知也可以改時間：我先記住，生通知時照這個時間排（不排整份通知、不記點）\n' +
             '• 生明天通知：先排明天的（人頭卡明天打「生通知」才記點）；今天明天都排到的人改時間，我會問改哪天，也可以打「明天 裕生 改 20:00」\n' +
-            '• 一個時段最多 4 位（兩面場），單數的時段我會找人補\n' +
+            '• 我自己排的時候一個時段最多 4 位（兩面場）；改時間指定的時段不限人數，可以約到第三面\n' +
             `• 也可以直接貼改好的名單（時段＋卡號），我照那份排\n• ${c.bookingTime} 後換時間，記得打給場館改`,
         head: '👤 人頭卡說明\n' + (scope().club ? headsHelp().replace(/^【人頭卡】\n/, '') :
             `• 打「生通知」時，${c.headCardSlot} 自動排兩張可用的人頭卡，排到的會自動設成禁用\n` +
@@ -3167,7 +3167,7 @@ const HELP_TEXT = '我是可愛球經 🏸 我會這些：\n' +
     '• 生通知（或排名單）：排好搶場地名單，18:30 自動排兩張可用的人頭卡，並自動設成禁用\n' +
     '• 生過通知之後有人 +1、-1：我會直接排進名單，回覆裡列出每個時段是誰（這一步不記點；要完整通知再打「生通知」）\n' +
     '• 排到的時間不行：說「這時間我不行」「要更晚」或「7:30可以」，我幫你換（14:00 後換的，記得在時段前一小時打給場館改）\n' +
-    '• 幫別人排時間：「Roger 改 20:00」「把富翔換到7:30」「20:00 Roger」「7點半 冠勳 友志」，還沒排進去的也可以直接排；一個時段最多 4 位（租兩面），單數的時段會從後面找人往前補，補不了我會提醒；一次改好幾個人可以用逗號或換行分開，例如「Roger 改 7:00，顯德 改 7:30」\n' +
+    '• 幫別人排時間：「Roger 改 20:00」「把富翔換到7:30」「20:00 Roger」「7點半 冠勳 友志」，還沒排進去的也可以直接排；只搬說要改的人，同一個時段人數不限（可以約到第三面），單數的時段會先從再約一場補，補不了我會提醒；一次改好幾個人可以用逗號或換行分開，例如「Roger 改 7:00，顯德 改 7:30」\n' +
     '• 還沒生通知也可以改時間：我先記住（不排整份通知、不記點），生通知、生明天通知時照這個時間排；那個人 -1 就不算了\n' +
     '• 直接貼改好的名單（時段＋卡號），我會照那份排\n' +
     '• 名單上沒有的新球員：「加入球員 CK55677 朋佳佳 佳佳 193」（卡號 全名 要叫的名字 身分證末三碼），少了什麼我會問，誰都可以加\n' +
@@ -5440,7 +5440,8 @@ async function deleteLineSignup(env, date, id, origin) {
 // 通知開頭、人頭卡時段、第一個報名時段、時段清單：每個球團自己的設定（noticeHeader()、cfg().headCardSlot、cfg().firstPlayerSlot、cfg().times）
 const PER_SLOT = 2;
 // 人多的時候同一個時段租兩面場：一個時段最多 4 位（只有指定改時間才會超過 2 位），單數（1、3 位）就還差一位
-const MAX_PER_SLOT = 4;
+const MAX_PER_SLOT = 4; // 球經自己排人（生通知、+1、補位）一個時段最多幾位；指定改時間不限（韋伶 12-27「可以約到第三面 不限制」）
+const courtWord = n => ['', '一', '兩', '三', '四', '五', '六', '七', '八', '九', '十'][n] || String(n);
 // 新 +1 的人先補到單數的時段（3 位的湊成兩面），再找還沒滿 2 位的時段
 const openSlot = (playerSlots, slots) => playerSlots.find(x => (slots[x] || []).length % 2 === 1 && (slots[x] || []).length < MAX_PER_SLOT)
     || playerSlots.find(x => (slots[x] || []).length < PER_SLOT);
@@ -5983,11 +5984,11 @@ function pairUpNotes(res, nameOf, moves = [], locked = []) {
     const notes = [];
     if (moves.length) notes.push('時段有調整：' + moves.map(m => `${nameOf(m.id)} 從 ${m.from} 移到 ${m.to}`).join('、'));
     const ones = res.odd.filter(o => o.ids.length === 1);
-    const threes = res.odd.filter(o => o.ids.length === 3);
+    const threes = res.odd.filter(o => o.ids.length >= 3);
     if (ones.length === 1) notes.push(`${nameOf(ones[0].ids[0])} 在 ${ones[0].slot} 還只有一位，再一位 +1 就湊滿`);
     else if (ones.length > 1) notes.push('還沒湊滿兩人：' + ones.map(o => `${nameOf(o.ids[0])} 在 ${o.slot}`).join('、') + '，各再一位 +1 就湊滿' +
         (locked.length ? `（${cfg().bookingTime} 後已經排好的人就不換時段了）` : '（改過時間的人不搬）'));
-    for (const o of threes) notes.push(`${o.slot} 有三位（${o.ids.map(nameOf).join('、')}），再一位 +1 就湊滿兩組`);
+    for (const o of threes) notes.push(`${o.slot} 有${o.ids.length === 3 ? '三' : ' ' + o.ids.length + ' '}位（${o.ids.map(nameOf).join('、')}），再一位${o.ids.length < MAX_PER_SLOT ? ' +1 ' : `（打「名字 改 ${o.slot}」）`}就湊滿${courtWord((o.ids.length + 1) / 2)}組`);
     return notes;
 }
 // 有固定時段的人先排，別人再補空位
@@ -6485,8 +6486,8 @@ async function buildMultiHeadNotice(env, c) {
     const want = new Set(toPlace.map(p => p.id));
     const placed = new Set();
     for (const t of playerSlots) {
-        // 記住的時間（還沒生通知）：時段已經排滿人頭卡就放不下，照一般人排
-        const keep = ((prev && prev.slots && prev.slots[t]) || []).filter(id => want.has(id) && !placed.has(id)).slice(0, prev && prev.pre ? Math.max(0, MAX_PER_SLOT - (slots[t] || []).length) : undefined);
+        // 記住的時間（還沒生通知）：說好幾點就排幾點，人數不限（可以約到第三面）
+        const keep = ((prev && prev.slots && prev.slots[t]) || []).filter(id => want.has(id) && !placed.has(id));
         if (keep.length) slots[t] = [...(slots[t] || []), ...keep];
         keep.forEach(id => placed.add(id));
     }
@@ -7276,7 +7277,6 @@ async function rememberMoves(env, site, times, moves, { errors = [], sounds = []
             if (player.headCard && !selfCard(card)) { errors.push(`${name} 是人頭卡，時段由球經排，沒幫他改`); continue; }
             if (pre[card] && pre[card].t === target) { lines.push(`${name} 本來就記在${word} ${target}`); continue; }
             const there = Object.keys(pre).filter(c => c !== card && pre[c].t === target && signedCard(c));
-            if (there.length >= MAX_PER_SLOT) { errors.push(`${name}：${target} 已經有 ${there.length} 位說好要打（${there.map(nm).join('、')}），兩面都滿了，這次沒改，可以先把裡面一位改到別的時段`); continue; }
             done.push({ player, card, target, was: pre[card] || null, sign: !signedCard(card) });
             pre[card] = { t: target, id: player.id, at: new Date().toISOString() };
         }
@@ -7394,7 +7394,7 @@ async function maybeReschedule(env, userId, raw) {
 }
 
 // 把一個人移到 dest（current 是他原本的時段，還沒排就是 null），再補位，讓每個時段都是雙數（兩位租一面、四位租兩面）
-// - dest 已經 4 位（兩面都滿）：跟 dest 裡沒指定過時間的人對調（還沒排的人就不能對調，直接說滿了）
+// - 人數不限（第三面、第四面都可以），不跟別人對調
 // - dest 原本 2 位：直接加進去變 3 位（要開第二面），再從後面找人湊成 4 位
 // - 變成單數（1 或 3 位）的時段：從後面時段找沒指定過時間的人往前補，後面又變單數的再繼續往前補
 // - 說過「這時間不行／改幾點」的人（pinned）不會被拉去補位
@@ -7405,8 +7405,8 @@ function moveInNotice(state, id, current, dest, times, players, refill = true) {
     const pinned = new Set(state.pinned || []);
     const notes = [];
     const destList = state.slots[dest] || [];
-    // 只搬說要改的人（韋伶 12-27「只搬改時間的人 但要提醒一下缺一位」）：滿了就不改，不跟別人對調
-    if (destList.length >= MAX_PER_SLOT) return { ok: false, msg: `${dest} 兩面都滿了（${destList.map(nm).join('、')}），沒有改，可以改別的時段` };
+    // 只搬說要改的人（韋伶 12-27「只搬改時間的人 但要提醒一下缺一位」），不跟別人對調；
+    // 人數不限，可以約到第三面、第四面（韋伶 12-27「可以約到第三面 不限制」），提醒照人數算要租幾面
     if (current) state.slots[current] = state.slots[current].filter(x => x !== id);
     state.slots[dest] = [...destList, id];
     pinned.add(id);
@@ -7445,8 +7445,8 @@ async function fillGaps(env, state, times, players, nm) {
     for (const t of order) {
         const list = state.slots[t] || [];
         if (list.length === 1) { notes.push(`${t} ${nm(list[0])}還差一位，想打的 +1`); gap = true; }
-        if (list.length === 3) { notes.push(`${t} 有 3 位（${list.map(nm).join('、')}），再一位就湊滿兩面，想打的 +1`); gap = true; }
-        if (list.length === 4) notes.push(`📣 ${t} 有 4 位，要租兩面`);
+        if (list.length >= 3 && list.length % 2 === 1) { notes.push(`${t} 有 ${list.length} 位（${list.map(nm).join('、')}），再一位就湊滿${courtWord((list.length + 1) / 2)}面，${list.length < MAX_PER_SLOT ? '想打的 +1' : `想來的打「名字 改 ${t}」`}`); gap = true; }
+        if (list.length >= 4 && list.length % 2 === 0) notes.push(`📣 ${t} 有 ${list.length} 位，要租${courtWord(list.length / 2)}面`);
     }
     const sc = scopeStore.getStore();
     if (gap && sc && sc.flags) sc.flags.gapSaid = true;
