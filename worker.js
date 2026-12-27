@@ -1567,12 +1567,17 @@ async function handleLineWebhook(request, env, ctx) {
                 // 配對：球團用自己那份；其他照舊用共用的
                 const pairEnv = scoped.CLUB ? scoped : env;
                 const list = await inScope(await buildScope(env, scoped), async () => {
+                    // 這則訊息動到的報名（+1／-1）：先放好，換日、問今天明天這類包一層的也記得到同一份
+                    { const sc0 = scopeStore.getStore(); sc0.signupTouched = new Set(); sc0.signupChanges = []; }
                     // 先認人：團主預先配好的 LINE 名字，第一次說話時自動綁定；對不到的記成「還不認得」
                     await autoBindOrRemember(pairEnv, event, scoped.SCOPE === 'group');
                     // 今天的名單有沒有被這則訊息改到（生通知、貼名單、改時間）：改到了就看有沒有卡在別團也排了
                     const dupWatch = await dupWatchStart(env, scoped, event);
                     const reply = (await maybeAiMemory(env, event)) || (await maybeClubCommand(env, scoped, event)) || (await maybeMainGroupCommand(env, event)) || await handleLineEvent(scoped, event);
                     const out = reply ? (Array.isArray(reply) ? reply : [reply]) : [];
+                    // 生過通知的日子：+1／-1 直接排進存好的通知，回覆後面列出幾點是誰（不記點；韋伶 12-27）
+                    const placed = await autoPlaceTouched(scoped, audit).catch(e => { console.log('auto place failed', e && e.stack || e); auditErr('autoplace', e); return []; });
+                    if (out.length && placed.length) { const i = out.length - 1; if (typeof out[i] === 'string') out[i] += '\n' + placed.join('\n'); else if (out.length < 5) out.push(placed.join('\n')); }
                     // 有人 +1／-1 而且球經有回話：後面接「缺一就成團」這類喊人的話（同一則回覆，不另外推播）
                     if (out.length) {
                         const calls = await shortCallLines(scoped);
@@ -1823,6 +1828,7 @@ async function auditDiff(rawEnv, a, pack) {
             const put = [...y].filter(([c]) => !x.has(c)).map(([c, s]) => ({ c, n: nm(s.id), to: s.t }));
             const off = [...x].filter(([c]) => !y.has(c)).map(([c, s]) => ({ c, n: nm(s.id) }));
             const act = a.act || 'move';
+            if (act === 'autoplace') continue; // +1／-1 自動排進通知：報名那筆已經記了
             if (act === 'move' && !moves.length && !put.length) continue;
             noticed = act !== 'move';
             ev(act, { tday: day, d: { n: y.size, moves, put, off } });
@@ -2192,6 +2198,7 @@ async function adminDo(raw, b, audit) {
         });
     }
     return await inScope(await buildScope(raw, env), async () => {
+        scopeStore.getStore().signupChanges = []; // 幫報名、取消後排進存好的通知要知道是誰
         const today = taipeiToday(), tmr = addDays(today, 1);
         if (b.day !== today && b.day !== tmr) return no('日期已經換了，按「更新」再試一次');
         const word = b.day === today ? '今天' : '明天';
@@ -2208,6 +2215,7 @@ async function adminDo(raw, b, audit) {
                 n = keys.length;
             }
             if (!n) return no('這個人' + word + '已經沒有報名了，按「更新」看現在的名單');
+            await autoPlaceDays(env, [b.day]).catch(e => auditErr('autoplace', e));
             return { ok: true, text: `取消好了，${word}剩 ${(await loadSignups(env, b.day)).length} 人` };
         }
         const players = await loadSitePlayers();
@@ -2226,6 +2234,7 @@ async function adminDo(raw, b, audit) {
                 if (res) (res.status === 'added' ? done : dup).push(res);
                 if (own && res && b.day === today) self = await unbanSelfHead(env, me.uid);
             }
+            if (done.length) await autoPlaceDays(env, [b.day]).catch(e => auditErr('autoplace', e));
             const list = await loadSignups(env, b.day);
             const lines = [];
             if (done.length) lines.push(`幫 ${done.map(x => x.name).join('、')} 報名${word}了，現在 ${list.length} 人`);
@@ -2958,7 +2967,7 @@ function clubTopicText(key) {
             '• 名單上沒有的新球員：「加入球員 CK55677 朋佳佳 佳佳 193」（卡號 全名 要叫的名字 身分證末三碼），少了什麼我會問\n' +
             '• 第一次用先打「我是 自己的名字」，我才認得你',
         notice: '📝 排名單說明\n' +
-            '• 生通知：照報名排好搶場地名單，誰都可以打；後來有人 +1 再打一次會補進去\n' +
+            '• 生通知：照報名排好搶場地名單，誰都可以打；生過之後有人 +1／-1，我會直接排進去，回覆裡列出每個時段是誰\n' +
             (scope().club ? '• 重新生通知：全部重排\n' : `• 重新生通知：全部重排（只有${DEFAULT_GROUP_CONFIG.organizerName}可以）\n`) +
             '• 時間不行：「這時間我不行」「7:30 可以」「改 20:00」，我幫你換\n' +
             '• 幫別人換：「裕生 改 20:00」「把富翔換到7:30」\n' +
@@ -3324,6 +3333,23 @@ export class ChatLog extends DurableObject {
     }
     async setMeta(key, val, ttlMs) {
         await this.ctx.storage.put('m:' + key, val == null ? null : { val, exp: ttlMs ? Date.now() + ttlMs : 0 });
+        return true;
+    }
+    // 生過通知後 +1 自動排：同一團一次只排一個（兩人同時 +1 不互相蓋掉），順便交代剛剛別人改了哪些報名
+    async placeLock(ms) {
+        const now = Date.now();
+        const l = await this.ctx.storage.get('plock');
+        const recent = ((await this.ctx.storage.get('precent')) || []).filter(x => x.t > now - PLACE_RECENT_MS);
+        if (l && l > now) return { ok: false };
+        await this.ctx.storage.put('plock', now + ms);
+        return { ok: true, recent };
+    }
+    async placeUnlock(add) {
+        const now = Date.now();
+        const recent = ((await this.ctx.storage.get('precent')) || []).filter(x => x.t > now - PLACE_RECENT_MS);
+        for (const x of add || []) recent.push({ ...x, t: now });
+        await this.ctx.storage.put('precent', recent.slice(-200));
+        await this.ctx.storage.delete('plock');
         return true;
     }
 }
@@ -4541,6 +4567,8 @@ async function isSuperAdmin(rawEnv, userId) {
 
 // force：團主幫人綁定時可以蓋掉別人的綁定；soundRaw：照讀音對到時使用者打的字；lineName：團主幫綁時對方的 LINE 名字
 async function bindLineUser(env, userId, card, force = false, soundRaw = null, lineName = null) {
+    // 配好之後，這個人之前的 +1 就能排進存好的通知了
+    markSignupTouched(taipeiToday()); markSignupTouched(addDays(taipeiToday(), 1));
     const players = await loadSitePlayers();
     const player = players.find(p => cardOf(p.id) === card);
     if (!player) return `網站名單裡找不到 ${card}，請確認`;
@@ -4827,6 +4855,13 @@ async function loadSignups(env, date, dedupe = true) {
         if (!seen.has(key) && !removed.has(key)) list.push({ ...meta, date, key });
         else if (meta.jat && seen.has(key)) list = list.map(s => (s.key === key ? { ...meta, date, key } : s)); // 後台剛改過卡號或名字：KV 的清單還沒更新
     }
+    // 剛剛別人同時 +1／-1（Durable Object 記的，比 KV 準）：KV 的清單和日誌可能還沒有，補上或拿掉
+    const rec = (scopeStore.getStore() || {}).recentSignups;
+    if (rec) for (const r of rec) {
+        if (r.date !== date) continue;
+        if (r.meta) { if (!removed.has(r.key) && !list.some(s => s.key === r.key)) list.push({ ...r.meta, date, key: r.key }); }
+        else list = list.filter(s => s.key !== r.key);
+    }
     list.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
     // 報名時還沒配對、後來才配好（網站連連看、「我是」、球經自動配）的人：照現在的配對補上名字，不再顯示「未綁定」
     const members = await kvGetJson(env, KV_MEMBERS, {});
@@ -4853,6 +4888,7 @@ async function saveSignup(env, date, s) {
     for (const f of ['playerId', 'label', 'displayName', 'rawName', 'src']) if (s[f]) meta[f] = s[f];
     const key = `line_signup:${date}:${s.id}`;
     await env.BALL_KV.put(key, '', { metadata: meta, expirationTtl: SIGNUP_TTL });
+    noteSignupChange(date, key, meta);
     const j = await loadSignupJournal(env, date);
     j.added[key] = meta;
     await saveSignupJournal(env, date, j);
@@ -4860,6 +4896,13 @@ async function saveSignup(env, date, s) {
 
 async function deleteSignupKeys(env, date, keys) {
     if (keys.length === 0) return;
+    // 生過通知的日子要知道是誰取消（群組貼的名單上的人 -1 要從名單拿掉）：刪之前看一眼是誰
+    const sc = scopeStore.getStore();
+    if (sc && sc.signupChanges) for (const k of keys) {
+        let r = null;
+        try { r = await env.BALL_KV.getWithMetadata(k); } catch (e) { r = null; }
+        noteSignupChange(date, k, null, r && r.metadata && r.metadata.playerId ? cardOf(r.metadata.playerId) : null);
+    }
     for (const k of keys) await env.BALL_KV.delete(k);
     const j = await loadSignupJournal(env, date);
     for (const k of keys) { delete j.added[k]; if (!j.removed.includes(k)) j.removed.push(k); }
@@ -4872,6 +4915,7 @@ async function putBackSignups(env, date, entries) {
     const now = new Date().toISOString();
     for (const { key, meta } of entries) {
         await env.BALL_KV.put(key, '', { metadata: meta, expirationTtl: SIGNUP_TTL });
+        noteSignupChange(date, key, meta);
         j.removed = j.removed.filter(k => k !== key);
         j.added[key] = { ...meta, jat: now };
     }
@@ -5224,7 +5268,12 @@ async function bindLineSignup(env, body, origin) {
 async function deleteLineSignup(env, date, id, origin) {
     const list = await loadSignups(env, date, false);
     const target = list.find(s => s.id === id);
-    if (target) await deleteSignupKeys(env, date, list.filter(s => signupKey(s) === signupKey(target)).map(s => s.key));
+    if (target) {
+        await inScope({ ...scope(), signupChanges: [] }, async () => {
+            await deleteSignupKeys(env, date, list.filter(s => signupKey(s) === signupKey(target)).map(s => s.key));
+            await autoPlaceDays(env, [date]).catch(e => auditErr('autoplace', e));
+        });
+    }
     return jsonResp({ success: true }, origin);
 }
 
@@ -5491,7 +5540,7 @@ async function buildTomorrowNotice(env, fresh) {
         .replace(/，?系統已自動把卡設成禁用（.*?起可再用）/g, '，明天有人打「生通知」時才記點')
         .replace(/，?今天還沒有人 \+1，先不設成禁用；有人 \+1 之後再打一次「生通知」才會設/g, '，明天還沒有人 +1，明天有人打「生通知」時才記點')
         .replace(/今天/g, '明天');
-    const head = `📅 明天（${fmtMD(d)}）的通知，過了半夜就照這份排；之後再 +1 的人，明天打「生通知」會補進去`;
+    const head = `📅 明天（${fmtMD(d)}）的通知，過了半夜就照這份排；之後再 +1 的人我會直接排進去`;
     return [`${head}\n\n${notice}`, ...(notes ? [notes] : [])];
 }
 // 改時間：今天和明天都有通知時，看這句話對哪一天有用；兩天都有用就問「改今天還是明天？」
@@ -5550,7 +5599,7 @@ async function maybeClearList(env, groupId, compact) {
         const n = (await loadSignups(env, date)).length;
         if (!n) return `${word}還沒有人報名，不用清`;
         await env.BALL_KV.put(CLEAR_PENDING_KEY, JSON.stringify({ date, word, n, at: new Date().toISOString() }), { expirationTtl: 300 });
-        return `要清掉${word} ${n} 位的報名嗎？2 分鐘內回「確定」才會清${word === '今天' ? '（今天排好的通知和人頭卡記點也會一起取消）' : ''}，不清就不用理我`;
+        return `要清掉${word} ${n} 位的報名嗎？2 分鐘內回「確定」才會清${word === '今天' ? '（今天排好的通知和人頭卡記點也會一起取消）' : '（明天排好的通知也會一起取消）'}，不清就不用理我`;
     }
     if (isYes) {
         await env.BALL_KV.delete(CLEAR_PENDING_KEY);
@@ -5559,9 +5608,10 @@ async function maybeClearList(env, groupId, compact) {
         const entries = await loadSignups(env, date, false);
         const backup = { date, at: new Date().toISOString(), entries: entries.map(({ key, date: _d, ...m }) => ({ key, meta: m })), notice: null, bans: [] };
         await deleteSignupKeys(env, date, entries.map(e => e.key));
+        // 那天排好的通知也一起清掉（明天的也是，不然還留著清掉的人）；「復原名單」會放回去
+        backup.notice = await kvGetJson(env, noticeKey(date), null);
+        if (backup.notice) await env.BALL_KV.delete(noticeKey(date));
         if (date === today) {
-            backup.notice = await kvGetJson(env, noticeKey(today), null);
-            if (backup.notice) await env.BALL_KV.delete(noticeKey(today));
             const bans = await loadBanRecords(env);
             const isNoticeBan = r => r.banDate === today && r.source === 'notice';
             backup.bans = bans.filter(isNoticeBan);
@@ -5833,6 +5883,7 @@ async function buildNotice(env, fresh = false) {
     const paired = pairUpFixed(slots, playerSlots, keepIds, newIds);
     const moves = slotChanges(starts, slots);
     const head = pair.map(p => p.id);
+    placeCapture({ slots, head, overflow: overflow.map(p => p.label), banned: skippedBanned.map(p => p.id), moves });
     await kvPutJson(env, noticeKey(today), { slots, head, pinned: (prev && prev.pinned) || [] });
     const notice = renderNotice(head, slots);
     const fillerNames = fillers.map(id => (players.find(p => p.id === id) || {}).label || id);
@@ -6093,6 +6144,7 @@ async function buildMultiHeadNotice(env, c) {
     const moves = slotChanges(starts, slots).filter(m => !placedHeads.some(x => x.id === m.id));
     const multiHead = placedHeads.map(p => p.id);
     const pinned = [...new Set([...multiHead, ...((prev && prev.pinned) || []).filter(id => placed.has(id))])];
+    placeCapture({ slots, head: [], overflow: overflow.map(p => p.label), banned: skippedBanned.map(p => p.id), moves });
     await kvPutJson(env, noticeKey(today), { slots, head: [], multiHead, pinned });
     const notice = renderNotice([], slots);
 
@@ -6380,6 +6432,16 @@ async function buildFromManual(env, prev, players, times, signups, selfHead, isB
     const today = taipeiToday();
     const slots = {};
     for (const t of Object.keys(prev.slots)) slots[t] = [...prev.slots[t]];
+    // 生過通知後名單上的人 -1（只有自動排的時候；人頭卡照名單留著）：從貼的名單拿掉
+    const drop = new Set((scope().dropCards || []).filter(c => !signups.some(s => s.playerId && cardOf(s.playerId) === c)));
+    let dropped = 0;
+    if (drop.size) for (const t of Object.keys(slots)) {
+        const keepIt = id => !drop.has(cardOf(id)) || !!(players.find(x => cardOf(x.id) === cardOf(id)) || {}).headCard;
+        const n = slots[t].length;
+        slots[t] = slots[t].filter(keepIt);
+        dropped += n - slots[t].length;
+    }
+    if (dropped) prev = { ...prev, slots: Object.fromEntries(Object.entries(slots).map(([t, v]) => [t, [...v]])), pinned: (prev.pinned || []).filter(id => !drop.has(cardOf(id))) };
     const listed = new Set(Object.values(slots).flat().map(cardOf));
     const playerSlots = orderedSlots(times.filter(t => t >= cfg().firstPlayerSlot));
     const added = [], overflow = [], unmatched = [], skipped = [];
@@ -6389,7 +6451,7 @@ async function buildFromManual(env, prev, players, times, signups, selfHead, isB
         if (!p) { unmatched.push(s.rawName ? `「${s.rawName}」` : (s.displayName || 'LINE 用戶')); continue; }
         if (listed.has(cardOf(p.id)) || s.at <= prev.at) continue; // 貼名單之前就 +1 的，照名單（沒列上就是被換掉了）
         if (p.headCard && !selfHead(p)) continue;
-        if (isBanned(p)) { skipped.push(p.label); continue; }
+        if (isBanned(p)) { skipped.push({ id: p.id, label: p.label }); continue; }
         starts.noteNew(p);
         const t = placeNewPlayer(p, playerSlots, slots, Object.values(prev.slots).flat()) // 貼的名單上的人不讓位;
         if (!t) { overflow.push(p.label); continue; }
@@ -6401,7 +6463,8 @@ async function buildFromManual(env, prev, players, times, signups, selfHead, isB
     const where = id => Object.keys(slots).find(t => slots[t].includes(id));
     // 前一天貼的明天名單：當天第一次「生通知」才幫名單上的人頭卡記點（不成團、本人 +1、已經禁用中的不記）
     let banLater = !!prev.banLater, headNote = '';
-    if (banLater && !scope().tmr) {
+    // 自動排（+1 後）不記點、不動 banLater：只有真的打「生通知」才記
+    if (banLater && !scope().tmr && !scope().autoPlace) {
         const noGame = !!(await kvGetJson(env, noGameKey(today), null));
         if (!noGame) {
             const bans = await loadBanRecords(env), availDate = addDays(today, cfg().banDays), done = [];
@@ -6417,12 +6480,14 @@ async function buildFromManual(env, prev, players, times, signups, selfHead, isB
         }
     }
     const { banLater: _was, ...rest } = prev;
-    if (added.length || prev.banLater !== banLater) await kvPutJson(env, noticeKey(today), { ...rest, slots, ...(banLater ? { banLater: true } : {}) });
+    const moves = slotChanges(starts, slots);
+    placeCapture({ slots, head: [], overflow, banned: skipped.map(x => x.id), moves });
+    if (added.length || dropped || !!prev.banLater !== banLater) await kvPutJson(env, noticeKey(today), { ...rest, slots, ...(banLater ? { banLater: true } : {}) });
     const notes = [scope().club ? '今天照群組裡貼的新名單（要全部重排打「重新生通知」）' : `今天照群組裡貼的新名單（要全部重排請${adminShortName(players)}打「重新生通知」）`];
     if (added.length) notes.push(`之後新 +1 的已補上：${added.map(a => `${a.label}（${where(a.id) || a.t}）`).join('、')}`);
-    notes.push(...pairUpNotes(paired, id => shortName((players.find(x => x.id === id) || {}).label || id), slotChanges(starts, slots)));
+    notes.push(...pairUpNotes(paired, id => shortName((players.find(x => x.id === id) || {}).label || id), moves));
     if (unmatched.length) notes.push(`還沒對應、沒排進去：${unmatched.join('、')}`);
-    if (skipped.length) notes.push(`禁用中、沒排：${skipped.join('、')}`);
+    if (skipped.length) notes.push(`禁用中、沒排：${skipped.map(x => x.label).join('、')}`);
     if (overflow.length) notes.push(`時段不夠、沒排到：${overflow.join('、')}`);
     if (headNote) notes.push(headNote);
     return [renderNotice([], slots, prev.courts), notes.join('\n')];
@@ -6509,6 +6574,119 @@ async function shortCallLines(env) {
     const out = [];
     for (const d of days) { const l = await shortCallLine(env, d).catch(() => null); if (l) out.push(l); }
     return out;
+}
+
+// === 生過通知之後的 +1／-1：直接排進存好的通知（韋伶 12-27「可以，開始做」）===
+// 那天已經有存好的通知（生通知、生明天通知、群組貼的名單）才做；用跟「生通知」同一套排法（buildNotice），
+// 結果和這時候打一次「生通知」一樣，只是：不記點、不多記人頭卡、不取消記點、不動 banLater（ban_records 的寫入只留在記憶體）。
+// 貼的名單上的人 -1：從名單拿掉。回覆後面簡短列出每個時段是誰，最後提醒要完整通知打「生通知」／「生明天通知」。
+// 時段都滿了不說沒空位（有四個場地可以約別場），列在「再約一場」。不成團的日子不排。
+const PLACE_LOCK_MS = 8000;
+const PLACE_RECENT_MS = 3 * 60 * 1000;
+function noteSignupChange(date, key, meta, card = null) {
+    const sc = scopeStore.getStore();
+    if (sc && sc.signupChanges) sc.signupChanges.push(meta ? { date, key, meta } : { date, key, card });
+}
+function placeCapture(x) { const c = scope().cap; if (c) Object.assign(c, x); }
+// 同一團一次只排一個：等前一個排完（最多約 5 秒），拿到前一個剛改的報名
+async function withPlaceLock(env, fn) {
+    const ns = env && env.CHAT_LOG;
+    let stub = null, held = false, recent = [];
+    try { if (ns) stub = ns.get(ns.idFromName('place:' + (scope().club ? scope().club.gid : 'main'))); } catch (e) { stub = null; }
+    if (stub) {
+        try {
+            for (let i = 0; i < 20; i++) {
+                const r = await stub.placeLock(PLACE_LOCK_MS);
+                if (r && r.ok) { held = true; recent = r.recent || []; break; }
+                await new Promise(res => setTimeout(res, 250));
+            }
+        } catch (e) { stub = null; }
+    }
+    const sc = scopeStore.getStore() || {};
+    try {
+        return await inScope({ ...scope(), recentSignups: recent }, fn);
+    } finally {
+        if (stub && held) {
+            const mine = (sc.signupChanges || []).map(x => (x.meta ? { date: x.date, key: x.key, meta: x.meta } : { date: x.date, key: x.key }));
+            try { await stub.placeUnlock(mine); } catch (e) { /* 鎖 8 秒後自己失效 */ }
+        }
+    }
+}
+// 網頁、後台這種一次一天的：排好就好，不回話
+async function autoPlaceDays(env, days) {
+    const sc = scopeStore.getStore();
+    if (sc && !sc.signupChanges) sc.signupChanges = [];
+    return await autoPlaceRun(env, days, () => false);
+}
+// LINE 訊息：這則訊息有動到報名的日子（命令自己已經改過通知的，例如改時間、貼名單、全部取消，就不再排）
+async function autoPlaceTouched(env, audit) {
+    const sc = scopeStore.getStore();
+    const days = sc && sc.signupTouched ? [...sc.signupTouched] : [];
+    if (!days.length) return [];
+    const wrote = new Set([...((audit && audit.wrote) || [])].filter(k => /line_notice:/.test(k)).map(k => k.slice(k.indexOf('line_notice:') + 12)));
+    return await autoPlaceRun(env, days, d => wrote.has(d));
+}
+async function autoPlaceRun(env, days, skip) {
+    const sc = scope();
+    if (sc.preview) return [];
+    const today = taipeiToday(), tmr = addDays(today, 1);
+    const list = [...new Set(days)].filter(d => (d === today || d === tmr) && !skip(d)).sort();
+    if (!list.length) return [];
+    // 先看有沒有存好的通知，沒有就不用排隊
+    const have = [];
+    for (const d of list) if (await env.BALL_KV.get(noticeKey(d))) have.push(d);
+    if (!have.length) return [];
+    return await withPlaceLock(env, async () => {
+        const out = [];
+        for (const d of have) {
+            const lines = await autoPlaceOne(env, d, d === tmr);
+            if (lines) out.push(lines);
+        }
+        return out;
+    });
+}
+async function autoPlaceOne(env, day, isTmr) {
+    const cur = await env.BALL_KV.get(noticeKey(day));
+    if (!cur) return null;
+    if (await kvGetJson(env, noGameKey(day), null)) return null;
+    let prev;
+    try { prev = JSON.parse(cur); } catch (e) { return null; }
+    const sc = scopeStore.getStore() || {};
+    const changes = (sc.signupChanges || []).filter(x => x.date === day);
+    const dropCards = [...new Set(changes.filter(x => !x.meta && x.card).map(x => x.card))];
+    // 記點的寫入只留在記憶體；通知一樣就不重寫（每次 +1 最多多寫一次）
+    const base = noBanKV(env.BALL_KV);
+    let wrote = null;
+    const kv = { ...base, put: async (k, v, o) => { if (k === noticeKey(day)) { if (v === cur) return; wrote = v; } return base.put(k, v, o); } };
+    const e = { ...env, BALL_KV: kv };
+    const cap = {};
+    const a = auditStore.getStore(), wasAct = a && a.act;
+    const run = () => buildNotice(e);
+    await inScope({ ...scope(), cap, autoPlace: true, dropCards }, () => (isTmr ? inTomorrow(run) : run()));
+    if (a) a.act = wasAct || 'autoplace';
+    if (!cap.slots || (!wrote && !changes.length)) return null;
+    const players = (await loadSiteData()).players;
+    const nameOf = id => { const p = players.find(x => cardOf(x.id) === cardOf(id)); return shortName(p ? p.label : String(id).slice(7).replace(/\d+$/, '')); };
+    const headSlot = cfg().headCardSlot;
+    const all = {};
+    for (const [t, ids] of Object.entries(cap.slots)) all[t] = [...ids];
+    if (cap.head && cap.head.length) all[headSlot] = [...cap.head, ...(all[headSlot] || [])];
+    const pre = isTmr ? '明天 ' : '';
+    const lines = [];
+    for (const t of orderedSlots(Object.keys(all).sort())) {
+        if (!all[t].length) continue;
+        lines.push(`${pre}${t} ${all[t].map(nameOf).join('、')}${all[t].length === 1 ? '（差一位）' : ''}`);
+    }
+    // 因為湊組被換時段的人：跟生通知的「時段有調整」同一份（上一份通知裡的人，或新 +1 的人自己的固定時段）
+    for (const m of cap.moves || []) lines.push(`${nameOf(m.id)} 從 ${m.from} 移到 ${m.to}`);
+    if (cap.overflow && cap.overflow.length) lines.push(`${pre}再約一場：${cap.overflow.map(l => shortName(l)).join('、')}`);
+    // 這次才 +1、但禁用中沒排的人
+    const just = new Set(changes.filter(x => x.meta && x.meta.playerId).map(x => cardOf(x.meta.playerId)));
+    const ban = (cap.banned || []).filter(id => just.has(cardOf(id)));
+    if (ban.length) lines.push(`${ban.map(nameOf).join('、')} 卡還在禁用中，沒排進去`);
+    if (!lines.length) return null;
+    lines.push(isTmr ? '要完整通知打「生明天通知」' : '要完整通知打「生通知」');
+    return lines.join('\n');
 }
 
 function isNoGameMessage(compact) {
