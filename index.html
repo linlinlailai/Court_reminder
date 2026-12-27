@@ -4283,11 +4283,14 @@
             document.getElementById('mas').innerHTML = '<div class="bob">' + mascot(...TAB_MASCOT[tabName]) + '</div>';
         }
 
-        function showTab(tabName) {
+        function showTab(tabName, btn) {
             document.querySelectorAll('.tab-content').forEach(content => content.classList.remove('active'));
             document.querySelectorAll('.tab').forEach(tab => tab.classList.remove('active'));
             document.getElementById(tabName).classList.add('active');
-            event.currentTarget.classList.add('active');
+            // 按分頁按鈕時是那顆按鈕；從網址打開（#scoreboard）時找那個分頁的按鈕
+            const ev = window.event && window.event.currentTarget;
+            const tabBtn = btn || (ev instanceof Element && ev.classList.contains('tab') ? ev : document.querySelector('.tab[onclick="showTab(\'' + tabName + '\')"]'));
+            if (tabBtn) tabBtn.classList.add('active');
             document.body.dataset.tab = tabName;
             drawMascot(tabName);
             window.scrollTo(0, 0);
@@ -4391,6 +4394,10 @@
             document.addEventListener('visibilitychange', () => { if (!document.hidden && checkRollover()) renderSignups(); });
             refreshNoGame();
             initFullscreen();
+            // 網址帶分頁就直接打開那一頁（球經「工具」卡片的按鈕，例如 #scoreboard）；沒帶照舊停在通知產生器
+            const OPEN_TABS = ['membership', 'tactical', 'scoreboard', 'splitcalc', 'publicaccount'];
+            const want = decodeURIComponent((location.hash || '').slice(1));
+            if (OPEN_TABS.includes(want)) showTab(want);
         });
 
         // 視窗大小改變時重新調整圓點位置
