@@ -162,6 +162,7 @@ function normalizeGroupConfig(raw, base) {
     if (Number.isInteger(hc) && hc >= 0 && hc <= 20) c.headCount = hc;
     if (typeof src.headAuto === 'boolean') c.headAuto = src.headAuto;
     for (const k of ['shortCall', 'dupSay', 'dupPush']) if (typeof src[k] === 'boolean') c[k] = src[k];
+    if (['text', 'card', 'both'].includes(src.noticeStyle)) c.noticeStyle = src.noticeStyle; // 通知的樣子（NOTICE_STYLES，這裡比它早跑）
     const hp = Number(src.headPerSlot);
     if (Number.isInteger(hp) && hp >= 1 && hp <= 4) c.headPerSlot = hp;
     // 禁用天數每團都一樣（場館規定 8 天），不給改
@@ -252,7 +253,10 @@ async function saveGroupConfig(env, body, origin) {
         for (const k of Object.keys(c.fixedSlots)) if (!c.times.includes(c.fixedSlots[k])) delete c.fixedSlots[k];
     }
     // 撞卡提醒只有韋伶能在後台開關：設定頁存檔時照舊的留著
-    c.dupSay = ((await kvGetJson(env, GROUP_CONFIG_KV_KEY, null)) || {}).dupSay !== false;
+    const stored = (await kvGetJson(env, GROUP_CONFIG_KV_KEY, null)) || {};
+    c.dupSay = stored.dupSay !== false;
+    // 通知的樣子只在後台改：設定頁存檔時照舊的留著
+    if (NOTICE_STYLES.includes(stored.noticeStyle)) c.noticeStyle = stored.noticeStyle; else delete c.noticeStyle;
     delete c.dupPush;
     await kvPutJson(env, GROUP_CONFIG_KV_KEY, c);
     // 改團名：登記紀錄也跟著改（代碼和連結不變）
@@ -712,13 +716,18 @@ async function dupListText(rawEnv) {
 async function noticePreview(rawEnv, env, tmr, fresh = false) {
     const dry = { ...env, BALL_KV: dryKV(env.BALL_KV) };
     const sc = await buildScope(rawEnv, dry);
-    const r = await inScope(tmr ? { ...sc, today: addDays(taipeiToday(), 1), tmr: true } : sc, () => buildNotice(dry, fresh));
+    const cards = [];
+    const r = await inScope(tmr ? { ...sc, today: addDays(taipeiToday(), 1), tmr: true, noticeCards: cards } : { ...sc, noticeCards: cards }, () => buildNotice(dry, fresh));
     const [notice, rawNotes] = Array.isArray(r) ? r : [r, ''];
     let notes = String(rawNotes || '');
     notes = tmr
         ? notes.replace(/，?今天照常用，系統已自動把卡設成禁用（.*?起可再用）/g, '，明天有人打「生通知」時才記點').replace(/，?系統已自動把卡設成禁用（.*?起可再用）/g, '，明天有人打「生通知」時才記點').replace(/今天/g, '明天')
         : notes.replace(/系統已自動把卡設成禁用/g, '真的排時會把卡設成禁用');
-    return { notice: String(notice || ''), notes };
+    // 後台預覽：那團選的通知樣子（卡片的話連卡片一起給後台畫）
+    const style = NOTICE_STYLES.includes(sc.cfg.noticeStyle) ? sc.cfg.noticeStyle : 'text';
+    const n = cards.find(x => String(notice || '').includes(x.text));
+    const card = n && style !== 'text' ? noticeFlex(n.data, [], style === 'card' ? notes.split('\n') : []).contents : null;
+    return { notice: String(notice || ''), notes, style, card };
 }
 
 // 韋伶私訊「UC 名單」「UC 通知」「丹尼斯 狀況」：不用在那個群組裡也能看那團今天、明天的報名和排好的通知（只看不改）
@@ -1592,7 +1601,7 @@ async function handleLineWebhook(request, env, ctx) {
                 });
                 if (list.length && event.replyToken) {
                     const ts = Date.now();
-                    const sent = await lineReply(env, event.replyToken, list);
+                    const sent = await lineReplyNotices(env, event.replyToken, list, audit.notices);
                     // 有叫 AI 的訊息：每段花幾秒記在最後一筆 AI 紀錄的 note（不多寫 KV、不記內容）
                     if (audit.ai.length) {
                         const last = audit.ai[audit.ai.length - 1], s1 = x => (x / 1000).toFixed(1) + 's';
@@ -1624,7 +1633,7 @@ async function handleLineWebhook(request, env, ctx) {
 const auditStore = new AsyncLocalStorage();
 const AUDIT_KEY_RE = /^(?:g:([^:]+):)?(line_signup:|line_signup_journal:|line_notice:|line_pretime:|line_nogame:|line_clear_undo$|ban_records$|line_extra_players$|roster$)/;
 function newAudit(event) {
-    return { event, at: Date.now(), gid: null, act: null, kv: { r: 0, w: 0, d: 0, l: 0 }, first: new Map(), last: new Map(), meta: new Map(), ops: [], ai: [], err: [], admin: null, extra: [], wrote: new Set() };
+    return { event, at: Date.now(), gid: null, act: null, kv: { r: 0, w: 0, d: 0, l: 0 }, first: new Map(), last: new Map(), meta: new Map(), ops: [], ai: [], err: [], admin: null, extra: [], wrote: new Set(), notices: [] };
 }
 // === 後台的「復原」 ===
 // 後台每改一次，就把動到的資料改之前、改之後的樣子放在 Monitor 10 分鐘。這些資料後來又被別人（群組、網站、後台自己）改過就不給復原，免得蓋掉。
@@ -2074,6 +2083,18 @@ async function adminDo(raw, b, audit) {
         if (!res.ok) return no(res.error);
         audit.extra.push({ gid, act: 'set', d: { t: `${on ? '打開' : '關掉'}喊缺人` } });
         return { ok: true, text: `喊缺人${on ? '開了' : '關了'}，群組最慢一分鐘後生效` };
+    }
+    if (b.act === 'nstyle') {
+        const v = NOTICE_STYLES.includes(b.v) ? b.v : null;
+        if (!v) return no('沒有這個樣子');
+        const { key } = await shortCallConfigKey(raw, b.g);
+        const saved = (await kvGetJson(raw, key, null)) || {};
+        if ((saved.noticeStyle || 'text') === v) return no('本來就是這個樣子');
+        saved.noticeStyle = v;
+        await kvPutJson(raw, key, saved);
+        const word = { text: '文字', card: '表格卡片', both: '卡片加文字' }[v];
+        audit.extra.push({ gid, act: 'set', d: { t: `通知改成${word}` } });
+        return { ok: true, text: `通知改成「${word}」了，最慢一分鐘後生效` };
     }
     if (b.act === 'dupsay') {
         const on = b.on === true;
@@ -5887,7 +5908,119 @@ function renderNotice(head, slots, courts = {}) {
         const ct = courts[t] || fixed[t];
         notice += `\n${t}${ct ? ' ' + ct : ''}\n` + all[t].map(showId).join('\n');
     }
+    regNotice(notice, head, slots, courts);
     return notice;
+}
+
+// === 通知做成表格卡片（韋伶 12-27「有些球團想要生通知想要表格化」「可以，開始做」）===
+// 每團 cfg().noticeStyle：'text'（預設，跟以前一樣）／'card'（LINE 的 Flex 卡片）／'both'（卡片＋原本的文字，方便複製卡號）。
+// 程式裡的通知一律還是文字；renderNotice() 產生通知時順便記下「這段文字可以換成哪張卡片」（audit.notices），
+// 送出前 lineMessages() 才把那則換成卡片。所以 AI 前文、引用回覆、貼名單辨識拿到的都是文字版。
+// 卡片送不出去（太大、LINE 的檢查說不行）就照舊送文字。
+const NOTICE_STYLES = ['text', 'card', 'both'];
+const CARD_COLORS = [['#FFE4EE', '#B0285E'], ['#E3F6EA', '#1F6E3D'], ['#FFF4C7', '#7A5A00']];
+const CARD_MAX_BYTES = 28000; // LINE 一個 bubble 上限 30KB，留一點空間
+function realToday() { return new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10); }
+// 「CK17509曾宇溢406」→ [CK17509, 曾宇溢, 406]；英文名「CJ07U42RAJATH371」→ [CJ07U42, RAJATH, 371]
+function idParts(id) {
+    const s = String(id || '');
+    const m = s.match(/^([A-Za-z]{2}[0-9A-Za-z]{5})(.*?)\s*(\d{3})?$/);
+    return m ? [m[1], m[2].trim(), m[3] || ''] : [s, '', ''];
+}
+function regNotice(text, head, slots, courts) {
+    const sc = scopeStore.getStore(), a = auditStore.getStore();
+    const list = (sc && sc.noticeCards) || (a && a.notices);
+    if (!list) return;
+    const style = NOTICE_STYLES.includes(cfg().noticeStyle) ? cfg().noticeStyle : 'text';
+    if (style === 'text' && !(sc && sc.noticeCards)) return;
+    const data = noticeCardData(head, slots, courts);
+    list.push({ text, style, data });
+}
+function noticeCardData(head, slots, courts = {}) {
+    const c = cfg(), day = taipeiToday(), today = realToday();
+    const all = { ...slots };
+    if (head.length) all[c.headCardSlot] = [...head, ...(slots[c.headCardSlot] || [])];
+    const fixed = c.slotCourts || {};
+    const rows = orderedSlots(Object.keys(all).sort()).filter(t => all[t].length).map(t => ({ t, court: courts[t] || fixed[t] || '', people: all[t].map(idParts) }));
+    const word = day === today ? '今天' : day === addDays(today, 1) ? '明天' : '';
+    const phone = c.venuePhone || '';
+    return { day, word, title: `${word ? word + ' ' : ''}${fmtMD(day)}搶場地名單`, lines: noticeHeader().split('\n').map(x => x.trim()).filter(x => x && x !== phone), phone, rows };
+}
+const fText = (text, o = {}) => ({ type: 'text', text: String(text || ' ').slice(0, 2000) || ' ', wrap: true, ...o });
+function noticeFlex(data, extra = [], notes = []) {
+    const col = (text, flex, o = {}) => fText(text, { size: 'sm', color: '#333333', flex, ...o });
+    const head = { type: 'box', layout: 'horizontal', spacing: 'sm', paddingStart: '8px', paddingEnd: '8px', contents: [
+        col('時段', 3, { size: 'xs', color: '#8A8A8A' }), col('卡號', 4, { size: 'xs', color: '#8A8A8A' }), col('名字', 5, { size: 'xs', color: '#8A8A8A' }), col('末三碼', 3, { size: 'xs', color: '#8A8A8A', align: 'end' })] };
+    const slotBox = (r, i) => {
+        const [bg, fg] = CARD_COLORS[i % CARD_COLORS.length];
+        const people = r.people.map(([card, name, d3]) => ({ type: 'box', layout: 'horizontal', spacing: 'sm', contents: [
+            col(card, 4, { color: '#222222' }), col(name || ' ', 5, { color: '#222222', weight: 'bold' }), col(d3 || ' ', 3, { color: '#222222', align: 'end' })] }));
+        if (r.people.length === 1) people.push(fText('還差一位，想打的 +1', { size: 'xs', color: fg }));
+        return { type: 'box', layout: 'horizontal', spacing: 'sm', backgroundColor: bg, cornerRadius: '10px', paddingAll: '8px', contents: [
+            { type: 'box', layout: 'vertical', flex: 3, justifyContent: 'center', contents: [fText(r.t, { size: 'md', weight: 'bold', color: fg }), ...(r.court ? [fText('場地 ' + r.court, { size: 'xs', color: fg })] : [])] },
+            { type: 'box', layout: 'vertical', flex: 12, spacing: 'xs', contents: people }] };
+    };
+    const body = [];
+    for (const x of extra) body.push(fText(x, { size: 'xs', color: '#666666' }));
+    if (extra.length) body.push({ type: 'separator', color: '#EEEEEE' });
+    body.push(head, ...data.rows.map(slotBox));
+    if (!data.rows.length) body.push(fText('還沒有人排進時段', { size: 'sm', color: '#666666' }));
+    const ns = notes.filter(Boolean);
+    if (ns.length) body.push({ type: 'separator', color: '#EEEEEE', margin: 'md' }, ...ns.map(x => fText(x, { size: 'xs', color: '#555555' })));
+    const bubble = {
+        type: 'bubble', size: 'giga',
+        styles: { header: { backgroundColor: '#FF8FB3' }, body: { backgroundColor: '#FFFFFF' }, footer: { backgroundColor: '#FFFFFF' } },
+        header: { type: 'box', layout: 'vertical', paddingAll: '14px', spacing: 'xs', contents: [fText(data.title, { size: 'lg', weight: 'bold', color: '#FFFFFF' }), ...data.lines.map(x => fText(x, { size: 'sm', color: '#FFFFFF' }))] },
+        body: { type: 'box', layout: 'vertical', spacing: 'sm', paddingAll: '12px', contents: body },
+    };
+    const tel = data.phone.replace(/[^\d+]/g, '');
+    if (tel.length >= 6) bubble.footer = { type: 'box', layout: 'vertical', paddingAll: '10px', contents: [{ type: 'button', style: 'primary', color: '#E85D8E', height: 'sm', action: { type: 'uri', label: ('打電話 ' + data.phone).slice(0, 40), uri: 'tel:' + tel } }] };
+    return { type: 'flex', altText: (data.title + (data.rows.length ? `，${data.rows.length} 個時段` : '')).slice(0, 400), contents: bubble };
+}
+const flexBytes = m => new TextEncoder().encode(JSON.stringify(m.contents)).length;
+// 要送出的回覆：登記過的通知文字照那團的樣子換成卡片。一則裡除了通知還有別的字（例如「📅 明天的通知…」），放進卡片上面的小字
+// 回 { messages, flex }：messages 給 LINE；flex 是有沒有換成卡片（送不出去時要改送文字）
+function lineMessages(list, notices) {
+    const texts = (Array.isArray(list) ? list : [list]).filter(Boolean);
+    if (!notices || !notices.length) return { messages: texts, flex: false };
+    const out = [];
+    let flex = false;
+    for (let i = 0; i < texts.length; i++) {
+        const s = texts[i];
+        const n = typeof s === 'string' ? notices.filter(x => x.style !== 'text' && s.includes(x.text)).sort((a, b) => b.text.length - a.text.length)[0] : null;
+        if (!n) { out.push(s); continue; }
+        const at = s.indexOf(n.text);
+        const extra = [s.slice(0, at), s.slice(at + n.text.length)].join('\n').split('\n').map(x => x.trim()).filter(Boolean);
+        // 卡片：緊接在通知後面的說明也放進卡片（只有卡片時就不再另外送那則）
+        const next = texts[i + 1];
+        const nextIsNotes = n.style === 'card' && typeof next === 'string' && !notices.some(x => next.includes(x.text));
+        const card = noticeFlex(n.data, extra, nextIsNotes ? next.split('\n') : []);
+        if (flexBytes(card) > CARD_MAX_BYTES) { out.push(s); continue; }
+        flex = true;
+        if (n.style === 'both') out.push(card, s);
+        else { out.push(card); if (nextIsNotes) i++; }
+    }
+    // 一次最多 5 則：放不下就整份照舊送文字
+    if (out.length > 5) return { messages: texts, flex: false };
+    return { messages: out, flex };
+}
+// 卡片先給 LINE 檢查一次（不會送出、不算則數），不行就送文字
+async function lineValidate(env, messages) {
+    try {
+        const r = await fetch('https://api.line.me/v2/bot/message/validate/reply', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${env.LINE_CHANNEL_ACCESS_TOKEN}` }, body: JSON.stringify({ messages }) });
+        if (r.ok) return true;
+        auditErr('reply', new Error(`LINE 不收這張卡片（${r.status}），改送文字`));
+        return false;
+    } catch (e) { return true; } // 檢查連不上就直接送，送不出去還會改送文字
+}
+async function lineReplyNotices(env, replyToken, list, notices) {
+    const m = lineMessages(list, notices);
+    if (!m.flex) return await lineReply(env, replyToken, list);
+    if (await lineValidate(env, m.messages)) {
+        const sent = await lineReply(env, replyToken, m.messages);
+        if (sent) return sent;
+    }
+    return await lineReply(env, replyToken, list);
 }
 
 async function buildNotice(env, fresh = false) {

@@ -484,7 +484,7 @@ async function groupInfo(env, d, g, withTimes = false) {
         for (const day of [today, shiftDay(today, 1)]) pre[day] = await d.kvGetJson(genv, 'line_pretime:' + day, {});
         const c = sc.cfg;
         const byCard = new Map(players.map(p => [d.cardOf(p.id), p]));
-        return { ...g, pre, short: c.shortCall === true, dupSay: c.dupSay !== false, banDays: c.banDays, name: g.gid === 'main' ? g.name : c.groupName || g.name, players, byCard, members, bans, headSlot: c.headCardSlot, times: withTimes ? await d.loadTimes() : null,
+        return { ...g, pre, short: c.shortCall === true, dupSay: c.dupSay !== false, style: ['card', 'both'].includes(c.noticeStyle) ? c.noticeStyle : 'text', banDays: c.banDays, name: g.gid === 'main' ? g.name : c.groupName || g.name, players, byCard, members, bans, headSlot: c.headCardSlot, times: withTimes ? await d.loadTimes() : null,
             unknown: Object.keys(unknown).filter(u => !members[u] && !ignored[u] && !gone[u]).map(u => ({ key: uidKey(u), name: unknown[u] })) };
     });
 }
@@ -568,7 +568,7 @@ const VIEWS = {
         if (!g) return { ...base, group: null };
         const [rows, gi, ai, mainGid] = await Promise.all([stub.days(null, [today, tmr]), groupInfo(env, d, g, true), d.kvGetJson(env, 'line_ai_chats', {}), env.BALL_KV.get('line_main_group')]);
         const ban = new Map(gi.bans.filter(b => b.availDate > today).map(b => [d.cardOf(b.playerId), b.availDate]));
-        return { ...base, group: { key: g.key, name: gi.name, line: g.line && g.line !== gi.name ? g.line : undefined, ai: !!ai[g.gid === 'main' ? mainGid : g.gid], short: gi.short, dupSay: gi.dupSay, unpaired: gi.unknown.length, times: gi.times, bd: gi.banDays,
+        return { ...base, group: { key: g.key, name: gi.name, line: g.line && g.line !== gi.name ? g.line : undefined, ai: !!ai[g.gid === 'main' ? mainGid : g.gid], short: gi.short, dupSay: gi.dupSay, style: gi.style, unpaired: gi.unknown.length, times: gi.times, bd: gi.banDays,
             bans: [...new Map(gi.bans.filter(b => b.availDate > today).sort((a, b) => (a.availDate < b.availDate ? -1 : 1)).map(b => [d.cardOf(b.playerId), b])).entries()].map(([c, b]) => ({ c, n: labelIn(gi, c, d.shortName(b.playerLabel || ''), d), from: b.banDate, to: b.availDate, auto: b.source === 'notice' ? 1 : 0 })), days: { [today]: await withPlan(env, d, gi, today, false, rows, dayView(gi, today, rows, d)), [tmr]: await withPlan(env, d, gi, tmr, true, rows, dayView(gi, tmr, rows, d)) },
             players: gi.players.map(p => ({ c: d.cardOf(p.id), n: d.shortName(p.label), q: [p.label, (p.nicks || []).join(' '), String(p.id).slice(7).replace(/\d+$/, '')].join(' '), h: p.headCard ? 1 : 0, b: ban.get(d.cardOf(p.id)) })) } };
     },
@@ -577,7 +577,7 @@ const VIEWS = {
         const live = st.groups.filter(g => !g.left);
         const [infos, ai, mainGid, main] = await Promise.all([Promise.all(live.map(g => groupInfo(env, d, g))), d.kvGetJson(env, 'line_ai_chats', {}), env.BALL_KV.get('line_main_group'), d.kvGetJson(env, 'group_config', null)]);
         return { now: Date.now(), groups: st.groups.map(x => ({ key: x.key, name: x.name })), dupPush: !(main && main.dupPush === false), dm: Object.keys(ai).filter(k => ai[k] && /^U/.test(k)).length,
-            list: infos.map(gi => ({ key: gi.key, name: gi.name, ai: !!ai[gi.gid === 'main' ? mainGid : gi.gid], short: gi.short, dupSay: gi.dupSay })) };
+            list: infos.map(gi => ({ key: gi.key, name: gi.name, ai: !!ai[gi.gid === 'main' ? mainGid : gi.gid], short: gi.short, dupSay: gi.dupSay, style: gi.style })) };
     },
     // 一團的名單：名字、綽號、卡號。末三碼不送到瀏覽器
     async roster({ env, d, st, q }) {
@@ -607,7 +607,7 @@ const VIEWS = {
     async preview({ env, d, q }) {
         const tmr = q.get('day') === shiftDay(dayOf(Date.now()), 1);
         const r = await d.preview(env, q.get('g'), tmr);
-        return { now: Date.now(), found: !!r, notice: r ? r.notice : '', notes: r ? r.notes : '' };
+        return { now: Date.now(), found: !!r, notice: r ? r.notice : '', notes: r ? r.notes : '', style: r ? r.style : 'text', card: r ? r.card : null };
     },
     // 一團的 LINE 配對：帳號用代號，不把 LINE 的 userId 送到瀏覽器
     async pair({ env, d, st, q }) {

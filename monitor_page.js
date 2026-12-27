@@ -201,6 +201,7 @@ dialog .nt.sel{-webkit-user-select:all;user-select:all}
 .ch button small{color:var(--dim);font-size:13px;margin-left:4px}
 .ch button[aria-pressed=true]{background:var(--main);border-color:var(--main);color:var(--onm)}
 .ch button[aria-pressed=true] small{color:inherit}
+dialog .nt.fxw{background:#8cabd9;white-space:normal;display:flex;justify-content:center;padding:14px 10px}
 dialog .nt{font-size:15px;line-height:1.5;white-space:pre-line;overflow-wrap:anywhere;max-height:48vh;overflow:auto;background:var(--soft);border-radius:18px;padding:12px 14px;margin-top:10px}
 .pr{display:grid;grid-template-columns:44px 1fr;gap:6px 12px;align-items:center;padding:12px 0;border-top:2px dotted var(--line)}
 .pr:first-child{border-top:0}
@@ -436,11 +437,44 @@ async function save(file) {
     setTimeout(() => URL.revokeObjectURL(u), 60e3);
     return { ok: true, text: '開始下載了，去瀏覽器的「下載項目」看看有沒有這個檔' };
 }
+// 通知做成卡片時（LINE 的 Flex），在後台畫出差不多的樣子：只認球經用到的 box／text／separator／button
+// FLEXHTML-START
+function flexHtml(n) {
+    const SZ = { xxs: 10, xs: 11, sm: 13, md: 15, lg: 18, xl: 21 }, GAP = { none: 0, xs: 2, sm: 4, md: 8, lg: 12, xl: 16 };
+    const px = v => (v == null ? '' : /^\d+px$/.test(v) ? v : (GAP[v] != null ? GAP[v] + 'px' : ''));
+    const col = v => (/^#[0-9A-Fa-f]{6}$/.test(v || '') ? v : '');
+    const node = (x, dir) => {
+        if (!x) return '';
+        const fl = x.flex != null ? 'flex:' + Number(x.flex) + ' 1 0;min-width:0;' : (dir === 'row' ? 'flex:1 1 0;min-width:0;' : '');
+        if (x.type === 'text') return '<div style="' + fl + 'font-size:' + (SZ[x.size] || 15) + 'px;line-height:1.35;color:' + (col(x.color) || '#111111') + ';' + (x.weight === 'bold' ? 'font-weight:700;' : '') + (x.align === 'end' ? 'text-align:right;' : x.align === 'center' ? 'text-align:center;' : '') + 'overflow-wrap:anywhere;white-space:pre-wrap">' + h(x.text) + '</div>';
+        if (x.type === 'separator') return '<div style="border-top:1px solid ' + (col(x.color) || '#dddddd') + ';margin:' + (px(x.margin) || '4px') + ' 0"></div>';
+        if (x.type === 'button') return '<div style="' + fl + 'background:' + (col(x.color) || '#06c755') + ';color:#ffffff;border-radius:10px;text-align:center;font-size:15px;font-weight:600;padding:9px 8px">' + h((x.action || {}).label || '') + '</div>';
+        if (x.type === 'box') {
+            const d = x.layout === 'horizontal' ? 'row' : 'column';
+            return '<div style="display:flex;flex-direction:' + d + ';' + fl + 'gap:' + (px(x.spacing) || '0px') + ';' + (col(x.backgroundColor) ? 'background:' + x.backgroundColor + ';' : '') + (x.cornerRadius ? 'border-radius:' + px(x.cornerRadius) + ';' : '') + (x.paddingAll ? 'padding:' + px(x.paddingAll) + ';' : '') + (x.justifyContent === 'center' ? 'justify-content:center;' : '') + '">' + (x.contents || []).map(y => node(y, d)).join('') + '</div>';
+        }
+        return '';
+    };
+    const st = n.styles || {}, part = k => (n[k] ? '<div style="background:' + (col((st[k] || {}).backgroundColor) || '#ffffff') + '">' + node(n[k], 'column') + '</div>' : '');
+    return '<div class="fx" style="width:100%;max-width:360px;border-radius:16px;overflow:hidden;background:#ffffff;box-shadow:0 1px 3px rgba(0,0,0,.18);font-family:-apple-system,system-ui,sans-serif;text-align:left">' + part('header') + part('body') + part('footer') + '</div>';
+}
+// FLEXHTML-END
+const STYLE_WORD = { text: '文字', card: '表格卡片', both: '卡片加文字' };
 // 每個開關要問的話，管理一團、所有開關、系統頁共用
 const FLIP = {
     ai: g => ask({ title: (g.ai ? '關掉' : '打開') + g.name + '的 AI？', body: g.ai ? '關掉後，球經只認固定的說法，也不聊天。' : '打開後，看不懂的話會請 AI 幫忙，也會聊天，會用到每天的 AI 額度。', yes: g.ai ? '關掉' : '打開', run: () => post({ act: 'ai', g: g.key, on: !g.ai }) }),
     short: g => ask({ title: (g.short ? '關掉' : '打開') + g.name + '的喊缺人？', body: g.short ? '關掉後，差一位時球經不會喊。' : '報名 3 人時喊缺一就成團；5、7 人這種單數時，喊再一位可以湊滿一個時段。別人幫人頭卡報的不算人，不成團的日子不喊。', yes: g.short ? '關掉' : '打開', run: () => post({ act: 'short', g: g.key, on: !g.short }) }),
     dup: g => ask({ title: (g.dupSay ? '關掉' : '打開') + g.name + '的撞卡提醒？', body: g.dupSay ? '關掉後，同一張卡在別團也排了，球經不會在這個群組說。要不要私訊你，在「所有開關」另外切。' : '打開後，同一張卡今天在別團也排了，球經會在這個群組說一聲，不會說是哪一團。', yes: g.dupSay ? '關掉' : '打開', run: () => post({ act: 'dupsay', g: g.key, on: !g.dupSay }) }),
+    style: g => {
+        ask({ title: g.name + '的通知要長怎樣？', body: '生通知、生明天通知、重新生通知、改時間後回的整份通知都照這個。+1、-1 的簡短回覆還是文字。\n卡片上的字在 LINE 裡不能長按複製，要貼卡號的話選「卡片加文字」。', html: '<div class="ts">' + ['text', 'card', 'both'].map(v => '<button class="btn' + (v === g.style ? ' go' : '') + '" type="button" data-v="' + v + '"' + (v === g.style ? ' disabled' : '') + '>' + STYLE_WORD[v] + '</button>').join('') + '</div>', no: '不改' });
+        $('dx').querySelectorAll('[data-v]').forEach(b => { b.onclick = async () => {
+            const bs = $('dx').querySelectorAll('button'); bs.forEach(y => { y.disabled = true; });
+            const p = await post({ act: 'nstyle', g: g.key, v: b.dataset.v });
+            if (!p) return;
+            if (!p.ok) { bs.forEach(y => { y.disabled = y.dataset.v === g.style; }); $('dm').textContent = p.text; return; }
+            $('dlg').close(); await changed(p.text, p.undo, p.undoText);
+        }; });
+    },
     push: d => ask({ title: d.dupPush ? '撞卡時不要私訊你？' : '撞卡時私訊你？', body: d.dupPush ? '關掉後，要自己在球團頁看，或私訊球經「重複的卡」。' : '會用到 LINE 官方帳號每月的免費則數。', yes: d.dupPush ? '關掉' : '打開', run: () => post({ act: 'duppush', on: !d.dupPush }) }),
 };
 const VIEW = {
@@ -500,7 +534,8 @@ const VIEW = {
             if (!st.day) o += '<h2>今天成不成團</h2><p class="sub">' + (x.noGame ? '現在標成不成團，人頭卡今天不記點。' : '人不夠就標不成團，人頭卡今天就不記點。') + '</p><button class="btn' + (x.noGame ? ' go' : '') + '" type="button" id="ng" style="width:100%">' + (x.noGame ? '恢復成團' : '今天不成團') + '</button>';
             o += '<a class="lk" href="#l-' + h(g.key) + '">LINE 配對' + (g.unpaired ? '，' + g.unpaired + ' 個還沒配' : '') + '</a>';
             o += '<a class="lk" href="#r-' + h(g.key) + '">球員名單：加人、改綽號、改卡號</a>';
-            o += '<h2>這一團的開關</h2><div>' + sw('ma', 'AI 小幫手', g.ai, '看不懂的話會請 AI 幫忙，也會聊天') + sw('mh', '喊缺人', g.short, '有人 +1 或取消後差一位，球經就在回覆裡喊，例如「缺一就成團」') + sw('mz', '撞卡提醒', g.dupSay, '同一張卡今天在別團也排了，就在這個群組說一聲') + '</div>' +
+            o += '<h2>這一團的開關</h2><div>' + sw('ma', 'AI 小幫手', g.ai, '看不懂的話會請 AI 幫忙，也會聊天') + sw('mh', '喊缺人', g.short, '有人 +1 或取消後差一位，球經就在回覆裡喊，例如「缺一就成團」') + sw('mz', '撞卡提醒', g.dupSay, '同一張卡今天在別團也排了，就在這個群組說一聲') +
+                '<div class="mr"><span class="m"><b>通知的樣子</b><small>' + (g.style === 'text' ? '文字，跟以前一樣' : g.style === 'card' ? '表格卡片（卡號不能長按複製）' : '表格卡片，再附一則文字') + '</small></span><button class="btn" type="button" id="mn">' + STYLE_WORD[g.style || 'text'] + '</button></div></div>' +
                 '<p class="sub">在這裡改的不會在群組發訊息。</p>';
             if (g.line) o += '<h2>球團名字</h2><p>LINE 群組現在叫「' + h(g.line) + '」，這裡用的是「' + h(g.name) + '」，所以不會自動換。</p><button class="btn" type="button" id="ln" style="width:100%">改用 LINE 的名字</button>';
             $('v').innerHTML = o;
@@ -535,14 +570,16 @@ const VIEW = {
                 ask({ title: '幫誰記點？', body: g.name + '，記點那天起 ' + g.bd + ' 天後可再用。', html: '<div class="fm"><label>誰的卡<select id="bw"><option value="">選一個人</option>' + ok.map(p => '<option value="' + h(p.c) + '">' + h(p.n) + (p.h ? '（人頭卡）' : '') + '</option>').join('') + '</select></label><label>哪一天<input id="bd" type="date" value="' + d.today + '" max="' + d.today + '"></label></div>', yes: '記點', no: '先不要', run: () => $('bw').value ? post({ act: 'ban', g: g.key, card: $('bw').value, day: $('bd').value }) : Promise.resolve({ ok: false, text: '先選一個人' }) });
             };
             if ($('ng')) $('ng').onclick = () => ask({ title: x.noGame ? '今天恢復成團？' : '今天不成團？', body: g.name + '，' + mdw(day) + (x.noGame ? '\n排好的人頭卡會重新記點。' : '\n人頭卡今天的記點會取消，之後生通知也不會記。報名的人都留著。') + '\n群組不會收到訊息。', yes: x.noGame ? '恢復成團' : '不成團', no: '先不要', run: () => post({ act: 'nogame', g: g.key, day, on: !x.noGame }) });
-            $('ma').onclick = () => FLIP.ai(g); $('mh').onclick = () => FLIP.short(g); $('mz').onclick = () => FLIP.dup(g);
+            $('ma').onclick = () => FLIP.ai(g); $('mh').onclick = () => FLIP.short(g); $('mz').onclick = () => FLIP.dup(g); $('mn').onclick = () => FLIP.style({ ...g, style: g.style || 'text' });
             $('mp').onclick = async () => {
                 const b = $('mp'); b.disabled = true;
                 let r = null, err = '';
                 try { r = await api('preview', { g: g.key, day }); } catch (e) { err = e.message; }
                 b.disabled = false;
                 if (!r && !err) return;
-                ask({ title: word + '生通知會這樣排', body: err || '只是預覽，沒存、沒記點，群組看不到。', html: r && r.notice ? '<div class="nt" tabindex="0">' + h(r.notice) + (r.notes ? '\n\n' + h(r.notes) : '') + '</div>' : '', no: '好' });
+                const card = r && r.card ? '<div class="nt fxw" tabindex="0">' + flexHtml(r.card) + '</div>' : '';
+                const text = r && r.notice ? '<div class="nt" tabindex="0">' + h(r.notice) + (r.notes && !(r.card && r.style === 'card') ? '\n\n' + h(r.notes) : '') + '</div>' : '';
+                ask({ title: word + '生通知會這樣排', body: err || '只是預覽，沒存、沒記點，群組看不到。' + (r && r.card ? (r.style === 'card' ? '這團選了表格卡片。' : '這團選了卡片加文字，會送兩則。') : ''), html: r && r.style === 'card' && card ? card : card + text, no: '好' });
             };
             if (!free.length) return;
             const btn = () => { const n = st.pick.length; $('mu').textContent = '幫 ' + n + ' 人報名' + word; $('ms').hidden = !n; };
@@ -625,11 +662,12 @@ const VIEW = {
             const d = data;
             head('所有開關', '點一下會先問你，最慢一分鐘後生效', 'happy', 'flag');
             const T = [['ai', 'AI 小幫手', g => g.ai], ['short', '喊缺人', g => g.short], ['dup', '撞卡提醒', g => g.dupSay]];
-            $('v').innerHTML = d.list.map((g, i) => '<h2>' + h(g.name) + '</h2><div class="tri">' + T.map(t => '<button type="button" role="switch" data-i="' + i + '" data-f="' + t[0] + '" aria-label="' + h(g.name) + '，' + t[1] + '" aria-checked="' + t[2](g) + '">' + t[1] + '<i></i><small>' + (t[2](g) ? '開著' : '關著') + '</small></button>').join('') + '</div>').join('') +
+            $('v').innerHTML = d.list.map((g, i) => '<h2>' + h(g.name) + '</h2><div class="tri">' + T.map(t => '<button type="button" role="switch" data-i="' + i + '" data-f="' + t[0] + '" aria-label="' + h(g.name) + '，' + t[1] + '" aria-checked="' + t[2](g) + '">' + t[1] + '<i></i><small>' + (t[2](g) ? '開著' : '關著') + '</small></button>').join('') + '</div><div class="mr"><span class="m"><b>通知的樣子</b></span><button class="btn sm" type="button" data-ns="' + i + '">' + STYLE_WORD[g.style || 'text'] + '</button></div>').join('') +
                 '<h2>私訊</h2><div>' + sw('dp', '撞卡時私訊我', d.dupPush, '同一張卡同一天排在兩團，球經私訊你是哪幾團') + '</div><a class="lk" href="#dmai">個人私訊 AI，' + (d.dm ? d.dm + ' 個人開著' : '都關著') + '</a>' +
                 '<h2>貼圖</h2><a class="lk" href="#stickers">哪些貼圖算 +1</a>' +
-                '<h2>這些是做什麼的</h2><p><b>AI 小幫手：</b>看不懂的話會請 AI 幫忙，也會聊天。</p><p><b>喊缺人：</b>有人 +1 或取消後差一位，球經就在回覆裡喊。</p><p><b>撞卡提醒：</b>同一張卡今天在別團也排了，就在那個群組說一聲。</p>';
+                '<h2>這些是做什麼的</h2><p><b>AI 小幫手：</b>看不懂的話會請 AI 幫忙，也會聊天。</p><p><b>喊缺人：</b>有人 +1 或取消後差一位，球經就在回覆裡喊。</p><p><b>撞卡提醒：</b>同一張卡今天在別團也排了，就在那個群組說一聲。</p><p><b>通知的樣子：</b>生通知要送文字、表格卡片，還是卡片加文字。卡片上的字不能長按複製。</p>';
             $('v').querySelectorAll('[data-f]').forEach(b => { b.onclick = () => FLIP[b.dataset.f](d.list[Number(b.dataset.i)]); });
+            $('v').querySelectorAll('[data-ns]').forEach(b => { const g = d.list[Number(b.dataset.ns)]; b.onclick = () => FLIP.style({ ...g, style: g.style || 'text' }); });
             $('dp').onclick = () => FLIP.push(d);
         },
     },
