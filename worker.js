@@ -1869,6 +1869,18 @@ function adminDeps() {
             if (t.gid === 'main') EXTRA_PLAYERS = await kvGetJson(raw, KV_EXTRA_PLAYERS, []).catch(() => []);
             return await noticePreview(raw, t.env, tmr);
         },
+        // 還沒生通知的日子：照現在報名的人預排給後台看（韋伶 12-27「為啥我後台還是沒看到不用按生通知就排好的名單」）。
+        // 跟這時候在群組打「生通知」同一套排法；整個 KV 包成只讀：不存通知、不記點、群組不發訊息
+        plan: async (env, g, tmr) => {
+            const raw = { ...env, BALL_KV: dryKV(env.BALL_KV) };
+            const t = await adminGroup(raw, g);
+            if (!t) return null;
+            if (t.gid === 'main') EXTRA_PLAYERS = await kvGetJson(raw, KV_EXTRA_PLAYERS, []).catch(() => []);
+            const sc = await buildScope(raw, t.env), cap = {};
+            await inScope({ ...sc, cap, preview: true, ...(tmr ? { today: addDays(taipeiToday(), 1), tmr: true } : {}) }, () => buildNotice(t.env));
+            if (!cap.slots) return null;
+            return { notice: { slots: cap.slots, head: cap.head || [], multiHead: cap.multiHead || [] }, over: (cap.overIds || []).map(cardOf), banned: (cap.banned || []).map(cardOf) };
+        },
         // 在那一團的範圍裡讀 LINE 配對清單（別團看不到丹尼斯的人，規則在 groupUserIds）
         lineMembers: async env => (await (await getLineMembers(env, null)).json()).members,
         dmPeople: adminDmPeople,
@@ -3045,6 +3057,7 @@ const HELP_TEXT = '我是可愛球經 🏸 我會這些：\n' +
     '• 想讓某張貼圖也算 +1：長按那張貼圖按「回覆」，打「算+1」；+2 的貼圖打「算+2」（取消打「取消貼圖」）\n' +
     '\n【排場地】\n' +
     '• 生通知（或排名單）：排好搶場地名單，18:30 自動排兩張可用的人頭卡，並自動設成禁用\n' +
+    '• 生過通知之後有人 +1、-1：我會直接排進名單，回覆裡列出每個時段是誰（這一步不記點；要完整通知再打「生通知」）\n' +
     '• 排到的時間不行：說「這時間我不行」「要更晚」或「7:30可以」，我幫你換（14:00 後換的，記得在時段前一小時打給場館改）\n' +
     '• 幫別人排時間：「Roger 改 20:00」「把富翔換到7:30」「20:00 Roger」「7點半 冠勳 友志」，還沒排進去的也可以直接排；一個時段最多 4 位（租兩面），單數的時段會從後面找人往前補，補不了我會提醒；一次改好幾個人可以用逗號或換行分開，例如「Roger 改 7:00，顯德 改 7:30」\n' +
     '• 直接貼改好的名單（時段＋卡號），我會照那份排\n' +
@@ -5883,7 +5896,7 @@ async function buildNotice(env, fresh = false) {
     const paired = pairUpFixed(slots, playerSlots, keepIds, newIds);
     const moves = slotChanges(starts, slots);
     const head = pair.map(p => p.id);
-    placeCapture({ slots, head, overflow: overflow.map(p => p.label), banned: skippedBanned.map(p => p.id), moves });
+    placeCapture({ slots, head, overflow: overflow.map(p => p.label), overIds: overflow.map(p => p.id), banned: skippedBanned.map(p => p.id), moves });
     await kvPutJson(env, noticeKey(today), { slots, head, pinned: (prev && prev.pinned) || [] });
     const notice = renderNotice(head, slots);
     const fillerNames = fillers.map(id => (players.find(p => p.id === id) || {}).label || id);
@@ -6144,7 +6157,7 @@ async function buildMultiHeadNotice(env, c) {
     const moves = slotChanges(starts, slots).filter(m => !placedHeads.some(x => x.id === m.id));
     const multiHead = placedHeads.map(p => p.id);
     const pinned = [...new Set([...multiHead, ...((prev && prev.pinned) || []).filter(id => placed.has(id))])];
-    placeCapture({ slots, head: [], overflow: overflow.map(p => p.label), banned: skippedBanned.map(p => p.id), moves });
+    placeCapture({ slots, head: [], multiHead, overflow: overflow.map(p => p.label), overIds: overflow.map(p => p.id), banned: skippedBanned.map(p => p.id), moves });
     await kvPutJson(env, noticeKey(today), { slots, head: [], multiHead, pinned });
     const notice = renderNotice([], slots);
 

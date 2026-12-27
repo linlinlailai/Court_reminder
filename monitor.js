@@ -491,10 +491,13 @@ function evOut(e, st, nick) {
 }
 
 // 一團一天：誰報名、排在哪、誰沒排到
-function dayView(gi, day, rows, d, cardDays = new Map()) {
+function dayView(gi, day, rows, d, cardDays = new Map(), plan = null) {
     const list = dedupe(rows.su.filter(r => r.gid === gi.gid && r.day === day), gi.members, d);
     const n = rows.nt.find(r => r.gid === gi.gid && r.day === day);
-    const j = n && n.j ? JSON.parse(n.j) : null;
+    const real = n && n.j ? JSON.parse(n.j) : null;
+    // 還沒生通知：照現在報名預排的（只給後台看，沒存）
+    const j = real || (plan ? slimNotice(plan.notice, d) : null), isPlan = !real && !!j;
+    if (isPlan) cardDays = new Map(); // 預排的不算撞卡
     const signed = new Set(list.map(r => r.card).filter(Boolean));
     const own = new Set(list.filter(r => r.via !== 'proxy').map(r => r.card).filter(Boolean));
     const banned = c => gi.bans.some(b => d.cardOf(b.playerId) === c && b.availDate > day && b.banDate !== day);
@@ -510,10 +513,28 @@ function dayView(gi, day, rows, d, cardDays = new Map()) {
         }
     }
     return {
-        n: list.length, noGame: !!(n && n.ng), noticeAt: j ? n.at || null : null, manual: !!(j && j.manual), slots,
+        n: list.length, noGame: !!(n && n.ng), noticeAt: real ? n.at || null : null, manual: !!(j && j.manual), slots, plan: isPlan ? 1 : 0,
         list: list.map(r => ({ key: r.card || uidKey(r.uid), name: r.card ? labelIn(gi, r.card, r.name, d) : r.name, at: r.at, by: r.via === 'proxy' ? r.who || '網站' : null, src: r.src, via: r.via, pair: r.card ? 1 : 0, id: r.card ? undefined : r.k.split(':').slice(2).join(':'), t: placed.get(r.card),
-            out: j && !placed.has(r.card) ? (!r.card ? (r.raw ? '名單上沒有這個名字' : '還沒配對') : banned(r.card) ? '卡片禁用中' : isHead(r.card) ? '別人幫人頭卡報的' : n.at && r.at > n.at ? '排完才報名' : '沒排到') : null })),
+            out: j && !placed.has(r.card) ? (!r.card ? (r.raw ? '名單上沒有這個名字' : '還沒配對') : banned(r.card) ? '卡片禁用中' : isHead(r.card) ? '別人幫人頭卡報的' : !isPlan && n && n.at && r.at > n.at ? '排完才報名' : '再約一場') : null })),
     };
+}
+
+// 有人報名、還沒生通知、不是不成團的日子：照現在報名預排一次給後台看（worker.js 的 plan，整個 KV 只讀）。
+// 同樣的報名 2 分鐘內不重算（每次算要讀一次報名清單）；算不出來或太慢就照舊顯示「還沒有生通知」
+const planCache = new Map();
+async function withPlan(env, d, gi, day, tmr, rows, x) {
+    if (x.slots.length || !x.n || x.noGame || !d.plan) return x;
+    const sig = JSON.stringify([x.list.map(r => [r.key, r.at]), gi.bans.length, gi.players.length]), k = gi.key + '|' + day;
+    let c = planCache.get(k);
+    if (!c || c.sig !== sig || Date.now() - c.at > 120e3) {
+        let v = null;
+        try { v = await Promise.race([d.plan(env, gi.key, tmr), new Promise(r => setTimeout(() => r(null), 8000))]); } catch (e) { v = null; }
+        c = { sig, at: Date.now(), v };
+        planCache.set(k, c);
+        if (planCache.size > 200) planCache.delete(planCache.keys().next().value);
+    }
+    if (!c.v) return x;
+    try { return dayView(gi, day, rows, d, new Map(), c.v); } catch (e) { return x; }
 }
 
 const VIEWS = {
@@ -523,12 +544,12 @@ const VIEWS = {
         const [rows, infos, ai] = await Promise.all([stub.days(null, [today, tmr]), Promise.all(live.map(g => groupInfo(env, d, g))), d.kvGetJson(env, 'line_ai_chats', {})]);
         const mainGid = await env.BALL_KV.get('line_main_group');
         const cardDays = new Map(); // 同一張卡同一天在兩團都排了
-        const out = infos.map(gi => {
+        const out = await Promise.all(infos.map(async gi => {
             const days = {};
-            for (const day of [today, tmr]) days[day] = dayView(gi, day, rows, d, cardDays);
+            for (const day of [today, tmr]) days[day] = await withPlan(env, d, gi, day, day === tmr, rows, dayView(gi, day, rows, d, cardDays));
             const last = rows.last.find(x => x.gid === gi.gid);
             return { key: gi.key, name: gi.name, links: d.linksOf(gi.key), ai: !!ai[gi.gid === 'main' ? mainGid : gi.gid], short: gi.short, unpaired: gi.unknown.length, last: last ? last.at : null, players: gi.players.length, days };
-        });
+        }));
         const dup = [...cardDays].filter(([, s]) => s.size > 1).map(([k, s]) => ({ day: k.slice(0, 10), card: k.slice(10), g: [...s], name: labelIn(infos.find(gi => gi.byCard.has(k.slice(10))), k.slice(10), '', d) }));
         return { now: Date.now(), today, tmr, need: 4, groups: out, left: st.groups.filter(g => g.left).map(g => ({ key: g.key, name: g.name, at: Date.parse(g.left) })), dup, born: st.born, synced: st.synced, stale: !!st.stale };
     },
@@ -541,7 +562,7 @@ const VIEWS = {
         const [rows, gi, ai, mainGid] = await Promise.all([stub.days(null, [today, tmr]), groupInfo(env, d, g, true), d.kvGetJson(env, 'line_ai_chats', {}), env.BALL_KV.get('line_main_group')]);
         const ban = new Map(gi.bans.filter(b => b.availDate > today).map(b => [d.cardOf(b.playerId), b.availDate]));
         return { ...base, group: { key: g.key, name: gi.name, line: g.line && g.line !== gi.name ? g.line : undefined, ai: !!ai[g.gid === 'main' ? mainGid : g.gid], short: gi.short, dupSay: gi.dupSay, unpaired: gi.unknown.length, times: gi.times, bd: gi.banDays,
-            bans: [...new Map(gi.bans.filter(b => b.availDate > today).sort((a, b) => (a.availDate < b.availDate ? -1 : 1)).map(b => [d.cardOf(b.playerId), b])).entries()].map(([c, b]) => ({ c, n: labelIn(gi, c, d.shortName(b.playerLabel || ''), d), from: b.banDate, to: b.availDate, auto: b.source === 'notice' ? 1 : 0 })), days: { [today]: dayView(gi, today, rows, d), [tmr]: dayView(gi, tmr, rows, d) },
+            bans: [...new Map(gi.bans.filter(b => b.availDate > today).sort((a, b) => (a.availDate < b.availDate ? -1 : 1)).map(b => [d.cardOf(b.playerId), b])).entries()].map(([c, b]) => ({ c, n: labelIn(gi, c, d.shortName(b.playerLabel || ''), d), from: b.banDate, to: b.availDate, auto: b.source === 'notice' ? 1 : 0 })), days: { [today]: await withPlan(env, d, gi, today, false, rows, dayView(gi, today, rows, d)), [tmr]: await withPlan(env, d, gi, tmr, true, rows, dayView(gi, tmr, rows, d)) },
             players: gi.players.map(p => ({ c: d.cardOf(p.id), n: d.shortName(p.label), q: [p.label, (p.nicks || []).join(' '), String(p.id).slice(7).replace(/\d+$/, '')].join(' '), h: p.headCard ? 1 : 0, b: ban.get(d.cardOf(p.id)) })) } };
     },
     // 所有開關：每一團一列
