@@ -875,6 +875,8 @@ function rosterLine(r) {
         'odd-format': '網站的名單有球經看不懂的寫法，所以沒有複製。球經先用網站的。', nothing: '網站和 Cloudflare 的名單現在都讀不到，球經會認不得人。' }[r.state] || '現在看不出來，按「更新」再試一次。';
 }
 const PLACE = { roster: '球員名單', line: '處理 LINE 訊息', reply: '回覆 LINE', web: '網站', ai: 'AI', login: '後台登入', monitor: '後台紀錄' };
+// 生通知那一則從收到訊息到送出回覆花幾秒（worker 記在 d.ms）
+const took = x => (x && x.ms && x.ms.sent ? '，回覆花 ' + (x.ms.sent / 1000).toFixed(1) + ' 秒' : '');
 const KINDS = { up: ['plus', 'proxy'], off: ['minus', 'pminus', 'gone'], move: ['move'], notice: ['notice', 'renotice', 'sched'], ban: ['ban', 'unban'], game: ['nogame', 'regame', 'clear', 'restore', 'addp'], set: ['set', 'backup'] };
 const KI = { plus: 'plus', proxy: 'plus', minus: 'minus', pminus: 'minus', gone: 'minus', move: 'move', nogame: 'no', clear: 'no', regame: 'ok', restore: 'ok', ban: 'dot', unban: 'ok', addp: 'plus', set: 'set' };
 function evRow(e, showG) {
@@ -885,7 +887,7 @@ function evRow(e, showG) {
         : (x.moves || []).map(m => h(m.n) + ' ' + h(m.from) + ' 換到 ' + h(m.to)).concat((x.put || []).filter(m => e.act === 'move' && m.to).map(m => h(m.n) + ' 排進 ' + h(m.to))).join('，');
     const T = {
         plus: ['ok', '報名', me || w], proxy: ['ok', '報名', w + ' 幫 ' + me + ' 報'], minus: ['no', '取消', me || w], pminus: ['no', '取消', x.src === 'schedule' ? me + '，' + w + ' 貼的新名單沒有他' : w + ' 幫 ' + me + ' 取消'],
-        gone: ['no', '取消', me + '，幾點取消的不確定'], move: ['mid', '改時間', w + '：' + mv], notice: ['', '生通知', w + '，排了 ' + x.n + ' 位' + (mv ? '。' + mv : '')], renotice: ['', '重新生', w + '，重排 ' + x.n + ' 位'],
+        gone: ['no', '取消', me + '，幾點取消的不確定'], move: ['mid', '改時間', w + '：' + mv], notice: ['', '生通知', w + '，排了 ' + x.n + ' 位' + (mv ? '。' + mv : '') + took(x)], renotice: ['', '重新生', w + '，重排 ' + x.n + ' 位' + took(x)],
         sched: ['', '貼名單', w + '，' + (x.n || (x.list || []).length) + ' 位'], nogame: ['no', '不成團', w + ' 說的'], regame: ['ok', '恢復成團', w + ' 說的'], clear: ['no', '清空', w + ' 清掉 ' + names(x.list)], restore: ['ok', '復原', w + ' 放回 ' + names(x.list)],
         ban: ['mid', '記點', names(x.list) + (x.list && x.list[0] && x.list[0].avail ? '，' + md(x.list[0].avail) + ' 可再用' : '') + (x.auto ? '（自動）' : '')], unban: ['', '取消記點', names(x.list)], addp: ['', '加球員', w + ' 加了 ' + me], set: ['', '改設定', w + ' ' + h(x.t)], backup: ['', '備份', w + ' 做了一份備份'],
     }[e.act] || ['', e.act, w];
