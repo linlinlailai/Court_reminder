@@ -21,12 +21,12 @@ const leaves=[];for(const e of all){const s=S(e),r=e.getBoundingClientRect();if(
 }
 for(let i=0;i<leaves.length;i++)for(let j=i+1;j<leaves.length&&j<i+60;j++){const[a,p]=leaves[i],[b,q]=leaves[j];if(a===b||a.contains(b)||b.contains(a))continue;const x=Math.min(p.right,q.right)-Math.max(p.left,q.left),y=Math.min(p.bottom,q.bottom)-Math.max(p.top,q.top);if(x>3&&y>6){const fx=e=>{for(let z=e;z;z=z.parentElement){if(/fixed|sticky/.test(S(z).position))return z}return null};if(fx(a)!==fx(b))continue;out.push(['OVERLAP',name(a)+'×'+name(b),Math.round(x)+'x'+Math.round(y)])}}
 return out};
-window.ZOOM=(win,k)=>{if(k===1)return;const L=[...win.document.querySelectorAll('body,body *')].filter(e=>!e.closest('svg'));const f=L.map(e=>parseFloat(win.getComputedStyle(e).fontSize));L.forEach((e,i)=>{if(!e.dataset.z){e.dataset.z=1;e.style.fontSize=f[i]*k+'px'}})};
+window.ZOOM=(win,k)=>{if(k===1)return;if(k>=1.12)win.document.documentElement.classList.add('big');const L=[...win.document.querySelectorAll('body,body *')].filter(e=>!e.closest('svg')&&!e.closest('.scoreboard-display'));const f=L.map(e=>parseFloat(win.getComputedStyle(e).fontSize));L.forEach((e,i)=>{if(!e.dataset.z){e.dataset.z=1;e.style.fontSize=f[i]*k+'px'}});const sb=win.document.querySelector('.scoreboard-display');if(sb){sb.style.fontSize='';const z=win.document.createElement('style');z.textContent='body .scoreboard-display.scoreboard-display.scoreboard-display.scoreboard-display{font-size:'+parseFloat(win.getComputedStyle(sb).fontSize)*k+'px}';win.document.head.append(z)}if(win.fitScore)try{win.fitScore()}catch(e){}};
 const W=ms=>new Promise(r=>setTimeout(r,ms));window.W=W;
 window.STATES={
 site:{gen:async w=>{w.showTab('generator')},
  genopen:async w=>{w.showTab('generator');w.toggleBench();w.toggleBanBlock()},
- genend:async w=>{w.showTab('generator');w.toggleBench();w.toggleBanBlock();w.showSuccessMessage('已複製！人頭卡「阿一」記點了，1/5 可以再用');await W(200);w.scrollTo(0,1e6)},
+ genend:async w=>{w.showTab('generator');w.toggleBench();w.toggleBanBlock();w.showSuccessMessage('已複製！人頭卡「阿一」記點了，1/5 可以再用');await W(200);(w.document.getElementById('sc')||w).scrollTo(0,1e6)},
  member:async w=>{w.showTab('membership');const s=w.document.getElementById('memberSelect');s.selectedIndex=4;w.onPlayerSelect();await w.loadCaptcha();await W(500);w.document.getElementById('captchaInput').value='aB3x';w.document.getElementById('memberBirthday').value='15';w.document.getElementById('memberPhone').value='168';w.queryMembership();await W(500)},
  tac:async w=>{w.showTab('tactical');await W(300)},tacdraw:async w=>{w.showTab('tactical');w.toggleDrawMode();await W(300)},
  tacfs:async w=>{w.showTab('tactical');w.toggleTacticalFullscreen(true);await W(300)},tacfsdraw:async w=>{w.showTab('tactical');w.toggleTacticalFullscreen(true);w.toggleDrawMode();await W(300)},
