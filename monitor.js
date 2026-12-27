@@ -521,8 +521,9 @@ function dayView(gi, day, rows, d, cardDays = new Map(), plan = null) {
             // 搶場打勾：今天的名單才有；一個時段兩位一面，好幾面各自打勾
             const gl = !isPlan && day === dayOf(Date.now()) && gi.grab ? gi.grab[t] || [] : [], need = Math.max(1, Math.floor(all[t].length / 2));
             const gc = [...new Set(gl.map((x, i) => x.court || (i ? '' : (j.courts || {})[t])).filter(Boolean))];
-            // 跟群組裡同一種寫法（韋伶 12-27「感覺好像括號 誰誰搶到即可」）：「D（小華搶到）、A（阿杰搶到），還差一面」
-            const gline = gl.map((x, i) => (x.court || (i ? '' : (j.courts || {})[t]) || (i ? '第' + ('一二三四五六七八九十'[i] || i + 1) + '面' : '')) + '（' + x.by + '搶到）').join('、') + (gl.length && gl.length < need ? '，還差' + (['', '一', '兩', '三', '四', '五'][need - gl.length] || need - gl.length) + '面' : '');
+            // 時間下面只寫搶到哪一面（韋伶 12-27「用打勾表示搶到 不要再標後面誰搶到 會很亂」）：「D」「A、B」「A，差一面」；誰按的看時間軸
+            const gn = gl.map((x, i) => x.court || (i ? '' : (j.courts || {})[t]) || '').filter(Boolean);
+            const gline = (gn.length ? [...new Set(gn)].join('、') : '搶到') + (gl.length && gl.length < need ? '，差' + (['', '一', '兩', '三', '四', '五'][need - gl.length] || need - gl.length) + '面' : '');
             slots.push({ t, court: gc.length ? gc.join('、') : (j.courts || {})[t] || '', p: all[t], ...(gl.length ? { g: { by: gl.map(x => x.by), n: gl.length, need, line: gline } } : {}) });
         }
     }

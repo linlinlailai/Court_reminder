@@ -68,7 +68,7 @@ nav a[aria-current] svg{background:var(--top);color:var(--ont)}
 .ring span{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;font-size:13px;color:var(--dim);line-height:1.15;text-align:center}
 .ring b{font-size:30px;line-height:1;color:var(--ink);font-weight:800}
 .st{display:inline-flex;align-items:center;gap:5px;font-weight:800;font-size:15px;border-radius:16px;padding:4px 12px 4px 8px;background:var(--soft);color:var(--dim)}
-.st svg,.k svg{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:3;stroke-linecap:round;stroke-linejoin:round}
+.st svg,.k svg,.sl time small svg{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:3;stroke-linecap:round;stroke-linejoin:round}
 .st.ok,.k.ok{color:var(--good);background:var(--goodb)}.st.no,.k.no{color:var(--bad);background:var(--badb)}.st.mid,.k.mid{color:var(--warn);background:var(--warnb)}
 .court{background:var(--mint);color:var(--onmint);padding:8px;border-radius:20px}
 .court div.in{border:2px solid var(--net);border-radius:14px;overflow:hidden}
@@ -76,6 +76,9 @@ nav a[aria-current] svg{background:var(--top);color:var(--ont)}
 .sl:first-child{border-top:0}
 .sl time{padding:12px 0 8px 10px;font-weight:800;font-variant-numeric:tabular-nums;background:var(--mint2)}
 .sl time small{display:block;font-weight:600;font-size:13px}
+.sl time small.g{display:flex;align-items:flex-start;gap:3px;font-weight:800;font-size:14px;line-height:1.3;padding-right:4px}
+.sl time small.g svg{width:15px;height:15px;margin-top:2px}
+.sl time small.gm{font-size:13px;font-weight:700;white-space:nowrap}
 .sl .ps{display:grid;grid-template-columns:1fr 1fr;border-left:2px solid var(--net);gap:4px;padding:4px}
 .sl a{color:var(--ink);background:var(--card);border-radius:12px;text-decoration:none;padding:9px 10px;min-height:44px;overflow-wrap:anywhere;font-weight:600;line-height:1.35}
 .sl a small{display:block;font-size:13px;font-weight:600;color:var(--warn);line-height:1.3}
@@ -474,7 +477,7 @@ const FLIP = {
     ai: g => ask({ title: (g.ai ? '關掉' : '打開') + g.name + '的 AI？', body: g.ai ? '關掉後，球經只認固定的說法，也不聊天。' : '打開後，看不懂的話會請 AI 幫忙，也會聊天，會用到每天的 AI 額度。', yes: g.ai ? '關掉' : '打開', run: () => post({ act: 'ai', g: g.key, on: !g.ai }) }),
     short: g => ask({ title: (g.short ? '關掉' : '打開') + g.name + '的喊缺人？', body: g.short ? '關掉後，差一位時球經不會喊。' : '報名 3 人時喊缺一就成團；5、7 人這種單數時，喊再一位可以湊滿一個時段。別人幫人頭卡報的不算人，不成團的日子不喊。', yes: g.short ? '關掉' : '打開', run: () => post({ act: 'short', g: g.key, on: !g.short }) }),
     dup: g => ask({ title: (g.dupSay ? '關掉' : '打開') + g.name + '的撞卡提醒？', body: g.dupSay ? '關掉後，同一張卡在別團也排了，球經不會在這個群組說。要不要私訊你，在「所有開關」另外切。' : '打開後，同一張卡今天在別團也排了，球經會在這個群組說一聲，不會說是哪一團。', yes: g.dupSay ? '關掉' : '打開', run: () => post({ act: 'dupsay', g: g.key, on: !g.dupSay }) }),
-    grab: g => ask({ title: (g.grab ? '關掉' : '打開') + g.name + '的搶場打勾？', body: g.grab ? '關掉後，通知卡片不放「按我回報搶到了」按鈕，打「730a」照舊不回。已經打的勾還留在這裡看得到。' : '打開後，通知卡片每個時段有「按我回報搶到了」按鈕，直接打「730a」也算，球經在群組回最新的打勾狀況。只算今天的名單，不會報名、記點或改排人。', yes: g.grab ? '關掉' : '打開', run: () => post({ act: 'grab', g: g.key, on: !g.grab }) }),
+    grab: g => ask({ title: (g.grab ? '關掉' : '打開') + g.name + '的搶場打勾？', body: g.grab ? '關掉後，通知卡片不放場地按鈕，打「730a」照舊不回。已經打的勾還留在這裡看得到。' : '打開後，通知卡片每個時段下面有 A B C D 按鈕，搶到哪一面就按哪一面，或直接打「700d」，效果一樣，球經在群組回最新的打勾狀況。只算今天的名單，不會報名、記點或改排人。', yes: g.grab ? '關掉' : '打開', run: () => post({ act: 'grab', g: g.key, on: !g.grab }) }),
     style: g => {
         ask({ title: g.name + '的通知要長怎樣？', body: '生通知、生明天通知、重新生通知、改時間後回的整份通知都照這個。+1、-1 的簡短回覆還是文字。\n卡片上的字在 LINE 裡不能長按複製，要貼卡號的話選「卡片加文字」。', html: '<div class="ts">' + ['text', 'card', 'both'].map(v => '<button class="btn' + (v === g.style ? ' go' : '') + '" type="button" data-v="' + v + '"' + (v === g.style ? ' disabled' : '') + '>' + STYLE_WORD[v] + '</button>').join('') + '</div>', no: '不改' });
         $('dx').querySelectorAll('[data-v]').forEach(b => { b.onclick = async () => {
@@ -504,7 +507,7 @@ const VIEW = {
                 const s = x.noGame ? ['no', '不成團'] : x.n >= d.need ? ['ok', '成團'] : x.n ? ['mid', '還差 ' + (d.need - x.n) + ' 人'] : ['', '還沒有人'];
                 o += '<section class="g card"><div class="gh">' + ring(x.n / d.need, x.n, '人', { cut: d.need, color: x.noGame ? 'var(--s0)' : x.n >= d.need ? 'var(--s5)' : 'var(--s1)' }) + '<div><h2>' + h(g.name) + '</h2><span class="st ' + s[0] + '">' + ico(s[0] || 'nap') + s[1] + '</span></div></div>';
                 if (x.slots.length) {
-                    o += '<div class="court"><div class="in">' + x.slots.map(sl => '<div class="sl"><time>' + h(sl.t) + (sl.court && !sl.g ? '<small>場地 ' + h(sl.court) + '</small>' : '') + (sl.g ? '<small>' + ico('ok') + h(sl.g.line || ('搶到 ' + sl.g.n + '/' + sl.g.need + ' 面，' + sl.g.by.join('、'))) + '</small>' : '') + '</time><div class="ps">' +
+                    o += '<div class="court"><div class="in">' + x.slots.map(sl => '<div class="sl"><time>' + h(sl.t) + (sl.court && !sl.g ? '<small>場地 ' + h(sl.court) + '</small>' : '') + (sl.g ? '<small class="g" aria-label="搶到 ' + h(sl.g.line) + '">' + ico('ok') + '<span>' + h(sl.g.line.split('，')[0]) + '</span></small>' + (sl.g.line.includes('，') ? '<small class="gm">' + h(sl.g.line.split('，').slice(1).join('，')) + '</small>' : '') : '') + '</time><div class="ps">' +
                         sl.p.map(p => '<a href="#p-' + h(p.c) + '"' + (p.x ? ' class="x"' : '') + '>' + h(p.n) + (p.h ? '<small>' + (x.plan ? '人頭卡，還沒記點' : '人頭卡') + '</small>' : p.x ? '<small>已經取消</small>' : p.pin ? '<small>說好這個時間</small>' : '') + '</a>').join('') + '</div></div>').join('') + '</div></div>' +
                         (x.plan ? '<p class="sub"><span class="st mid">' + ico('mid') + '預排，還沒生通知</span> 照現在報名的人排給你看，還沒存。群組打「生' + (st.day ? '明天' : '') + '通知」才會存下來' + (st.day ? '' : '，人頭卡也才會記點') + '。' + (x.slots.some(sl => sl.p.some(p => p.pin)) ? '標「說好這個時間」的人是還沒生通知就改過時間的，生通知時照這個時間排。' : '') + '</p>'
                             : '<p class="sub">' + (x.manual ? '有人貼的名單' : '生通知排的') + (x.noticeAt ? '，' + hm(x.noticeAt) + ' 更新' : '') + '，之後有人 +1 或取消，球經會直接排進來。</p>');
@@ -544,7 +547,7 @@ const VIEW = {
             if (!st.day) o += '<h2>今天成不成團</h2><p class="sub">' + (x.noGame ? '現在標成不成團，人頭卡今天不記點。' : '人不夠就標不成團，人頭卡今天就不記點。') + '</p><button class="btn' + (x.noGame ? ' go' : '') + '" type="button" id="ng" style="width:100%">' + (x.noGame ? '恢復成團' : '今天不成團') + '</button>';
             o += '<a class="lk" href="#l-' + h(g.key) + '">LINE 配對' + (g.unpaired ? '，' + g.unpaired + ' 個還沒配' : '') + '</a>';
             o += '<a class="lk" href="#r-' + h(g.key) + '">球員名單：加人、改綽號、改卡號</a>';
-            o += '<h2>這一團的開關</h2><div>' + sw('ma', 'AI 小幫手', g.ai, '看不懂的話會請 AI 幫忙，也會聊天') + sw('mh', '喊缺人', g.short, '有人 +1 或取消後差一位，球經就在回覆裡喊，例如「缺一就成團」') + sw('mz', '撞卡提醒', g.dupSay, '同一張卡今天在別團也排了，就在這個群組說一聲') + sw('mg', '搶場打勾', g.grab, '通知卡片每個時段有「按我回報搶到了」按鈕，直接打「730c」也算，球經回最新的打勾狀況') +
+            o += '<h2>這一團的開關</h2><div>' + sw('ma', 'AI 小幫手', g.ai, '看不懂的話會請 AI 幫忙，也會聊天') + sw('mh', '喊缺人', g.short, '有人 +1 或取消後差一位，球經就在回覆裡喊，例如「缺一就成團」') + sw('mz', '撞卡提醒', g.dupSay, '同一張卡今天在別團也排了，就在這個群組說一聲') + sw('mg', '搶場打勾', g.grab, '通知卡片每個時段下面有 A B C D 按鈕，搶到哪一面按哪一面，或直接打「700d」，球經回最新的打勾狀況') +
                 '<div class="mr"><span class="m"><b>通知的樣子</b><small>' + (g.style === 'text' ? '文字，跟以前一樣' : g.style === 'card' ? '表格卡片（卡號不能長按複製）' : '表格卡片，再附一則文字') + '</small></span><button class="btn" type="button" id="mn">' + STYLE_WORD[g.style || 'text'] + '</button></div></div>' +
                 '<p class="sub">在這裡改的不會在群組發訊息。</p>';
             if (g.line) o += '<h2>球團名字</h2><p>LINE 群組現在叫「' + h(g.line) + '」，這裡用的是「' + h(g.name) + '」，所以不會自動換。</p><button class="btn" type="button" id="ln" style="width:100%">改用 LINE 的名字</button>';
@@ -675,7 +678,7 @@ const VIEW = {
             $('v').innerHTML = d.list.map((g, i) => '<h2>' + h(g.name) + '</h2><div class="tri">' + T.map(t => '<button type="button" role="switch" data-i="' + i + '" data-f="' + t[0] + '" aria-label="' + h(g.name) + '，' + t[1] + '" aria-checked="' + t[2](g) + '">' + t[1] + '<i></i><small>' + (t[2](g) ? '開著' : '關著') + '</small></button>').join('') + '</div><div class="mr"><span class="m"><b>通知的樣子</b></span><button class="btn sm" type="button" data-ns="' + i + '">' + STYLE_WORD[g.style || 'text'] + '</button></div>').join('') +
                 '<h2>私訊</h2><div>' + sw('dp', '撞卡時私訊我', d.dupPush, '同一張卡同一天排在兩團，球經私訊你是哪幾團') + '</div><a class="lk" href="#dmai">個人私訊 AI，' + (d.dm ? d.dm + ' 個人開著' : '都關著') + '</a>' +
                 '<h2>貼圖</h2><a class="lk" href="#stickers">哪些貼圖算 +1</a>' +
-                '<h2>這些是做什麼的</h2><p><b>AI 小幫手：</b>看不懂的話會請 AI 幫忙，也會聊天。</p><p><b>喊缺人：</b>有人 +1 或取消後差一位，球經就在回覆裡喊。</p><p><b>撞卡提醒：</b>同一張卡今天在別團也排了，就在那個群組說一聲。</p><p><b>搶場打勾：</b>通知卡片每個時段有「按我回報搶到了」按鈕，搶到的人按一下或直接打「730c」，球經回哪些時段搶到了、還差哪些。</p><p><b>通知的樣子：</b>生通知要送文字、表格卡片，還是卡片加文字。卡片上的字不能長按複製。</p>';
+                '<h2>這些是做什麼的</h2><p><b>AI 小幫手：</b>看不懂的話會請 AI 幫忙，也會聊天。</p><p><b>喊缺人：</b>有人 +1 或取消後差一位，球經就在回覆裡喊。</p><p><b>撞卡提醒：</b>同一張卡今天在別團也排了，就在那個群組說一聲。</p><p><b>搶場打勾：</b>通知卡片每個時段下面有 A B C D 按鈕，搶到哪一面就按哪一面，或直接打「700d」，效果一樣。球經回哪些時段搶到了、還差哪些；搶到的時段只打勾，不寫誰搶到，誰按的看時間軸。</p><p><b>通知的樣子：</b>生通知要送文字、表格卡片，還是卡片加文字。卡片上的字不能長按複製。</p>';
             $('v').querySelectorAll('[data-f]').forEach(b => { b.onclick = () => FLIP[b.dataset.f](d.list[Number(b.dataset.i)]); });
             $('v').querySelectorAll('[data-ns]').forEach(b => { const g = d.list[Number(b.dataset.ns)]; b.onclick = () => FLIP.style({ ...g, style: g.style || 'text' }); });
             $('dp').onclick = () => FLIP.push(d);
