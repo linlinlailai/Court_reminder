@@ -3169,22 +3169,25 @@ async function aiContext(env, text, userId = null, dm = false) {
     const today = taipeiToday();
     const wd = '日一二三四五六'[new Date(today + 'T00:00:00Z').getUTCDay()];
     const lines = [`今天是 ${today}（週${wd}），現在台北時間 ${new Date(Date.now() + 8 * 3600e3).toISOString().slice(11, 16)}`];
+    // 天氣跟其他資料互不相關：先一起開始查（韋伶 12-27：難的問題想很久，先把等資料的時間省下來）
+    const wantWeather = /(天氣|下雨|會不會雨|雨|氣溫|溫度|幾度|冷不冷|熱不熱|好冷|好熱|颱風|帶傘)/.test(text);
+    const weatherP = wantWeather ? weatherSummary() : null;
     try {
-        const players = await loadSitePlayers();
+        const [players, signups, tmr, notice, noGame, banList] = await Promise.all([
+            loadSitePlayers(), loadSignups(env, today), loadSignups(env, addDays(today, 1)),
+            kvGetJson(env, noticeKey(today), null), kvGetJson(env, noGameKey(today), null), loadBanRecords(env),
+        ]);
         const nameOf = id => shortName((players.find(p => cardOf(p.id) === cardOf(id)) || {}).label || id);
-        const signups = await loadSignups(env, today);
         lines.push(`今天報名 ${signups.length} 人：${signups.map(s => s.label ? shortName(s.label) : (s.rawName || s.displayName || '未知')).join('、') || '還沒有人'}`);
-        const tmr = await loadSignups(env, addDays(today, 1));
         if (tmr.length) lines.push(`明天已報名 ${tmr.length} 人：${tmr.map(s => s.label ? shortName(s.label) : (s.rawName || '未知')).join('、')}`);
-        const notice = await kvGetJson(env, noticeKey(today), null);
         if (notice) {
             const parts = [];
             if ((notice.head || []).length) parts.push(`${cfg().headCardSlot} 人頭卡 ${notice.head.map(nameOf).join('、')}`);
             for (const t of Object.keys(notice.slots || {}).sort()) if (notice.slots[t].length) parts.push(`${t} ${notice.slots[t].map(nameOf).join('、')}`);
             lines.push(`今天排好的時段：${parts.join('；')}`);
         } else lines.push('今天還沒生通知（還沒排時段）');
-        if (await kvGetJson(env, noGameKey(today), null)) lines.push('今天有人說不成團');
-        const bans = (await loadBanRecords(env)).filter(r => r.availDate > today && r.banDate <= today);
+        if (noGame) lines.push('今天有人說不成團');
+        const bans = banList.filter(r => r.availDate > today && r.banDate <= today);
         if (bans.length) lines.push(`禁用中：${bans.map(r => `${nameOf(r.playerId)}（${fmtMD(r.availDate)}可用）`).join('、')}`);
     } catch (e) { /* 資料讀不到就少給一點 */ }
     const admin = await adminName();
@@ -3200,8 +3203,8 @@ async function aiContext(env, text, userId = null, dm = false) {
             lines.push(`AI 用量只有${admin}能看，問的人不是她，就說要問${admin}`);
         }
     }
-    if (/(天氣|下雨|會不會雨|雨|氣溫|溫度|幾度|冷不冷|熱不熱|好冷|好熱|颱風|帶傘)/.test(text)) {
-        const w = await weatherSummary();
+    if (weatherP) {
+        const w = await weatherP;
         if (w) lines.push(w);
     }
     return lines.join('\n');
@@ -3209,10 +3212,12 @@ async function aiContext(env, text, userId = null, dm = false) {
 
 // 竹北（台元）天氣，Open-Meteo 免金鑰；查不到就不給
 const WEATHER_CODE = { 0: '晴', 1: '大致晴', 2: '多雲', 3: '陰', 45: '有霧', 48: '有霧', 51: '毛毛雨', 53: '毛毛雨', 55: '毛毛雨', 61: '小雨', 63: '下雨', 65: '大雨', 80: '陣雨', 81: '陣雨', 82: '大陣雨', 95: '雷雨', 96: '雷雨', 99: '雷雨' };
+const WEATHER_WAIT_MS = 2500;
 async function weatherSummary() {
     try {
         const url = 'https://api.open-meteo.com/v1/forecast?latitude=24.84&longitude=121.01&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max&hourly=temperature_2m,precipitation_probability&timezone=Asia%2FTaipei&forecast_days=2';
-        const resp = await fetch(url, { cf: { cacheTtl: 900 } });
+        // 天氣站慢的時候最多等 2.5 秒，不要吃掉 AI 想的時間
+        const resp = await fetch(url, { cf: { cacheTtl: 900 }, signal: AbortSignal.timeout(WEATHER_WAIT_MS) });
         if (!resp.ok) return null;
         const d = await resp.json();
         const day = i => `${i ? '明天' : '今天'}${WEATHER_CODE[d.daily.weather_code[i]] || ''}，${Math.round(d.daily.temperature_2m_min[i])}～${Math.round(d.daily.temperature_2m_max[i])}°C，降雨機率 ${d.daily.precipitation_probability_max[i]}%`;
@@ -3577,6 +3582,8 @@ async function aiChat(env, event, text, opts = {}) {
     try {
         const src = event.source || {};
         const gid = src.groupId || src.roomId;
+        // 私訊：先讓 LINE 顯示「正在輸入…」的動畫，等 AI 想的時候知道球經在忙（群組 LINE 不支援）
+        if (!gid && src.userId) showTyping(env, src.userId);
         // 對話、記憶、名字、今天的資料互不相關：一起查，不要一個等一個
         const [ctx, mem, who, today] = await Promise.all([
             aiChatContext(env, event).catch(() => ({ recent: [], quote: null, group: false })),
@@ -3602,7 +3609,7 @@ async function aiChat(env, event, text, opts = {}) {
         else if (c && AI_FAKE_MEMORY_RE.test(c)) c = AI_CANT_REMEMBER_TEXT;
         if (!c) return null;
         // 群組裡 AI 有時會學對話的格式在前面加「你（球經）：」，拿掉
-        c = c.replace(/^(?:你（球經）|球經|可愛球經)\s*[:：]\s*/, '').slice(0, 300);
+        c = cutAtSentence(c.replace(/^(?:你（球經）|球經|可愛球經)\s*[:：]\s*/, ''), 300);
         return c;
     } catch (e) {
         console.log('ai chat failed', e && e.message);
@@ -3825,6 +3832,30 @@ async function aiMemoryEdit(rawEnv, userId, n, text, all = null) {
     await kvPutJson(rawEnv, e.key, list);
     const after = next.kind === 'call' ? `要叫「${next.v}」` : next.kind === 'nocall' ? `不要叫「${next.v}」` : next.t;
     return `好，第 ${n} 條改好了 ✍️（${e.where}）\n原本：${e.text}\n現在：${after}`;
+}
+
+// LINE 私訊的「正在輸入…」動畫：球經回話（或過了 loadingSeconds）就自己消失；不算訊息額度。
+// 不等它（送不出去也不影響回覆）；群組、多人聊天 LINE 不支援
+function showTyping(env, userId, seconds = 20) {
+    if (!env.LINE_CHANNEL_ACCESS_TOKEN || !userId) return;
+    fetch('https://api.line.me/v2/bot/chat/loading/start', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${env.LINE_CHANNEL_ACCESS_TOKEN}` },
+        body: JSON.stringify({ chatId: userId, loadingSeconds: seconds }),
+    }).catch(() => {});
+}
+
+// 難的問題回得長，超過字數（或模型寫到一半被字數上限切斷）時，切在最後一個句子結束的地方，不要斷在半句
+const SENTENCE_END_RE = /[。！？!?～~…\n]|[\p{Extended_Pictographic}]/u;
+function cutAtSentence(c, max) {
+    c = String(c || '').trim();
+    const ends = t => SENTENCE_END_RE.test(t.slice(-1)) || /[)）」』"”.]$/.test(t);
+    if (c.length <= max && (c.length < 120 || ends(c))) return c;
+    const t = [...c].slice(0, max).join('');
+    for (let i = t.length - 1; i >= Math.floor(t.length / 3); i--) {
+        if (SENTENCE_END_RE.test(t[i]) || (t[i] === '.' && /\s/.test(t[i + 1] || ''))) return t.slice(0, i + 1).trim();
+    }
+    return t.trim() + '…';
 }
 
 // 各家模型回來的格式不一樣：Workers AI 的 response、OpenAI 的 choices、Responses API 的 output
