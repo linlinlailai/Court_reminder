@@ -4641,7 +4641,13 @@ async function aiFallback(env, event, text) {
     const msg = event.message;
     const reply = await handleLineEventCore(env, { ...event, message: { ...msg, id: msg.id ? `${msg.id}_ai` : msg.id, text: canon } });
     const lead = `🤖 我理解成「${canon.replace(/\n/g, '，')}」`;
-    if (!reply) return `${lead}，但沒辦到（可能名字對不到），請用指令再打一次`;
+    if (!reply) {
+        // 有名字卻沒辦到：直接說哪個名字名單上找不到（韋伶 12-27：她打的就是指令，「請用指令再打一次」會讓人困惑）
+        const names = (Array.isArray(intent && intent.names) ? intent.names : []).map(n => String(n).trim()).filter(n => n && n !== '我');
+        let miss = [];
+        if (names.length) { const players = await loadSitePlayers().catch(() => []); miss = names.filter(n => !findPlayersByName(n, players || [], null).matches.length); }
+        return miss.length ? `${lead}，但名單上找不到「${miss.join('」「')}」` : `${lead}，但沒辦到`;
+    }
     return Array.isArray(reply) ? [`${lead}\n${reply[0]}`, ...reply.slice(1)] : `${lead}\n${reply}`;
 }
 
@@ -5026,8 +5032,13 @@ function findPlayersByName(raw, players, py) {
     return { matches, bySound: matches.length > 0 };
 }
 
+// 卡號後面的全名：跟 idParts() 同一套切法（末三碼從後面去掉），名字裡的數字留著（韋伶 12-27「Test2改2000」對不到 Test2）
+function idName(id) {
+    const n = idParts(id)[1].replace(/\s+/g, '');
+    return /[^0-9]/.test(n) ? n : '';
+}
 function fullNameOf(p) {
-    return p ? (String(p.id).slice(7).replace(/[0-9\s]+/g, '') || p.label) : '';
+    return p ? (idName(p.id) || String(p.id).slice(7).replace(/[0-9\s]+/g, '') || p.label) : '';
 }
 
 // 一串字所有可能的讀音組合（多音字會展開，最多 32 種），例如「曾宇」→ {"ceng yu", "zeng yu"}
@@ -5068,6 +5079,8 @@ function playerNameTokens(p) {
     const tokens = String(p.label || '').split(/\s+/).filter(Boolean);
     const full = String(p.id || '').slice(7).replace(/[0-9\s]+/g, '');
     if (full) tokens.push(full);
+    const named = idName(p.id); // 名字裡有數字的（Test2、林5倫）：照卡片上看到的名字也對得到
+    if (named && named !== full) tokens.push(named);
     for (const n of p.nicks || []) tokens.push(n);
     return tokens.map(t => t.toLowerCase());
 }
@@ -7749,6 +7762,7 @@ async function selfRemember(env, userId, raw) {
     return await rememberMoves(env, site, times, [{ player, target }], { userId });
 }
 
+const SELF_RESCHED_LEAD_RE = /^(?:我|我們|那我|那|我要|我想|我也|我也要|我可以|可以|幫我|麻煩|麻煩幫我|先|好|好啊|那就|還是|要|想|今天|明天|今晚|晚上|等等|我今天|我明天|請|請幫我)$/;
 async function maybeReschedule(env, userId, raw) {
     const today = taipeiToday();
     const state = await kvGetJson(env, noticeKey(today), null);
@@ -7758,6 +7772,13 @@ async function maybeReschedule(env, userId, raw) {
     const members = await kvGetJson(env, KV_MEMBERS, {});
     const me = members[userId];
     if (!me) return null;
+    // 開頭是別人的名字（「阿貓改2000」）但名單上找不到：不是在說自己，不要把打字的人搬走（12-27 測「Test2改2000」時發現）
+    const lead = (String(raw).normalize('NFKC').trim().match(/^([\u4e00-\u9fffA-Za-z][\u4e00-\u9fffA-Za-z0-9]{0,11})\s*(?:改|換到|換成|換)\s*\d/) || [])[1];
+    if (lead && !SELF_RESCHED_LEAD_RE.test(lead)) {
+        const ps = (await loadSitePlayers().catch(() => [])) || [];
+        const hit = findPlayersByName(lead, ps, null).matches;
+        if (!hit.some(p => cardOf(p.id) === cardOf(me.playerId))) return null;
+    }
     const myId = Object.values(state.slots).flat().find(id => cardOf(id) === cardOf(me.playerId));
     if (!myId) return null;
     const current = Object.keys(state.slots).find(t => state.slots[t].includes(myId));
