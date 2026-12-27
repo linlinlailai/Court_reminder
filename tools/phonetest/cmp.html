@@ -4,7 +4,7 @@
 async function site(dir){const f=await OPEN(b,dir+'/site.html',375,800,'gen');const w=f.contentWindow,d=w.document,log=[];const of=w.fetch;w.fetch=(u,x)=>{if(x&&x.method&&x.method!=='GET')log.push(x.method+' '+String(u).replace(/^https:..[^/]+/,'')+' '+(x.body||''));return of(u,x)};const opened=[];w.open=u=>{opened.push(u)};let clip=[];try{w.navigator.clipboard.writeText=async t=>{clip.push(t)}}catch(e){}
 const snap=k=>log.push('== '+k+'\n'+d.getElementById('output').value+'\n--\n'+[...d.querySelectorAll('.tab-content.active,main > .active,#generator')].filter(e=>e.offsetHeight).map(e=>e.innerText).join('\n'));
 const yes=async()=>{for(let i=0;i<4;i++){await W(80);const o=d.getElementById('sayOverlay');if(o&&o.classList.contains('open')){log.push('SAY '+d.getElementById('sayMsg').textContent);d.getElementById('sayYes').click()}else break}};
-const step=async(k,fn)=>{try{await fn()}catch(e){log.push('ERR '+k+' '+e)}await W(450);await yes();await W(250);snap(k)};
+const step=async(k,fn)=>{try{const r=fn();if(r&&r.catch)r.catch(e=>log.push('ERR '+k+' '+e))}catch(e){log.push('ERR '+k+' '+e)}await W(350);await yes();await W(200);snap(k)};
 snap('load');
 await step('time',()=>{const t=[...d.querySelectorAll('.time-buttons button')];t[4].click()});
 await step('player',()=>{const p=d.querySelectorAll('#playerButtons button');p[4].click();p[5].click()});
@@ -23,7 +23,7 @@ const btn=t=>[...d.querySelectorAll('button')].find(e=>e.textContent.includes(t)
 for(const v of ['20:00C, 19:30C, 20:30C, 19:00C','18:30，19:00、19:30 D','19:00']){d.getElementById('times').value=v;d.getElementById('times').dispatchEvent(new w.Event('input',{bubbles:true}));const x=btn('儲存設定')||btn('儲存');log.push('press '+(x&&x.textContent.trim()));x.click();await W(700);log.push([...d.querySelectorAll('.msg,.ok,.err,[role=status],[role=alert]')].map(e=>e.textContent).join('/'))}
 const y=btn('儲存球員名單');y.click();await W(700);log.push(d.body.innerText);f.remove();return log}
 const norm=s=>s.replace(/"(id|at|createdAt)":"[^"]*"/g,'').replace(/\d{13}/g,'N').replace(/20\d\d-\d\d-\d\dT[\d:.]+Z/g,'T').replace(/中文名（大家叫的）|大家叫的名字/g,'名');
-const [so,sn,to,tn]=await Promise.all([site('old'),site('new'),setup('old'),setup('new')]);const R=[];
+const A=async fn=>{localStorage.clear();const x=await fn('old');localStorage.clear();return[x,await fn('new')]};const [so,sn]=await A(site);const [to,tn]=await A(setup);const R=[];
 for(const[k,a,c]of[['site',so,sn],['setup',to,tn]]){let df=0;for(let i=0;i<Math.max(a.length,c.length);i++){const x=norm(a[i]||''),y=norm(c[i]||'');if(x!==y){df++;const X=x.split('\n'),Y=y.split('\n');const j=X.findIndex((l,n)=>l!==Y[n]);R.push(k+' DIFF '+X[0].slice(0,60)+' line '+j+'\n   A '+(X[j]||'').slice(0,200)+'\n   B '+(Y[j]||'').slice(0,200))}}R.unshift(k+' steps '+a.length+' / '+c.length+' diff '+df+' writes '+a.filter(l=>/^(POST|PUT|DELETE)/.test(l)).length+' err '+a.filter(l=>/^ERR/.test(l)).join(';'))}
 o.textContent='DONE\n'+R.join('\n')})().catch(e=>o.textContent='DONE FAIL '+e.stack);
 </script></body>
