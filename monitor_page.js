@@ -461,8 +461,8 @@ const VIEW = {
                 o += '<section class="g card"><div class="gh">' + ring(x.n / d.need, x.n, '人', { cut: d.need, color: x.noGame ? 'var(--s0)' : x.n >= d.need ? 'var(--s5)' : 'var(--s1)' }) + '<div><h2>' + h(g.name) + '</h2><span class="st ' + s[0] + '">' + ico(s[0] || 'nap') + s[1] + '</span></div></div>';
                 if (x.slots.length) {
                     o += '<div class="court"><div class="in">' + x.slots.map(sl => '<div class="sl"><time>' + h(sl.t) + (sl.court ? '<small>場地 ' + h(sl.court) + '</small>' : '') + '</time><div class="ps">' +
-                        sl.p.map(p => '<a href="#p-' + h(p.c) + '"' + (p.x ? ' class="x"' : '') + '>' + h(p.n) + (p.h ? '<small>' + (x.plan ? '人頭卡，還沒記點' : '人頭卡') + '</small>' : p.x ? '<small>已經取消</small>' : '') + '</a>').join('') + '</div></div>').join('') + '</div></div>' +
-                        (x.plan ? '<p class="sub"><span class="st mid">' + ico('mid') + '預排，還沒生通知</span> 照現在報名的人排給你看，還沒存。群組打「生' + (st.day ? '明天' : '') + '通知」才會存下來' + (st.day ? '' : '，人頭卡也才會記點') + '。</p>'
+                        sl.p.map(p => '<a href="#p-' + h(p.c) + '"' + (p.x ? ' class="x"' : '') + '>' + h(p.n) + (p.h ? '<small>' + (x.plan ? '人頭卡，還沒記點' : '人頭卡') + '</small>' : p.x ? '<small>已經取消</small>' : p.pin ? '<small>說好這個時間</small>' : '') + '</a>').join('') + '</div></div>').join('') + '</div></div>' +
+                        (x.plan ? '<p class="sub"><span class="st mid">' + ico('mid') + '預排，還沒生通知</span> 照現在報名的人排給你看，還沒存。群組打「生' + (st.day ? '明天' : '') + '通知」才會存下來' + (st.day ? '' : '，人頭卡也才會記點') + '。' + (x.slots.some(sl => sl.p.some(p => p.pin)) ? '標「說好這個時間」的人是還沒生通知就改過時間的，生通知時照這個時間排。' : '') + '</p>'
                             : '<p class="sub">' + (x.manual ? '有人貼的名單' : '生通知排的') + (x.noticeAt ? '，' + hm(x.noticeAt) + ' 更新' : '') + '，之後有人 +1 或取消，球經會直接排進來。</p>');
                 } else if (x.n) o += '<p class="empty">還沒有生通知，所以還沒排時段。</p>';
                 else o += nap(x.noGame ? '這天休息，下次再打。' : '等第一個人喊 +1。');
@@ -490,9 +490,9 @@ const VIEW = {
             head(g.name, word + ' ' + mdw(day) + '，' + x.n + ' 人報名', 'work', 'list');
             let o = seg('sd', ['今天 ' + md(d.today), '明天 ' + md(d.tmr)], st.day);
             if (x.noGame) o += '<p class="alert">' + word + '已經說不成團了，改名單不會恢復成團。</p>';
-            o += '<h2>已經報名的</h2>' + (x.list.length ? '<div>' + x.list.map((r, i) => '<div class="mr"><span class="m"><b>' + h(r.name) + '</b><small>' + (r.t ? h(r.t) + (x.plan ? '（預排）' : '') : x.slots.length ? h(r.out || '還沒排時段') : hm(r.at) + ' 報名') + (heads.has(r.key) ? '，人頭卡' : '') + '</small></span>' +
-                (x.slots.length && !x.plan && r.pair && !heads.has(r.key) ? '<button class="btn" type="button" data-mv="' + i + '">改時間</button>' : '') + '<button class="btn" type="button" data-off="' + i + '">取消</button></div>').join('') + '</div>' : nap(word + '還沒有人報名。'));
-            o += '<p class="sub">' + (x.plan ? '還沒生通知：上面的時段是照現在報名預排的，還沒存。群組打「生' + (st.day ? '明天' : '') + '通知」才會存下來，之後才能改時間。' : x.slots.length ? '生過通知了：之後有人 +1 或取消（在群組、私訊或這裡），球經會直接排進這份名單，不用再打一次。' : '還沒生通知，所以還不能改時間。') + '</p>';
+            o += '<h2>已經報名的</h2>' + (x.list.length ? '<div>' + x.list.map((r, i) => '<div class="mr"><span class="m"><b>' + h(r.name) + '</b><small>' + (r.t ? h(r.t) + (x.plan ? (r.pin ? '（說好這個時間）' : '（預排）') : '') : x.slots.length ? h(r.out || '還沒排時段') : hm(r.at) + ' 報名') + (heads.has(r.key) ? '，人頭卡' : '') + '</small></span>' +
+                (x.slots.length && r.pair && !heads.has(r.key) ? '<button class="btn" type="button" data-mv="' + i + '">改時間</button>' : '') + '<button class="btn" type="button" data-off="' + i + '">取消</button></div>').join('') + '</div>' : nap(word + '還沒有人報名。'));
+            o += '<p class="sub">' + (x.plan ? '還沒生通知：上面的時段是照現在報名預排的，還沒存。群組打「生' + (st.day ? '明天' : '') + '通知」才會存下來。現在改時間會先記住，生通知時照這個時間排，不記點、群組也看不到。' : x.slots.length ? '生過通知了：之後有人 +1 或取消（在群組、私訊或這裡），球經會直接排進這份名單，不用再打一次。' : '還沒生通知，所以還不能改時間。') + '</p>';
             o += '<button class="btn" type="button" id="mp" style="width:100%">預覽' + word + '的生通知</button>';
             o += '<h2>幫人報名</h2>' + (free.length ? '<p class="sub">點名字，可以一次選好幾位。</p><div class="f" style="margin-top:8px"><input class="all" id="mq" type="search" placeholder="找名字或卡號" aria-label="找名字或卡號" value="' + h(st.mq) + '"></div><div class="ch" id="mc"></div><div class="stick" id="ms"><button class="btn go" type="button" id="mu"></button></div>' : '<p class="empty">' + (g.players.length ? '名單上的人都報名了。' : '這一團還沒有球員名單，先到那一團的設定頁加球員。') + '</p>');
             o += '<h2>記點</h2>' + (g.bans.length ? '<div>' + g.bans.map((b, i) => '<div class="mr"><span class="m"><b>' + h(b.n) + '</b><small>' + md(b.from) + ' 記的' + (b.auto ? '（自動）' : '') + '，' + md(b.to) + ' 可再用</small></span><button class="btn" type="button" data-ub="' + i + '" aria-label="取消 ' + h(b.n) + ' 的記點">取消記點</button></div>').join('') + '</div>' : '<p class="empty">現在沒有人的卡在禁用。</p>') +
@@ -509,14 +509,24 @@ const VIEW = {
             const each = (a, fn) => $('v').querySelectorAll('[data-' + a + ']').forEach(b => { b.onclick = () => fn(x.list[Number(b.dataset[a])]); });
             each('off', r => ask({ title: '取消 ' + r.name + ' ' + word + '的報名？', body: g.name + '，' + mdw(day) + (r.t && !x.plan ? '\n球經也會把他從排好的名單拿掉，空出來的位置照生通知的規則補人。' : ''), yes: '取消報名', no: '留著', del: true, run: () => post({ act: 'off', g: g.key, day, card: r.pair ? r.key : undefined, id: r.id }) }));
             each('mv', r => {
-                const send = (to, dry) => post({ act: 'move', g: g.key, day, card: r.key, to, dry });
-                ask({ title: r.name + ' 改到幾點？', body: g.name + '，' + mdw(day) + (r.t ? '，現在排 ' + r.t : ''), html: '<div class="ts">' + g.times.map(t => '<button class="btn" type="button" data-t="' + h(t) + '"' + (t === r.t ? ' disabled' : '') + '>' + h(t) + '</button>').join('') + '</div>', no: '不改' });
+                // 群組剛有人動過這天的名單：伺服器說要等幾秒（wait），等完自己再送一次，最多三次
+                const send = async (to, dry) => {
+                    let p = null;
+                    for (let k = 0; k < 4; k++) {
+                        p = await post({ act: 'move', g: g.key, day, card: r.key, to, dry });
+                        if (!p || p.ok || !p.wait || k === 3 || !$('dlg').open) return p;
+                        for (let n = p.wait; n > 0; n--) { if (!$('dlg').open) return null; $('dm').textContent = '群組剛剛有人動過這天的名單，' + n + ' 秒後我自己再試一次'; await new Promise(z => setTimeout(z, 1000)); }
+                        $('dm').textContent = '';
+                    }
+                    return p;
+                };
+                ask({ title: r.name + ' 改到幾點？', body: g.name + '，' + mdw(day) + (r.t ? (x.plan ? '，預排在 ' : '，現在排 ') + r.t : '') + (x.plan ? '\n還沒生通知，球經會先記住這個時間，生通知時照這個排。' : ''), html: '<div class="ts">' + g.times.map(t => '<button class="btn" type="button" data-t="' + h(t) + '"' + (t === r.t ? ' disabled' : '') + '>' + h(t) + '</button>').join('') + '</div>', no: '不改' });
                 $('dx').querySelectorAll('[data-t]').forEach(b => { b.onclick = async () => {
                     const bs = $('dx').querySelectorAll('button'); bs.forEach(y => { y.disabled = true; }); $('dm').textContent = '';
                     const p = await send(b.dataset.t, true);
                     if (!p || !$('dlg').open) return;
                     if (!p.ok) { bs.forEach(y => { y.disabled = y.dataset.t === r.t; }); $('dm').textContent = p.text; return; }
-                    ask({ title: '這樣改可以嗎？', body: p.text, yes: '確定改', no: '不改', run: () => send(b.dataset.t, false) });
+                    ask({ title: x.plan ? '這樣記住可以嗎？' : '這樣改可以嗎？', body: p.text, yes: x.plan ? '確定記住' : '確定改', no: '不改', run: () => send(b.dataset.t, false) });
                 }; });
             });
             $('v').querySelectorAll('[data-ub]').forEach(e => { const b = g.bans[Number(e.dataset.ub)]; e.onclick = () => ask({ title: '取消 ' + b.n + ' 的記點？', body: g.name + '，' + md(b.from) + ' 記的。取消後這張卡馬上可以再排。', yes: '取消記點', no: '留著', run: () => post({ act: 'unban', g: g.key, card: b.c }) }); });
@@ -833,7 +843,8 @@ function evRow(e, showG) {
     const x = e.d || {}, day = dOf(e.at), names = l => (l || []).map(v => typeof v === 'string' ? h(v) : h(v.n || v.c)).join('、');
     const w = e.who ? h(e.who) : e.src === 'web' ? '網站上有人' : 'LINE 用戶', me = e.name ? h(e.name) : '';
     const same = e.wcard && e.wcard === e.card;
-    const mv = (x.moves || []).map(m => h(m.n) + ' ' + h(m.from) + ' 換到 ' + h(m.to)).concat((x.put || []).filter(m => e.act === 'move' && m.to).map(m => h(m.n) + ' 排進 ' + h(m.to))).join('，');
+    const mv = x.pre ? (x.put || []).map(m => h(m.n) + ' 說好 ' + h(m.to)).concat((x.moves || []).map(m => h(m.n) + ' 說好的時間 ' + h(m.from) + ' 改成 ' + h(m.to))).join('，') + '（還沒生通知，先記住）'
+        : (x.moves || []).map(m => h(m.n) + ' ' + h(m.from) + ' 換到 ' + h(m.to)).concat((x.put || []).filter(m => e.act === 'move' && m.to).map(m => h(m.n) + ' 排進 ' + h(m.to))).join('，');
     const T = {
         plus: ['ok', '報名', me || w], proxy: ['ok', '報名', w + ' 幫 ' + me + ' 報'], minus: ['no', '取消', me || w], pminus: ['no', '取消', x.src === 'schedule' ? me + '，' + w + ' 貼的新名單沒有他' : w + ' 幫 ' + me + ' 取消'],
         gone: ['no', '取消', me + '，幾點取消的不確定'], move: ['mid', '改時間', w + '：' + mv], notice: ['', '生通知', w + '，排了 ' + x.n + ' 位' + (mv ? '。' + mv : '')], renotice: ['', '重新生', w + '，重排 ' + x.n + ' 位'],

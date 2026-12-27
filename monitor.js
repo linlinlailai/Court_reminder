@@ -111,6 +111,8 @@ export class Monitor extends DurableObject {
     setHashes(l, at) { for (const [k, h] of l) { const o = this.meta('h ' + k); if (!o || JSON.parse(o).at <= at) this.setMeta('h ' + k, JSON.stringify({ h, at })); } }
     async hashes(ks) { const r = {}; for (const k of ks) { const o = JSON.parse(this.meta('h ' + k) || 'null'); if (o && o.at > Date.now() - 120e3) r[k] = o.h; } return r; }
     async touchedOut(k, since) { return this.all('SELECT 1 FROM touch WHERE k = ? AND at > ?', 'out ' + k, since).length > 0; }
+    // 最後一次不是後台改的時間（沒有就 0），後台算還要等幾秒
+    async touchedLast(k, since) { return Number(this.all('SELECT MAX(at) AS at FROM touch WHERE k = ? AND at > ?', 'out ' + k, since)[0].at) || 0; }
     // 最近傳過的貼圖（只有哪一張、哪一團）
     async stickersSeen() { return this.all('SELECT * FROM stk WHERE at > ? ORDER BY at DESC LIMIT 60', Date.now() - STK_MS); }
     // 存下來之後又被動過的鑰匙；報名的那天，排好的名單被動過也算
@@ -204,7 +206,7 @@ export class Monitor extends DurableObject {
             if (was !== card) for (const [t, c] of [['ev', 'd'], ['nt', 'j']]) this.sql.exec(`UPDATE ${t} SET ${c} = REPLACE(${c}, ?, ?) WHERE gid = ? AND ${c} LIKE ?`, '"' + was, '"' + card, gid, '%"' + was + '%');
         });
     }
-    async touchedGroup(gid, since) { return this.all("SELECT k FROM touch WHERE at > ? AND k LIKE 'out %'", since).some(r => (r.k.match(/^out g:([^:]+):/) || [0, 'main'])[1] === gid && /line_signup:|line_notice:|ban_records$|line_members$|roster$|line_extra_players$|group_config$/.test(r.k)); }
+    async touchedGroup(gid, since) { return this.all("SELECT k FROM touch WHERE at > ? AND k LIKE 'out %'", since).some(r => (r.k.match(/^out g:([^:]+):/) || [0, 'main'])[1] === gid && /line_signup:|line_notice:|line_pretime:|ban_records$|line_members$|roster$|line_extra_players$|group_config$/.test(r.k)); }
     async rename(key, name) { this.setMeta('groups', JSON.stringify(JSON.parse(this.meta('groups') || '[]').map(g => g.key === key ? { ...g, name, line: name } : g))); }
     // === 給後台頁看的 ===
     async days(gids, days) {
@@ -218,6 +220,7 @@ export class Monitor extends DurableObject {
     }
     // 這一團這天排好的名單，剛剛有沒有人（不是後台）動過
     async busy(gid, day, since) { return this.all("SELECT 1 FROM ev WHERE gid = ? AND tday = ? AND at > ? AND COALESCE(src, '') <> 'admin' AND act IN ('move','notice','renotice','sched','clear','restore') LIMIT 1", gid, day, since).length > 0; }
+    async busyLast(gid, day, since) { return Number(this.all("SELECT MAX(at) AS at FROM ev WHERE gid = ? AND tday = ? AND at > ? AND COALESCE(src, '') <> 'admin' AND act IN ('move','notice','renotice','sched','clear','restore')", gid, day, since)[0].at) || 0; }
     // 卡號 → 最近一次報名時的名字（通知裡只有全名，換成大家平常叫的）
     async names() { return Object.fromEntries(this.all('SELECT card, name, MAX(at) FROM su WHERE card IS NOT NULL GROUP BY card').map(r => [r.card, r.name])); }
     // 只刪給人看的紀錄（ev）。報名（su）、排好的名單（nt）留著，所以對帳不會把刪掉的補回來
@@ -476,9 +479,12 @@ async function groupInfo(env, d, g, withTimes = false) {
     return await d.inScope(sc, async () => {
         const [players, members, unknown, ignored, bans] = await Promise.all([d.loadPlayers(env, genv), d.kvGetJson(genv, 'line_members', {}), d.kvGetJson(genv, 'line_unknown', {}), d.kvGetJson(genv, 'line_ignored', {}), d.kvGetJson(genv, 'ban_records', [])]);
         const gone = g.gid === 'main' ? await d.kvGetJson(env, 'line_elsewhere', {}) : {}; // LINE 說不在丹尼斯群組的人，規則在 groupUserIds
+        // 還沒生通知就記住的時間（預排的快取要跟著換）
+        const today = dayOf(Date.now()), pre = {};
+        for (const day of [today, shiftDay(today, 1)]) pre[day] = await d.kvGetJson(genv, 'line_pretime:' + day, {});
         const c = sc.cfg;
         const byCard = new Map(players.map(p => [d.cardOf(p.id), p]));
-        return { ...g, short: c.shortCall === true, dupSay: c.dupSay !== false, banDays: c.banDays, name: g.gid === 'main' ? g.name : c.groupName || g.name, players, byCard, members, bans, headSlot: c.headCardSlot, times: withTimes ? await d.loadTimes() : null,
+        return { ...g, pre, short: c.shortCall === true, dupSay: c.dupSay !== false, banDays: c.banDays, name: g.gid === 'main' ? g.name : c.groupName || g.name, players, byCard, members, bans, headSlot: c.headCardSlot, times: withTimes ? await d.loadTimes() : null,
             unknown: Object.keys(unknown).filter(u => !members[u] && !ignored[u] && !gone[u]).map(u => ({ key: uidKey(u), name: unknown[u] })) };
     });
 }
@@ -502,11 +508,12 @@ function dayView(gi, day, rows, d, cardDays = new Map(), plan = null) {
     const own = new Set(list.filter(r => r.via !== 'proxy').map(r => r.card).filter(Boolean));
     const banned = c => gi.bans.some(b => d.cardOf(b.playerId) === c && b.availDate > day && b.banDate !== day);
     const isHead = c => { const p = gi.byCard.get(c); return !!(p && p.headCard) && !own.has(c); };
+    const pin = new Set(isPlan && plan.pin ? plan.pin : []);
     const slots = [], placed = new Map();
     if (j) {
         const all = {};
         if (j.head.length) all[gi.headSlot] = j.head.map(([c, nm]) => ({ c, n: labelIn(gi, c, nm, d), h: 1 }));
-        for (const [t, ps] of Object.entries(j.slots)) all[t] = [...(all[t] || []), ...ps.map(([c, nm]) => ({ c, n: labelIn(gi, c, nm, d), h: j.mh.includes(c) || isHead(c) ? 1 : 0 }))];
+        for (const [t, ps] of Object.entries(j.slots)) all[t] = [...(all[t] || []), ...ps.map(([c, nm]) => ({ c, n: labelIn(gi, c, nm, d), h: j.mh.includes(c) || isHead(c) ? 1 : 0, pin: pin.has(c) ? 1 : undefined }))];
         for (const t of Object.keys(all).sort()) {
             for (const p of all[t]) { placed.set(p.c, t); if (!p.h && !signed.has(p.c)) p.x = 1; if (!cardDays.has(day + p.c)) cardDays.set(day + p.c, new Set()); cardDays.get(day + p.c).add(gi.key); }
             slots.push({ t, court: (j.courts || {})[t] || '', p: all[t] });
@@ -514,7 +521,7 @@ function dayView(gi, day, rows, d, cardDays = new Map(), plan = null) {
     }
     return {
         n: list.length, noGame: !!(n && n.ng), noticeAt: real ? n.at || null : null, manual: !!(j && j.manual), slots, plan: isPlan ? 1 : 0,
-        list: list.map(r => ({ key: r.card || uidKey(r.uid), name: r.card ? labelIn(gi, r.card, r.name, d) : r.name, at: r.at, by: r.via === 'proxy' ? r.who || '網站' : null, src: r.src, via: r.via, pair: r.card ? 1 : 0, id: r.card ? undefined : r.k.split(':').slice(2).join(':'), t: placed.get(r.card),
+        list: list.map(r => ({ key: r.card || uidKey(r.uid), name: r.card ? labelIn(gi, r.card, r.name, d) : r.name, at: r.at, by: r.via === 'proxy' ? r.who || '網站' : null, src: r.src, via: r.via, pair: r.card ? 1 : 0, id: r.card ? undefined : r.k.split(':').slice(2).join(':'), t: placed.get(r.card), pin: pin.has(r.card) && placed.has(r.card) ? 1 : undefined,
             out: j && !placed.has(r.card) ? (!r.card ? (r.raw ? '名單上沒有這個名字' : '還沒配對') : banned(r.card) ? '卡片禁用中' : isHead(r.card) ? '別人幫人頭卡報的' : !isPlan && n && n.at && r.at > n.at ? '排完才報名' : '再約一場') : null })),
     };
 }
@@ -524,7 +531,7 @@ function dayView(gi, day, rows, d, cardDays = new Map(), plan = null) {
 const planCache = new Map();
 async function withPlan(env, d, gi, day, tmr, rows, x) {
     if (x.slots.length || !x.n || x.noGame || !d.plan) return x;
-    const sig = JSON.stringify([x.list.map(r => [r.key, r.at]), gi.bans.length, gi.players.length]), k = gi.key + '|' + day;
+    const sig = JSON.stringify([x.list.map(r => [r.key, r.at]), gi.bans.length, gi.players.length, (gi.pre || {})[day] || {}]), k = gi.key + '|' + day;
     let c = planCache.get(k);
     if (!c || c.sig !== sig || Date.now() - c.at > 120e3) {
         let v = null;
