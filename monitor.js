@@ -522,7 +522,7 @@ function dayView(gi, day, rows, d, cardDays = new Map(), plan = null) {
     return {
         n: list.length, noGame: !!(n && n.ng), noticeAt: real ? n.at || null : null, manual: !!(j && j.manual), slots, plan: isPlan ? 1 : 0,
         list: list.map(r => ({ key: r.card || uidKey(r.uid), name: r.card ? labelIn(gi, r.card, r.name, d) : r.name, at: r.at, by: r.via === 'proxy' ? r.who || '網站' : null, src: r.src, via: r.via, pair: r.card ? 1 : 0, id: r.card ? undefined : r.k.split(':').slice(2).join(':'), t: placed.get(r.card), pin: pin.has(r.card) && placed.has(r.card) ? 1 : undefined,
-            out: j && !placed.has(r.card) ? (!r.card ? (r.raw ? '名單上沒有這個名字' : '還沒配對') : banned(r.card) ? '卡片禁用中' : isHead(r.card) ? '別人幫人頭卡報的' : !isPlan && n && n.at && r.at > n.at ? '排完才報名' : '再約一場') : null })),
+            out: j && !placed.has(r.card) ? (!r.card ? (r.raw ? '名單上沒有這個名字' : '還沒配對') : banned(r.card) ? '卡片禁用中' : isHead(r.card) ? '別人幫人頭卡報的' : '再約一場') : null })), // 生過通知後 +1 的球經會自動排進去，排不進去的就是再約一場
     };
 }
 
