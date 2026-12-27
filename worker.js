@@ -3039,9 +3039,46 @@ const AI_PROMPT = `你是羽球團 LINE 群組的小幫手。把一則群組訊�
 const AI_FAKE_ACTION_RE = /(?:幫|替|給)[^，。！!？?\n]{0,8}(?:記下|記好|記錄|加(?:進|入|好|上)|新增|報名好|報好|登記|改好|排好|取消好|記點)|(?:已|已經)(?:幫|替)[^，。！!？?\n]{0,6}(?:記下|加(?:進|入|好|上)|新增|報名|登記|改好|排好|取消|記點)|記下(?:囉|了|啦)|加(?:進去|好)了|新增(?:好)?了|登記(?:好)?了/;
 const AI_CANT_ACT_TEXT = '我自己沒辦法改名單或報名喔 🙏 報名打「名字+1」，新球員要先加到網站或設定頁的名單裡';
 // AI 自己記不住事情：說「記住了」「我會記得」也換掉（真的記下來是球經的規則回「好，記住了」，不是 AI 說的）
-const AI_FAKE_MEMORY_RE = /記住了|記起來了|會記住|會記得|我記下|幫你記/;
+const AI_FAKE_MEMORY_RE = /記住了|記起來了|會記住|會記得|會牢記|我記下|記在心(?:裡|上)|幫你記|(?:絕對)?不會忘(?:記|掉)?|忘不了/;
 const SUPER_ADMIN_NAME = DEFAULT_GROUP_CONFIG.organizerName || '球經的管理員';
 const AI_CANT_REMEMBER_TEXT = `我自己記不住事情喔 🙈 要${SUPER_ADMIN_NAME}教我才會記得`;
+// 對方是不是真的在叫球經記事情、做事（是的話才用上面兩句整句回）
+const USER_ASKS_MEMORY_RE = /記住|記一下|記起來|記下來|幫我記|記得(?:要|幫|提醒|叫|說)|別忘|不要忘/;
+const USER_ASKS_ACTION_RE = /幫(?:我|忙|他|她|大家)|請你|可以.{0,4}(?:加|報|記|改|排|取消)|加(?:進|入|一下|上)|新增|登記|記點/;
+// 否定、問句不算說謊：「我沒辦法幫你記下」「我記不住」「你記得嗎？」
+const CLAIM_NEG_RE = /不會|不能|沒辦法|無法|做不到|沒有|沒法|不行|不太會|還不能|記不住|記不起來|沒記/;
+const CLAIM_Q_RE = /[嗎呢][\s\p{P}\p{Extended_Pictographic}\uFE0F\u200D~～]*$|[？?][\s\p{Extended_Pictographic}\uFE0F\u200D~～]*$/u;
+const AI_SOFT_TEXT = '嘿嘿 我在這裡喔 😊 剛剛那句我沒接好，再跟我說一次好嗎？';
+const AI_REDO_NOTE = '（系統提醒：你剛剛那句說了你會記得、記下或幫忙做了某件事，但你其實記不住事情、也不能改名單或報名。請重新回他剛剛那句話，一樣簡短可愛、要接得上他說的，不要提到記得、記住、幫他加或幫他報名。只輸出要說的話。）';
+// 把回答切成一小段一小段（逗號、句號、表情都算斷點；標點、表情跟著前一段）
+function claimSentences(c) {
+    return String(c || '').match(/[^。！？!?\n～~，,；;\p{Extended_Pictographic}]+[。！？!?\n～~，,；;]*(?:[\s\p{Extended_Pictographic}\uFE0F\u200D]*)|[\s\p{Extended_Pictographic}\uFE0F\u200D]+/gu) || [];
+}
+// 這一句是不是在假裝做了事（act）或假裝會記得（mem）；否定句、問句不算
+function claimKind(sent) {
+    const t = String(sent || '');
+    const act = t.match(AI_FAKE_ACTION_RE), mem = t.match(AI_FAKE_MEMORY_RE);
+    const m = act || mem;
+    if (!m) return null;
+    if (CLAIM_Q_RE.test(t.trim())) return null;
+    // 否定詞要在同一個小句裡：「我不會忘記，會記得你」還是在說會記得
+    const from = Math.max(0, m.index - 8, ...['，', ',', '、', '；'].map(p => t.lastIndexOf(p, m.index) + 1));
+    if (!/^(?:絕對)?不會忘|^忘不了/.test(m[0]) && CLAIM_NEG_RE.test(t.slice(from, m.index + m[0].length))) return null;
+    return act ? 'act' : 'mem';
+}
+// 回 { text } 直接用；{ retry } 要請 AI 重答
+function fixFakeClaims(c, userText) {
+    const sents = claimSentences(c);
+    const kinds = sents.map(claimKind);
+    if (!kinds.some(Boolean)) return { text: c };
+    const fixed = kinds.includes('act') ? AI_CANT_ACT_TEXT : AI_CANT_REMEMBER_TEXT;
+    // 對方真的叫球經記事情、做事：照舊整句換成「我沒辦法…」
+    if ((kinds.includes('act') && USER_ASKS_ACTION_RE.test(userText || '')) || (kinds.includes('mem') && USER_ASKS_MEMORY_RE.test(userText || ''))) return { text: fixed };
+    // 平常聊天：拿掉那幾句，剩下的夠像一句話就用
+    const rest = sents.filter((_, i) => !kinds[i]).join('').trim().replace(/^[，,、；;\s]+/, '').replace(/[，,、；;]+(\s*[\p{Extended_Pictographic}\uFE0F\u200D\s]*)$/u, '$1').trim();
+    if (quoteCore(rest).length >= 4) return { text: rest };
+    return { retry: true };
+}
 const AI_CHAT_PROMPT = `你是「可愛球經」，{WHO}，個性可愛、活潑、有點撒嬌，像團裡的小學妹。
 有人叫你或跟你聊天時，用繁體中文（台灣用字）回答，簡短自然，一般 1～2 句、60 個字以內，可以加一個 emoji。
 規則：
@@ -3505,9 +3542,23 @@ async function aiChat(env, event, text, opts = {}) {
         c = stripWrapQuotes(c.replace(/<think>[\s\S]*?<\/think>/g, '').trim());
         if (opts.uninvited && (!c || /^skip\b/i.test(c) || /\bSKIP\b/.test(c))) return null;
         if (/^skip[.。!！]?$/i.test(c)) return null;
-        // AI 不能真的改資料：回覆裡說「記下了」「幫你加了」這類就換掉，免得大家以為真的做了
-        if (c && AI_FAKE_ACTION_RE.test(c)) c = AI_CANT_ACT_TEXT;
-        else if (c && AI_FAKE_MEMORY_RE.test(c)) c = AI_CANT_REMEMBER_TEXT;
+        // AI 不能真的改資料、也記不住事情：回覆裡說「記下了」「幫你加了」「我會記得」就處理掉，免得大家以為真的做了。
+        // 韋伶 12-27（晶宏的 Carol 問「AI也會生氣嗎」被回「我自己記不住事情喔」）：只有對方真的叫球經記事情、做事時才整句換掉；
+        // 平常聊天只拿掉那一句，剩太少就請小模型不要那樣講、重答一次（一樣算在 20 秒裡）
+        if (c) {
+            let f = fixFakeClaims(c, text);
+            if (f.retry) {
+                const again = [...messages, { role: 'assistant', content: c }, { role: 'user', content: AI_REDO_NOTE }];
+                let c2 = null;
+                try { c2 = aiText(await aiRun(env, { messages: again, max_tokens: 200, chat_template_kwargs: { enable_thinking: false } }, AI_MODEL, purpose)); } catch (e) { /* 重答不了就用下面的 */ }
+                c2 = c2 && stripWrapQuotes(c2.replace(/<think>[\s\S]*?<\/think>/g, '').trim());
+                if (c2 && opts.uninvited && /\bSKIP\b/i.test(c2)) return null;
+                const f2 = c2 ? fixFakeClaims(c2, text) : null;
+                // 重答也不行：對方叫的就回一句不會亂講的話；沒叫球經的插話就不說了
+                f = f2 && !f2.retry ? f2 : { text: opts.uninvited ? null : AI_SOFT_TEXT };
+            }
+            c = f.text;
+        }
         if (!c) return null;
         // 群組裡 AI 有時會學對話的格式在前面加「你（球經）：」，拿掉
         c = cutAtSentence(c.replace(/^(?:你（球經）|球經|可愛球經)\s*[:：]\s*/, ''), 300);
