@@ -1594,7 +1594,6 @@ async function handleLineWebhook(request, env, ctx) {
                 normalizeBotMention(event);
                 // 卡片上點了「好」：換成那個人打了那句話；「幫報名 小明」這種換成「小明+1」（韋伶 12-27「我覺得都可以做成按的欸」）
                 helpTapRewrite(event);
-                helpRewriteText(event);
                 // 只有丹尼斯羽球團動真的資料；登記過的球團用自己那份（名單、配對、設定都分開）；
                 // 其他群組（例如測試群組）和不認得的人私訊，各自用一份分開的資料
                 const scoped = await envForEvent(env, event);
@@ -1608,9 +1607,11 @@ async function handleLineWebhook(request, env, ctx) {
                     // 先認人：團主預先配好的 LINE 名字，第一次說話時自動綁定；對不到的記成「還不認得」
                     await autoBindOrRemember(pairEnv, event, scoped.SCOPE === 'group');
                     // 今天的名單有沒有被這則訊息改到（生通知、貼名單、改時間）：改到了就看有沒有卡在別團也排了
+                    // 「幫報名 小明」這種（卡片點了填字）：名單上真的有這個人才換成「小明+1」；名字沒打就問要幫誰
+                    const helpAsk = await helpRewriteText(event).catch(() => null);
                     const dupWatch = await dupWatchStart(env, scoped, event);
                     ms.scope = Date.now() - te;
-                    const reply = (await maybeAiMemory(env, event)) || (await maybeClubCommand(env, scoped, event)) || (await maybeMainGroupCommand(env, event)) || await handleLineEvent(scoped, event);
+                    const reply = helpAsk || (await maybeAiMemory(env, event)) || (await maybeClubCommand(env, scoped, event)) || (await maybeMainGroupCommand(env, event)) || await handleLineEvent(scoped, event);
                     ms.handle = Date.now() - te;
                     const out = reply ? (Array.isArray(reply) ? reply : [reply]) : [];
                     // 開了搶場打勾的團：通知卡片放「搶到了」，有勾的寫上誰搶到
@@ -3511,16 +3512,34 @@ async function helpPostback(env, event) {
     }
     return null;
 }
-// 卡片上「幫報名 小明」這種（點了填字用的說法）：換成球經原本就懂的「小明+1」再處理
-function helpRewriteText(event) {
-    if (!event || event.type !== 'message' || !event.message || event.message.type !== 'text') return;
+// 卡片上「幫報名 小明」這種（點了填字用的說法）：後面真的是名單上的人，才換成球經原本就懂的「小明+1」「小明-1」「小明 改 20:00」。
+// 沒寫名字（填好字就送出）回一句要幫誰；後面不是名單上的人（「幫報名一下」「幫取消 今天的」這種聊天）一個字都不動，照以前處理
+const HELP_TIME_RE = /^(.*?)\s*([0-9０-９]{1,2}[:：.][0-9０-９]{2}|[0-9０-９]{3,4}|[0-9０-９]{1,2}點半?)$/;
+async function helpRewriteText(event) {
+    if (!event || event.type !== 'message' || !event.message || event.message.type !== 'text') return null;
     const raw = String(event.message.text || '');
     const lead = (raw.match(/^@可愛球經\s*/) || [''])[0];
     const t = raw.slice(lead.length).trim();
-    let m;
-    if ((m = t.match(/^幫(?:忙)?報名\s*(明天)?\s+(\S.*)$/)) || (m = t.match(/^幫(?:忙)?報名(明天)?([^\s+＋\-－].*)$/))) event.message.text = lead + `${m[2].trim()}${m[1] ? '明天' : ''}+1`;
-    else if ((m = t.match(/^幫(?:忙)?取消(?:報名)?\s*(明天)?\s+(\S.*)$/))) event.message.text = lead + `${m[2].trim()}${m[1] ? '明天' : ''}-1`;
-    else if ((m = t.match(/^幫(?:忙)?改(?:時間)?\s*(明天)?\s+(\S.*?)\s*([0-9０-９]{1,2}(?:[:：.]?[0-9０-９]{2})?(?:點半?)?)$/))) event.message.text = lead + `${m[1] ? '明天 ' : ''}${m[2].trim()} 改 ${m[3]}`;
+    const m = t.match(/^幫(?:忙)?(報名|取消(?:報名)?|改(?:時間)?)(?![了嗎沒吧啊呢喔])(.*)$/s);
+    if (!m) return null;
+    const kind = m[1].startsWith('報名') ? 'plus' : m[1].startsWith('取消') ? 'minus' : 'move';
+    let rest = m[2].trim();
+    const tmr = /^明天(?=\s|$|[^天])/.test(rest);
+    if (tmr) rest = rest.replace(/^明天\s*/, '');
+    let time = '';
+    if (kind === 'move') { const tm = rest.match(HELP_TIME_RE); if (tm) { rest = tm[1].trim(); time = tm[2]; } }
+    else rest = rest.replace(kind === 'plus' ? /\s*[+＋]\s*1$/ : /\s*[-－]\s*1$/, '').trim();
+    const who = kind === 'plus' ? '報名' : kind === 'minus' ? '取消' : '改時間';
+    const eg = kind === 'move' ? `幫改 ${localizeExamples('富翔')} 20:00` : `幫${who} ${localizeExamples('富翔')}`;
+    // 「幫報名」「幫改 20:00」：名字沒寫 → 什麼都不改，問要幫誰
+    if (!rest) return `要幫誰${who}？名字也要打，例如「${eg}」`;
+    const names = rest.split(/[\s、，,]+/).filter(Boolean);
+    const players = await loadSitePlayers().catch(() => []);
+    if (!players || !players.length || !names.every(n => findPlayersByName(n, players, null).matches.length)) return null;
+    if (kind === 'move' && !time) return `要把${names.join('、')}改到幾點？例如「幫改 ${names.join(' ')} 20:00」`;
+    const day = tmr ? '明天' : '';
+    event.message.text = lead + (kind === 'plus' ? `${names.join(' ')}${day}+1` : kind === 'minus' ? `${names.join(' ')}${day}-1` : `${day ? '明天 ' : ''}${names.join(' ')} 改 ${time}`);
+    return null;
 }
 
 // 管理員（韋伶）私訊才有的卡片：「管理」回這組滑動卡片，「全部功能」在一般的後面再多這組（韋伶 12-27「我管理員的也要喔」）
