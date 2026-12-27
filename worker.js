@@ -2093,7 +2093,13 @@ async function adminDo(raw, b, audit) {
             const other = players.filter(p => p !== me), had = other.find(p => cardOf(p.id) === card);
             if (had) return no(`${card} 已經是${shortName(had.label)}的卡了`);
             const full = nf(b.full), name = nf(b.name) || (b.act === 'player' ? me.label : full.length >= 3 && /^[\u4e00-\u9fff]+$/.test(full) ? full.slice(1) : full);
-            if (!name || name.length > 24 || !/^[\p{L}\p{N} .'()（）-]+$/u.test(name) || /^\d/.test(name)) return no('名字只能用文字，最多 24 個字，例如「佳佳 Ann」');
+            // 韋伶 12-27：「5倫」這種數字開頭的名字可以（只是改綽號時被擋）；只擋整個都是數字的名字（群組打「5+1」會變成報 5 個人）。
+            // 名字沒動就不再檢查，只改綽號、卡號的時候不會因為舊名字被擋
+            if (!(b.act === 'player' && name === me.label)) {
+                if (!name || name.length > 24) return no('名字要填，最多 24 個字，例如「佳佳 Ann」');
+                if (!/^[\p{L}\p{N} .'()（）-]+$/u.test(name)) return no('名字只能用中英文字、數字、空格，例如「佳佳 Ann」「5倫」');
+                if (!/\p{L}/u.test(name)) return no('名字不能只有數字，要有中文或英文字，例如「5倫」可以，「5」不行');
+            }
             const nicks = [...new Set(nickList(nf(b.nick)))];
             if (nicks.some(x => x.length > 12 || !/^[\p{L}\p{N} .'-]+$/u.test(x) || /^\d+$/.test(x)) || nicks.length > 6) return no('綽號最多 6 個，每個最多 12 個字，用逗號分開');
             // 跟別人同名的話，群組打「名字+1」就分不出是誰
@@ -5247,6 +5253,8 @@ function parsePlayerParts(body, into = {}) {
         const dm = tok.match(/^([\u4e00-\u9fff]*)(\d{3})$/);
         if (dm) { out.last3 = dm[2]; tok = dm[1]; if (!tok) continue; }
         if (/^(沒有|無|没有|不知道|沒)$/.test(tok)) { out.last3 = ''; continue; }
+        // 「5倫」這種數字開頭的叫法（韋伶 12-27）：當成要叫的名字
+        if (/^\d{1,2}[\u4e00-\u9fff]{1,3}$/.test(tok)) { if (tok !== out.short && !out.short) out.short = tok; continue; }
         if (/^[\u4e00-\u9fff]{2,4}$/.test(tok)) {
             if (tok === out.full || tok === out.short) continue; // 前面已經說過的名字
             if (!out.full && tok.length >= 3) out.full = tok;
@@ -5306,7 +5314,8 @@ async function addPlayerWithParts(env, userId, parts) {
 //   名單上沒有小明 → 問「要幫小明報名，還是把他加進球員名單？」：回「加名單」走加球員（問卡號、全名、末三碼）；回「報名」照「小明+1」處理
 //   名單上有小明 → 問「要幫他報名今天嗎？」：回「對」就幫他 +1（有人剛喊明天就問今天還是明天，不會連問兩次）
 //   說清楚「加進名單」的 → 直接問缺的資料。寫進名單的一律是 addPlayerWithParts()，不是 AI。只在群組；問題存在聊天室的 ChatLog（10 分鐘）
-const CASUAL_NAME = "([\\u4e00-\\u9fff]{2,4}?|[A-Za-z][A-Za-z.'-]{1,11})";
+// 「5倫」這種數字開頭的名字也算（韋伶 12-27），但「2個」「5點」「3位」是數量、時間，不是人名
+const CASUAL_NAME = "([\\u4e00-\\u9fff]{2,4}?|[A-Za-z][A-Za-z.'-]{1,11}|\\d{1,2}(?![個位人張場面點分號次顆桶天])[\\u4e00-\\u9fff]{1,3}?)";
 const CASUAL_TAIL = '(?:嗎|好嗎|好不好|一下|喔|哦|啦|吧|謝謝|拜託)*[?？!！。~～]*$';
 const CASUAL_LIST = '(?:球員|我們的|這團的|打球的)?名單(?:裡面|裡|中|上)?';
 const CASUAL_PLEASE = '(?:請|麻煩)?(?:你)?(?:幫(?:我|忙|忙我)?|可以幫我|可不可以幫我|能不能幫我)';

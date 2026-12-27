@@ -664,6 +664,7 @@
             if (!p.fullName) errs.push(`${n}要填全名`);
             if (p.last3 && !/^\d{3}$/.test(p.last3)) errs.push(`${n}末三碼要是三個數字`);
             if (!p.zh) errs.push(`${n}要填中文名`);
+            else if (!/\p{L}/u.test(p.zh)) errs.push(`${n}的中文名不能只有數字，例如「5倫」可以，「5」不行`);
             if (seen.has(p.card)) errs.push(`${n}卡號重複了`);
             seen.add(p.card);
         });
