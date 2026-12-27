@@ -574,11 +574,12 @@ const VIEWS = {
         const all = [...map.values()];
         return { now: Date.now(), groups: st.groups.map(x => ({ key: x.key, name: x.name })), live: live.map(g => ({ key: g.key, name: g.name })), on: all.filter(x => !x.seen.length), seen: all.filter(x => x.seen.length).slice(0, 12) };
     },
-    // 預覽生通知：只算給韋伶看，不存、不記點；身分證末三碼不顯示
+    // 預覽生通知：只算給韋伶看，不存、不記點。韋伶 12-27：跟群組真的生出來的一字不差（含身分證末三碼，她要看名單有沒有填）；
+    // 只在這個要登入的回應裡，不存進時間軸、紀錄（回應本來就 no-store）
     async preview({ env, d, q }) {
         const tmr = q.get('day') === shiftDay(dayOf(Date.now()), 1);
         const r = await d.preview(env, q.get('g'), tmr);
-        return { now: Date.now(), found: !!r, notice: r ? r.notice.replace(/^([A-Z]{2}[0-9A-Z]{5}\D+)\d+$/gm, '$1') : '', notes: r ? r.notes : '' };
+        return { now: Date.now(), found: !!r, notice: r ? r.notice : '', notes: r ? r.notes : '' };
     },
     // 一團的 LINE 配對：帳號用代號，不把 LINE 的 userId 送到瀏覽器
     async pair({ env, d, st, q }) {

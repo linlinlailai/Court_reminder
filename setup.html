@@ -412,7 +412,8 @@
             if (!m) { errs.push(`固定時段「${line}」開頭要是時間，例如 20:00 王小明 陳美美`); return; }
             const t = `${m[1].padStart(2, '0')}:${m[2]}`;
             if (plain.length && !plain.includes(t)) { errs.push(`固定時段 ${t} 不在上面的時段裡`); return; }
-            m[3].split(/[\s,，、]+/).filter(Boolean).forEach(w => {
+            // 貼通知裡的「XJ12A34 TOM 123」：末三碼那段跳過
+            m[3].split(/[\s,，、]+/).filter(Boolean).filter(w => !/^\d{3}$/.test(w)).forEach(w => {
                 const k = key(w);
                 const hit = players.filter(p => p.card && (key(p.card) === k || key(p.fullName) === k || key(p.zh) === k || key(p.en) === k || String(p.nick || '').split(/[,，、]/).some(n => n.trim() && key(n) === k)));
                 if (hit.length !== 1) { errs.push(hit.length ? `固定時段「${w}」名單裡有不只一位，請改寫全名或卡號` : `固定時段「${w}」名單裡找不到，請先加到下面的名單`); return; }
@@ -626,7 +627,8 @@
             const stuck = clean.match(/^([A-Z]{2}[0-9A-Z]{5})\s*([^\d\s]+?)\s*(\d{3})$/i);
             if (stuck) {
                 const full = stuck[2];
-                out.push({ card: stuck[1].toUpperCase(), fullName: full, last3: stuck[3], zh: full.length >= 3 ? full.slice(-2) : full, en: '', nick: '', headCard: false, bench: false });
+                // 英文名（XJ12A34 TOM 123）：名字就用英文名，不切
+                out.push({ card: stuck[1].toUpperCase(), fullName: full, last3: stuck[3], zh: /^[A-Za-z]/.test(full) || full.length < 3 ? full : full.slice(-2), en: '', nick: '', headCard: false, bench: false });
                 return;
             }
             if (/^\d{1,2}[:：]\d{2}/.test(clean)) return; // 時段
