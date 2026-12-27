@@ -1584,7 +1584,7 @@ async function handleLineWebhook(request, env, ctx) {
                 const pairEnv = scoped.CLUB ? scoped : env;
                 const list = await inScope(await buildScope(env, scoped), async () => {
                     // 這則訊息動到的報名（+1／-1）：先放好，換日、問今天明天這類包一層的也記得到同一份
-                    { const sc0 = scopeStore.getStore(); sc0.signupTouched = new Set(); sc0.signupChanges = []; }
+                    { const sc0 = scopeStore.getStore(); sc0.signupTouched = new Set(); sc0.signupChanges = []; sc0.flags = {}; }
                     // 先認人：團主預先配好的 LINE 名字，第一次說話時自動綁定；對不到的記成「還不認得」
                     await autoBindOrRemember(pairEnv, event, scoped.SCOPE === 'group');
                     // 今天的名單有沒有被這則訊息改到（生通知、貼名單、改時間）：改到了就看有沒有卡在別團也排了
@@ -2334,7 +2334,7 @@ async function adminDo(raw, b, audit) {
 // 私訊：已經配對成球員的人照舊動主群組的資料（例如私訊幫自己 +1）；還不認得的人放在他自己的一份（dm:<userId>:），怎麼試都不會動到真的。
 // LINE 帳號↔球員的配對、名字、頭像、AI 開關和用量是全部共用的。
 const KV_MAIN_GROUP = 'line_main_group';
-const SCOPED_KEY_RE = /^(line_meta:|line_addp_pending:|line_resched_pending:|line_clear_|line_signup:|line_signup_journal:|line_notice:|line_pretime:|line_nogame:|line_plus_pending:|ban_records$|line_stickers$|line_extra_players$|line_eng_pending$)/;
+const SCOPED_KEY_RE = /^(line_meta:|line_addp_pending:|line_resched_pending:|line_renotice_pending$|line_clear_|line_signup:|line_signup_journal:|line_notice:|line_pretime:|line_nogame:|line_plus_pending:|ban_records$|line_stickers$|line_extra_players$|line_eng_pending$)/;
 // 預覽用：寫入只留在記憶體裡，不會真的存到 KV（不存通知、不記點）
 function dryKV(kv) {
     const mem = new Map();
@@ -4342,6 +4342,15 @@ async function handleLineEventCore(env, event) {
     const tailM = compact.match(/^(.*?(?:\+1|\+\+|-1))((?:\+1)+|[^0-9+\-][^+\-]{0,14})$/);
     if (tailM && !/[嗎?？誰幾]/.test(tailM[2])) { remark = tailM[2]; compact = tailM[1]; }
 
+    // 14:00 後「重新生通知」先問過，2 分鐘內回「確定」才整份重排（韋伶 12-27「好」）
+    if (groupId && CLEAR_YES_RE.test(compact)) {
+        const rp = await kvGetJson(env, RENOTICE_PENDING_KEY, null);
+        if (rp && Date.now() - Date.parse(rp.at) < 2 * 60 * 1000 && rp.day === taipeiToday()) {
+            await env.BALL_KV.delete(RENOTICE_PENDING_KEY);
+            if (!scope().club && !(await isAdmin(env, userId))) return `只有${await adminName()}可以重新生通知`;
+            return await buildNotice(env, true);
+        }
+    }
     // 「今天全部取消」「明天全部取消」：先問確定、清掉後 30 分鐘內可以「復原名單」
     const clearReply = await maybeClearList(env, groupId, compact);
     if (clearReply) return clearReply;
@@ -4415,6 +4424,14 @@ async function handleLineEventCore(env, event) {
     if (/^重新生通知$/.test(compact)) {
         // 別的球團沒有團主，大家都可以重新生通知
         if (!scope().club && !(await isAdmin(env, userId))) return `只有${await adminName()}可以重新生通知`;
+        // 14:00（打電話訂場地）之後、今天已經排過人：先問，回「確定」才重排；14:00 前照舊直接排
+        const saved = await kvGetJson(env, noticeKey(taipeiToday()), null);
+        const hasPeople = saved && ([...Object.values(saved.slots || {}).flat(), ...(saved.head || [])].length > 0);
+        if (groupId && hasPeople && pastBookingTime()) {
+            await env.BALL_KV.delete(CLEAR_PENDING_KEY); // 一次只等一件事的「確定」
+            await env.BALL_KV.put(RENOTICE_PENDING_KEY, JSON.stringify({ day: taipeiToday(), at: new Date().toISOString() }), { expirationTtl: 300 });
+            return `${cfg().bookingTime} 場地應該已經訂好了，真的要全部重排嗎？2 分鐘內回「確定」才會排（只想加人或改時間，打「生通知」或「名字 改 幾點」就好）`;
+        }
         return await buildNotice(env, true);
     }
     // 別的球團：「配8個人頭 從19:00」今天用幾張人頭卡、從幾點開始；「取消人頭」回到預設
@@ -5113,7 +5130,9 @@ async function addSignup(env, { userId, groupId, msgId, via, player = null, rawN
     const pos = () => existing.findIndex(s => signupKey(s) === signupKey(entry)) + 1;
     const name = player ? shortName(player.label) : rawName;
     if (existing.some(s => signupKey(s) === signupKey(entry) && !(s.via === 'proxy' && via !== 'proxy'))) {
-        return { status: 'already', name: name || (await lineDisplayName(env, groupId, userId)) || '你', pos: pos(), total: existing.length, date: today };
+        // 有人貼了名單、名單上沒有他（韋伶 12-27「要，提醒一下」）：不說「已經在名單上」，說怎麼排進去
+        const off = player ? await offListHint(env, today, player) : null;
+        return { status: 'already', name: name || (await lineDisplayName(env, groupId, userId)) || '你', pos: pos(), total: existing.length, date: today, ...(off ? { offList: off } : {}) };
     }
     if (!player && !rawName) entry.displayName = await lineDisplayName(env, groupId, userId);
     await saveSignup(env, today, entry);
@@ -5303,6 +5322,7 @@ function tidy(t) {
 function signupConfirm(res, extra = null) {
     if (!res) return null;
     const dayWord = res.date === taipeiToday() ? '今天' : '明天';
+    if (res.status === 'already' && res.offList) return `${tidy(`${res.name} ${dayWord}有報名，但貼的名單上沒有`)}，要排進去打「${res.offList}」`;
     const line = tidy(pickOne(res.status === 'already' ? CUTE_ALREADY : CUTE_ADDED)(res.name, dayWord, res.pos));
     return extra && res.status !== 'already' ? `${line} ${extra}` : line;
 }
@@ -5776,6 +5796,13 @@ const CLEAR_ASK_RE = /^(?:可愛)?(?:球經)?(?:(今天|今日|明天)?(?:的)?(
 const CLEAR_YES_RE = /^(?:確定|確認|確定清空|確定清掉|確定取消)[!！]?$/; // 「好」「對」太常講，不算
 const CLEAR_UNDO_RE = /^(?:復原|恢復|還原)(?:今天|明天)?(?:的)?(?:報名)?名單$/;
 const CLEAR_PENDING_KEY = 'line_clear_pending';
+const RENOTICE_PENDING_KEY = 'line_renotice_pending'; // 14:00 後「重新生通知」等「確定」
+// 今天已經過了打電話訂場地的時間（cfg().bookingTime，台北時間）
+function pastBookingTime() {
+    const now = new Date(Date.now() + 8 * 3600 * 1000);
+    const [bh, bm] = cfg().bookingTime.split(':').map(Number);
+    return now.getUTCHours() * 60 + now.getUTCMinutes() >= bh * 60 + bm;
+}
 const CLEAR_UNDO_KEY = 'line_clear_undo';
 async function maybeClearList(env, groupId, compact) {
     const ask = compact.match(CLEAR_ASK_RE);
@@ -5791,6 +5818,7 @@ async function maybeClearList(env, groupId, compact) {
         const date = word === '明天' ? addDays(today, 1) : today;
         const n = (await loadSignups(env, date)).length;
         if (!n) return `${word}還沒有人報名，不用清`;
+        await env.BALL_KV.delete(RENOTICE_PENDING_KEY); // 一次只等一件事的「確定」
         await env.BALL_KV.put(CLEAR_PENDING_KEY, JSON.stringify({ date, word, n, at: new Date().toISOString() }), { expirationTtl: 300 });
         const heads = word === '今天' && await usesHeadCards(env, today);
         return `要清掉${word} ${n} 位的報名嗎？2 分鐘內回「確定」才會清（${word}排好的通知${heads ? '和人頭卡記點' : ''}也會一起取消），不清就不用理我`;
@@ -6740,6 +6768,14 @@ async function adoptSchedule(env, parsed, players, posterId = null, opts = {}) {
     }
     if (parsed.unknown.length) notes.push(`名單裡這幾行對不到網站上的人：${parsed.unknown.join('、')}`);
     if (bannedListed.length) notes.push(`名單裡這幾張卡還在禁用中：${bannedListed.join('、')}`);
+    // 有報名、但貼的名單上沒有的人（人頭卡、禁用中的不算）：照貼的排，提醒一聲（韋伶 12-27「要，提醒一下」）
+    const missing = [];
+    for (const s of signups) {
+        const p = s.playerId && players.find(x => cardOf(x.id) === cardOf(s.playerId));
+        if (!p || listed.has(cardOf(p.id)) || p.headCard || bans.some(r => cardOf(r.playerId) === cardOf(p.id) && r.availDate > today)) continue;
+        if (!missing.includes(p)) missing.push(p);
+    }
+    if (missing.length) notes.push(`${missing.map(p => shortName(p.label)).join('、')}有報名，但貼的名單上沒有；要排進去打「${slotHintCmd(parsed.slots, shortName(missing[0].label), today)}」`);
     if (!notes.length) return null; // 都對得到就不回話
     return '收到新名單。' + notes.join('\n');
 }
@@ -6747,6 +6783,19 @@ async function adoptSchedule(env, parsed, players, posterId = null, opts = {}) {
 // 貼的名單上有排到的人＝今天 +1（人頭卡不算，因為那是借卡、不是本人來打）。
 // 記成別人幫他 +1（via proxy、src schedule），所以他自己 -1、「名字-1」都取消得掉；
 // 再貼一份新名單時，上一份名單幫他 +1、這份沒有他的，那筆自動取消（自己或別人另外 +1 的不動）。
+// 貼的名單（manual）上沒有這個人：回「名字 改 幾點」讓大家照打（先找還差一位的時段，再找有空的）；在名單上或不是貼的名單就回 null
+async function offListHint(env, day, player) {
+    const n = await kvGetJson(env, noticeKey(day), null);
+    if (!n || !n.manual || !player) return null;
+    const c = cardOf(player.id);
+    if ([...Object.values(n.slots || {}).flat(), ...(n.head || [])].some(id => cardOf(id) === c)) return null;
+    return slotHintCmd(n.slots || {}, shortName(player.label), day);
+}
+function slotHintCmd(slots, name, day) {
+    const order = orderedSlots(cfg().times.filter(t => t >= cfg().firstPlayerSlot));
+    const t = order.find(x => (slots[x] || []).length % 2 === 1) || order.find(x => (slots[x] || []).length < MAX_PER_SLOT) || order[0];
+    return `${scope().tmr || day !== taipeiToday() ? '明天 ' : ''}${name} 改 ${t}`;
+}
 async function signupFromSchedule(env, day, parsed, players, posterId, postedAt) {
     const signups = await loadSignups(env, day, false);
     const listed = new Set();
@@ -6905,7 +6954,7 @@ async function shortCallLine(env, day) {
 async function shortCallLines(env) {
     const sc = scopeStore.getStore();
     const days = sc && sc.signupTouched ? [...sc.signupTouched].sort() : [];
-    if (!days.length || sc.preview) return [];
+    if (!days.length || sc.preview || (sc.flags && sc.flags.gapSaid)) return []; // 改時間的回覆已經說了哪個時段還差一位
     const out = [];
     for (const d of days) { const l = await shortCallLine(env, d).catch(() => null); if (l) out.push(l); }
     return out;
@@ -7169,7 +7218,7 @@ async function rescheduleMoves(env, site, times, moves, { errors = [], sounds = 
     }
     if (!touched.length) return tidy([...lines, ...errors].join('\n')) || null;
     const nm = x => shortName((site.players.find(p => p.id === x || cardOf(p.id) === cardOf(x)) || {}).label || x);
-    const warns = refillSlots(state, times, nm).filter(x => !x.includes('往前補到'));
+    const warns = await fillGaps(env, state, times, site.players, nm);
     // 最後的結果一次說清楚：指定的人改到哪、誰被對調或往前補到哪
     const after = where();
     for (const card of movedCards) lines.push(before[card] ? `已幫 ${nm(card)} 從 ${before[card]} 改到 ${after[card]}` : `已把 ${nm(card)} 排進 ${after[card]}`);
@@ -7338,8 +7387,10 @@ async function maybeReschedule(env, userId, raw) {
     }
     const res = moveInNotice(state, myId, current, dest, times, site.players);
     if (!res.ok) return `${name}：${res.msg}`;
+    const nm = x => shortName((site.players.find(p => p.id === x || cardOf(p.id) === cardOf(x)) || {}).label || x);
+    const gaps = await fillGaps(env, state, times, site.players, nm);
     await kvPutJson(env, noticeKey(today), state);
-    return [tidy([`已幫 ${name} 從 ${current} 改到 ${dest}`, ...res.notes].join('\n')) + callGymReminder(current, dest), renderNotice(state.head || [], state.slots, state.courts)];
+    return [tidy([`已幫 ${name} 從 ${current} 改到 ${dest}`, ...res.notes, ...gaps].join('\n')) + callGymReminder(current, dest), renderNotice(state.head || [], state.slots, state.courts)];
 }
 
 // 把一個人移到 dest（current 是他原本的時段，還沒排就是 null），再補位，讓每個時段都是雙數（兩位租一面、四位租兩面）
@@ -7354,23 +7405,54 @@ function moveInNotice(state, id, current, dest, times, players, refill = true) {
     const pinned = new Set(state.pinned || []);
     const notes = [];
     const destList = state.slots[dest] || [];
-    if (destList.length >= MAX_PER_SLOT) {
-        const swap = [...destList].reverse().find(x => !pinned.has(x));
-        if (!current || !swap) return { ok: false, msg: `${dest} 兩面都滿了（${destList.map(nm).join('、')}），沒有改，可以先把裡面一位改到別的時段` };
-        state.slots[dest] = destList.map(x => x === swap ? id : x);
-        state.slots[current] = state.slots[current].map(x => x === id ? swap : x);
-        notes.push(`${nm(swap)} 換到 ${current}`);
-    } else {
-        if (current) state.slots[current] = state.slots[current].filter(x => x !== id);
-        state.slots[dest] = [...destList, id];
-    }
+    // 只搬說要改的人（韋伶 12-27「只搬改時間的人 但要提醒一下缺一位」）：滿了就不改，不跟別人對調
+    if (destList.length >= MAX_PER_SLOT) return { ok: false, msg: `${dest} 兩面都滿了（${destList.map(nm).join('、')}），沒有改，可以改別的時段` };
+    if (current) state.slots[current] = state.slots[current].filter(x => x !== id);
+    state.slots[dest] = [...destList, id];
     pinned.add(id);
     state.pinned = [...pinned];
-    if (refill) notes.push(...refillSlots(state, times, nm));
     return { ok: true, notes };
 }
 
-// 單數（1、3 位）的時段，從後面時段拉一位沒指定時間的人來補；最後還是單數的時段提醒一下
+// 改時間之後（韋伶 12-27「只搬改時間的人 但要提醒一下缺一位」）：已經排好的人都不動。
+// 單數（1、3 位）的時段先找「再約一場」的人補（有報名、通知上沒有、沒禁用、照報名先後；貼的名單只算貼了之後才 +1 的），
+// 補不了就在回覆說哪個時段還差一位。不成團的日子不補。說過的事，同一則回覆的「缺一就成團」就不再喊。
+async function fillGaps(env, state, times, players, nm) {
+    const day = taipeiToday();
+    const order = orderedSlots(times.filter(t => t >= cfg().firstPlayerSlot));
+    const notes = [];
+    const noGame = !!(await kvGetJson(env, noGameKey(day), null));
+    if (!noGame && order.some(t => (state.slots[t] || []).length % 2 === 1)) {
+        const [signups, bans] = await Promise.all([loadSignups(env, day), loadBanRecords(env)]);
+        const placed = new Set([...Object.values(state.slots).flat(), ...(state.head || []), ...(state.multiHead || [])].map(cardOf));
+        const banned = c => bans.some(r => cardOf(r.playerId) === c && r.availDate > day);
+        const waiting = [];
+        for (const s of signups) {
+            if (!s.playerId || (state.manual && state.at && (!s.at || s.at <= state.at))) continue;
+            const p = players.find(x => cardOf(x.id) === cardOf(s.playerId));
+            if (!p || placed.has(cardOf(p.id)) || banned(cardOf(p.id)) || (p.headCard && s.via === 'proxy')) continue;
+            if (!waiting.includes(p)) waiting.push(p);
+        }
+        for (const t of order) {
+            while ((state.slots[t] || []).length % 2 === 1 && state.slots[t].length < MAX_PER_SLOT && waiting.length) {
+                const p = waiting.shift();
+                state.slots[t].push(p.id);
+                notes.push(`再約一場的 ${shortName(p.label)} 補進 ${t}`);
+            }
+        }
+    }
+    let gap = false;
+    for (const t of order) {
+        const list = state.slots[t] || [];
+        if (list.length === 1) { notes.push(`${t} ${nm(list[0])}還差一位，想打的 +1`); gap = true; }
+        if (list.length === 3) { notes.push(`${t} 有 3 位（${list.map(nm).join('、')}），再一位就湊滿兩面，想打的 +1`); gap = true; }
+        if (list.length === 4) notes.push(`📣 ${t} 有 4 位，要租兩面`);
+    }
+    const sc = scopeStore.getStore();
+    if (gap && sc && sc.flags) sc.flags.gapSaid = true;
+    return notes;
+}
+// 舊的補位（從後面時段一路往前拉人）：韋伶 12-27 決定改時間只搬改時間的人，已經不用了，留著對照
 function refillSlots(state, times, nm) {
     const pinned = new Set(state.pinned || []);
     const notes = [];

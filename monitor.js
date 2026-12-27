@@ -449,7 +449,7 @@ export function slimNotice(n, d) {
     const p = id => [d.cardOf(id), String(id).slice(7).replace(/\d+$/, '')];
     const slots = {};
     for (const [t, ids] of Object.entries(n.slots || {})) if (ids && ids.length) slots[t] = ids.map(p);
-    return { slots, head: (n.head || []).map(p), mh: (n.multiHead || []).map(d.cardOf), manual: n.manual ? 1 : undefined, courts: n.courts };
+    return { slots, head: (n.head || []).map(p), mh: (n.multiHead || []).map(d.cardOf), manual: n.manual ? 1 : undefined, at: n.manual ? n.at : undefined, courts: n.courts };
 }
 
 // 跟 worker.js 的 loadSignups 同一個規則：同一個人只算一筆，本人自己 +1 的優先
@@ -522,7 +522,7 @@ function dayView(gi, day, rows, d, cardDays = new Map(), plan = null) {
     return {
         n: list.length, noGame: !!(n && n.ng), noticeAt: real ? n.at || null : null, manual: !!(j && j.manual), slots, plan: isPlan ? 1 : 0,
         list: list.map(r => ({ key: r.card || uidKey(r.uid), name: r.card ? labelIn(gi, r.card, r.name, d) : r.name, at: r.at, by: r.via === 'proxy' ? r.who || '網站' : null, src: r.src, via: r.via, pair: r.card ? 1 : 0, id: r.card ? undefined : r.k.split(':').slice(2).join(':'), t: placed.get(r.card), pin: pin.has(r.card) && placed.has(r.card) ? 1 : undefined,
-            out: j && !placed.has(r.card) ? (!r.card ? (r.raw ? '名單上沒有這個名字' : '還沒配對') : banned(r.card) ? '卡片禁用中' : isHead(r.card) ? '別人幫人頭卡報的' : '再約一場') : null })), // 生過通知後 +1 的球經會自動排進去，排不進去的就是再約一場
+            out: j && !placed.has(r.card) ? (!r.card ? (r.raw ? '名單上沒有這個名字' : '還沒配對') : banned(r.card) ? '卡片禁用中' : isHead(r.card) ? '別人幫人頭卡報的' : j.manual && j.at && r.at && r.at <= j.at ? '貼的名單上沒有' : '再約一場') : null })), // 生過通知後 +1 的球經會自動排進去，排不進去的就是再約一場；貼名單前就報名、名單上沒有的另外標
     };
 }
 
