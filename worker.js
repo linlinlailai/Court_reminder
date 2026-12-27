@@ -2115,7 +2115,7 @@ async function adminDo(raw, b, audit) {
         const on = b.on === true;
         await setGroupFlag(raw, b.g, 'grabTick', on);
         audit.extra.push({ gid, act: 'set', d: { t: `${on ? '打開' : '關掉'}搶場打勾` } });
-        return { ok: true, text: `搶場打勾${on ? '開了：之後生的通知卡片會有「搶到了」' : '關了：卡片不放按鈕，搶場回報照舊不回'}，最慢一分鐘後生效` };
+        return { ok: true, text: `搶場打勾${on ? '開了：之後生的通知卡片會有「搶到了」' : '關了：卡片不放按鈕，打「730c」照舊不回'}，最慢一分鐘後生效` };
     }
     if (b.act === 'nstyle') {
         const v = NOTICE_STYLES.includes(b.v) ? b.v : null;
@@ -3047,7 +3047,7 @@ const helpText = () => localizeExamples(HELP_TEXT
     .replace('第 8 天可再用', `第 ${cfg().banDays} 天可再用`)
     .replace('有問題找韋伶～', askLine().replace(/^\n/, ''))
     + (scope().club ? '\n\n' + headsHelp() : '')
-    + (cfg().grabTick === true ? '\n\n【搶場打勾】\n• 搶到場地：照平常回報「730c」（時間＋場地），或按通知卡片上那個時段的回報按鈕，效果一樣\n• 回報錯了：按「回報錯了，取消」，或打「取消搶到 7:30」\n• 搶場狀況：看哪些時段搶到了、還差哪些' : ''));
+    + (cfg().grabTick === true ? '\n\n【搶場打勾】\n• 搶到場地：按通知卡片上那個時段的「我搶到了」，或直接打「730c」（時間＋場地），效果一樣\n• 按錯了：按「按錯了，取消」，或打「取消搶到 7:30」\n• 搶場狀況：看哪些時段搶到了、還差哪些' : ''));
 // === 別的球團：球經自己說明 ===
 // 「功能」回短選單；「報名說明」「排名單說明」「人頭卡說明」「記點說明」「網站說明」回細項；「全部功能」回完整指令表
 const CLUB_MENU_RE = /^(功能|說明|功能說明|使用說明|指令|指令表|怎麼用|怎麼使用|help|教學|選單|菜單|咒語|你會什麼|你會做什麼|你會幹嘛|你會幹麻|你能做什麼|你可以做什麼|你有什麼功能|有什麼功能|有哪些功能|球經功能|球經說明|可愛球經功能|可愛球經說明|球經會什麼|球經可以做什麼)[?？!！~～。]*$/i;
@@ -3297,7 +3297,7 @@ function grabBtn(label, data, color) {
 }
 // 回報錯了的取消：淡色文字連結，跟回報按鈕看得出不同
 function grabUndoBtn(t, day) {
-    return { type: 'button', style: 'link', color: '#8A8A8A', height: 'sm', margin: 'none', action: { type: 'postback', label: `回報錯了，取消 ${t}`.slice(0, 20), data: grabData(false, day, t) } };
+    return { type: 'button', style: 'link', color: '#8A8A8A', height: 'sm', margin: 'none', action: { type: 'postback', label: `按錯了，取消 ${t}`.slice(0, 20), data: grabData(false, day, t) } };
 }
 // 這個時段的狀態（字，不是按鈕）：「⬜ 還沒搶到」「✅ 小華 C」，好幾面的一面一行
 function grabStatusLines(l, need, court) {
@@ -3308,8 +3308,8 @@ function grabStatusLines(l, need, court) {
 // 時段的回報按鈕：第一面帶名單上的場地（按了＝打「730c」）；好幾面的後面幾面不知道場地，寫「回報第二面」
 function grabSlotBtn(t, day, l, need, court, color) {
     if (l.length >= need) return null;
-    return l.length ? grabBtn(`回報第${'一二三四五六七八九十'[l.length] || l.length + 1}面 ${t}`, grabData(true, day, t), color)
-        : grabBtn(`按我回報 ${t}${court ? ' ' + court : ''}`, grabData(true, day, t, court), color);
+    return l.length ? grabBtn(`我搶到第${'一二三四五六七八九十'[l.length] || l.length + 1}面 ${t}`, grabData(true, day, t), color)
+        : grabBtn(`我搶到了 ${t}${court ? ' ' + court : ''}`, grabData(true, day, t, court), color);
 }
 // 打勾狀況的小卡片：每個時段名字、狀態，還沒搶到的有回報按鈕，搶到的有取消
 function grabFlex(rows, head, day, sub = '') {
@@ -3327,7 +3327,7 @@ function grabFlex(rows, head, day, sub = '') {
             ...(btn ? [btn] : []), ...(r.l.length ? [grabUndoBtn(r.t, day)] : [])] });
     });
     body.push(fText(grabFoot(rows), { size: 'sm', weight: 'bold', color: '#6B2D52', margin: 'md' }));
-    if (rows.some(r => !r.done)) body.push(fText(`搶到了按按鈕，或照平常回報「${grabShort(rows.find(r => !r.done).t, rows.find(r => !r.done).court0 || 'c')}」都可以`, { size: 'xs', color: '#8A8A8A' }));
+    if (rows.some(r => !r.done)) body.push(fText(`搶到了就按按鈕，或直接打「${grabShort(rows.find(r => !r.done).t, rows.find(r => !r.done).court0 || 'c')}」`, { size: 'xs', color: '#8A8A8A' }));
     const bubble = { type: 'bubble', size: 'mega', body: { type: 'box', layout: 'vertical', paddingAll: '12px', contents: body } };
     return { type: 'flex', altText: (head || '搶場狀況').slice(0, 400), contents: bubble };
 }
@@ -3374,7 +3374,7 @@ async function grabDo(env, event, on, day, items, from) {
             grabLog(event, who, 'grab', x.t + (x.court ? ' ' + x.court : ''));
             // 第一面跟名單寫的不同才說（第二面以後本來就是別的場地）
             const first = ((r.all || {})[x.t] || [])[0];
-            if (x.court && s.courts[x.t] && x.court !== s.courts[x.t] && first && first.court === x.court) moved.push(`${x.t} 名單上寫 ${s.courts[x.t]}，照回報記 ${x.court}`);
+            if (x.court && s.courts[x.t] && x.court !== s.courts[x.t] && first && first.court === x.court) moved.push(`${x.t} 名單上寫 ${s.courts[x.t]}，照你打的記 ${x.court}`);
         } else if (on && (r.res === 'full' || r.res === 'dup')) dup.push(x);
         else if (on && r.res === 'again') again.push(x);
         else if (!on && r.res && r.res.removed) { did.push({ ...x, was: r.res.removed.by }); grabLog(event, who, 'ungrab', x.t); }
@@ -3383,9 +3383,9 @@ async function grabDo(env, event, on, day, items, from) {
     const rows = grabRows(s, ticks);
     if (on && !did.length) {
         // 同一個人再按一次：不出聲；別人按已經搶到的：說一句；還缺面的時段同一個人再按：請他打場地才記
-        const ag = again.map(x => `${who.by}已經回報 ${x.t} 一面了，如果又搶到一面，打「${grabShort(x.t)}e」（e 換成你搶到的場地）`);
+        const ag = again.map(x => `${who.by}已經搶到 ${x.t} 一面了，又搶到一面就打「${grabShort(x.t)}e」（e 換成你搶到的場地）`);
         if (!dup.length) return ag.length ? ag.join('\n') : null;
-        return [...ag, ...dup.map(x => { const r = rows.find(y => y.t === x.t); return `${x.t} ${r && r.l.length ? r.l.map(y => y.by).join('、') + ' ' : ''}已經回報搶到了 👍`; })].join('\n');
+        return [...ag, ...dup.map(x => { const r = rows.find(y => y.t === x.t); return `${x.t} ${r && r.l.length ? r.l.map(y => y.by).join('、') + ' ' : ''}已經搶到了 👍`; })].join('\n');
     }
     if (!on && !did.length) return `${ok.map(x => x.t).join('、')} 本來就還沒有人按搶到`;
     const label = x => { const c = x.court || s.courts[x.t] || ''; return x.t + (c ? ' ' + c : ''); };
@@ -3456,7 +3456,7 @@ async function grabShow(env, event, out, notices) {
         const st = await grabState(env, day);
         if (!st) continue;
         const rows = grabRows(st, ticks);
-        const head = `${day === today ? '' : '明天 '}搶到場地按這裡回報`;
+        const head = `${day === today ? '' : '明天 '}搶到場地就按這裡`;
         const sub = day === today ? '' : '明天才能按，今天按了不會記';
         const text = grabText(rows, head, '打錯了打「取消搶到 幾點」');
         for (const n of texts) {
@@ -6364,8 +6364,8 @@ function noticeFlex(data, extra = [], notes = []) {
         // 搶場打勾：名字下面一行狀態（⬜ 還沒搶到／✅ 小華 C），再下面整條回報按鈕；搶到了按鈕就不見
         const l = g.ticks[r.t] || [], need = grabNeed(r.people.length), cs = [...new Set(l.map((x, i) => x.court || (i ? '' : r.court)).filter(Boolean))];
         const court = cs.length ? cs.join('、') : r.court;
-        const btn = l.length >= need ? null : l.length ? grabBtn(`回報第${'一二三四五六七八九十'[l.length] || l.length + 1}面 ${r.t}`, `grab|1|${g.day}|${r.t}|${g.tag}`, fg)
-            : grabBtn(`按我回報 ${r.t}${r.court ? ' ' + r.court : ''}`, `grab|1|${g.day}|${r.t}|${g.tag}${r.court ? '|' + r.court : ''}`, fg);
+        const btn = l.length >= need ? null : l.length ? grabBtn(`我搶到第${'一二三四五六七八九十'[l.length] || l.length + 1}面 ${r.t}`, `grab|1|${g.day}|${r.t}|${g.tag}`, fg)
+            : grabBtn(`我搶到了 ${r.t}${r.court ? ' ' + r.court : ''}`, `grab|1|${g.day}|${r.t}|${g.tag}${r.court ? '|' + r.court : ''}`, fg);
         return { type: 'box', layout: 'vertical', backgroundColor: bg, cornerRadius: '10px', paddingAll: '8px', contents: [
             { type: 'box', layout: 'horizontal', spacing: 'sm', contents: [
                 { type: 'box', layout: 'vertical', flex: 3, justifyContent: 'center', contents: [fText(r.t, { size: 'md', weight: 'bold', color: fg }), ...(court ? [fText('場地 ' + court, { size: 'xs', color: fg })] : [])] },
@@ -6378,7 +6378,7 @@ function noticeFlex(data, extra = [], notes = []) {
     if (extra.length) body.push({ type: 'separator', color: '#EEEEEE' });
     body.push(head, ...data.rows.map(slotBox));
     if (!data.rows.length) body.push(fText('還沒有人排進時段', { size: 'sm', color: '#666666' }));
-    if (data.grab && data.rows.length) body.push(fText(`搶到場地就按那個時段的按鈕，或照平常回報「${grabShort(data.rows[0].t, data.rows[0].court || 'c')}」，大家都看得到`, { size: 'xs', color: '#8A8A8A', margin: 'sm' }));
+    if (data.grab && data.rows.length) body.push(fText(`搶到了就按那個時段的按鈕，或直接打「${grabShort(data.rows[0].t, data.rows[0].court || 'c')}」，大家都看得到`, { size: 'xs', color: '#8A8A8A', margin: 'sm' }));
     const ns = notes.filter(Boolean);
     if (ns.length) body.push({ type: 'separator', color: '#EEEEEE', margin: 'md' }, ...ns.map(x => fText(x, { size: 'xs', color: '#555555' })));
     const bubble = {
