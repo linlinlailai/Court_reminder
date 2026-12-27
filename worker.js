@@ -6109,7 +6109,8 @@ async function buildMultiHeadNotice(env, c) {
         else if (newly.length && noSignups) notes.push(`${what}，今天還沒有人 +1，先不設成禁用；有人 +1 之後再打一次「生通知」才會設`);
         else notes.push(what + (newly.length ? `，系統已自動把卡設成禁用（${fmtMD(availDate)} 起可再用）` : '，今天已經自動設成禁用了'));
     }
-    if (!plan.count && plan.off && !plan.manual) notes.push('今天沒排人頭卡；要排就跟我說，例如「排8個人頭 從19:00開始 一個時段排3個」');
+    // 設定頁沒勾「每天自動排人頭卡」的團，生通知不再提醒怎麼排人頭卡（韋伶 12-27：UC 沒在用人頭，關掉就不要提示）；
+    // 有人問「今天幾個人頭」或打指令排，照樣回答（headsStatusText）
     if (chosen.length < plan.count) notes.push(`可用的人頭卡只有 ${chosen.length} 張，不夠 ${plan.count} 張`);
     if (noRoom.length) notes.push(`時段不夠排人頭卡：${noRoom.map(p => shortName(p.label)).join('、')} 沒排進去`);
     if (unmatched.length) notes.push(`還沒對應、沒排進去：${unmatched.join('、')}（到網站「LINE 配對」選一次是誰，再打一次「生通知」）`);
