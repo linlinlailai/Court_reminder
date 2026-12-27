@@ -4241,6 +4241,12 @@ async function handleLineEventCore(env, event) {
     if (/\n/.test(text) && /\d{1,2}[:：]\d{2}/.test(text)) {
         const site = await loadSiteData();
         const parsed = site.players.length ? parseScheduleText(text, site.times.length ? site.times : cfg().times, site.players) : null;
+        if (parsed && pastedListDay(text) === 'tmr') {
+            // 名單最上面寫明天（網站「明天」那份複製來的）：算明天的名單，人頭卡明天打「生通知」才記點
+            const e = { ...env, BALL_KV: noBanKV(env.BALL_KV) };
+            const r = await inTomorrow(() => adoptSchedule(e, parsed, site.players, userId, { banLater: true }));
+            return r ? '📅 收到明天的名單。' + String(r).replace(/^收到新名單。/, '').replace(/今天/g, '明天') : null;
+        }
         if (parsed) return await adoptSchedule(env, parsed, site.players, userId);
     }
 
@@ -6290,12 +6296,25 @@ async function maybeSetEnglishName(env, userId, text) {
     return reply;
 }
 
-async function adoptSchedule(env, parsed, players, posterId = null) {
+// 貼的名單第一個時段前面寫了明天（或明天的日期，例如網站「明天」那份開頭的「📅 明天（12/28（週一））的通知」）→ 'tmr'。
+// 寫的日期是今天（過了半夜才貼）就還是今天的
+function pastedListDay(text) {
+    const pre = [];
+    for (const l of String(text).split(/\r?\n/)) { if (SLOT_HEADER_RE.test(l.trim())) break; pre.push(l); }
+    const p = pre.join(' ').normalize('NFKC');
+    const today = taipeiToday(), tmr = addDays(today, 1);
+    const md = d => `${Number(d.slice(5, 7))}/${Number(d.slice(8))}`;
+    const dates = [...p.matchAll(/(\d{1,2})\/(\d{1,2})/g)].map(m => `${Number(m[1])}/${Number(m[2])}`);
+    if (dates.length) return dates.includes(md(tmr)) && !dates.includes(md(today)) ? 'tmr' : null;
+    return /明天|明日/.test(p) ? 'tmr' : null;
+}
+async function adoptSchedule(env, parsed, players, posterId = null, opts = {}) {
     auditAct('sched');
     const today = taipeiToday();
     const newPlayers = await addPlayersFromLines(env, parsed, players);
     const postedAt = new Date().toISOString();
-    await kvPutJson(env, noticeKey(today), { slots: parsed.slots, head: [], courts: parsed.courts, manual: true, at: postedAt });
+    // banLater：前一天貼的明天名單，人頭卡當天有人打「生通知」才記點（跟「生明天通知」一樣）
+    await kvPutJson(env, noticeKey(today), { slots: parsed.slots, head: [], courts: parsed.courts, manual: true, at: postedAt, ...(opts.banLater ? { banLater: true } : {}) });
     await signupFromSchedule(env, today, parsed, players, posterId, postedAt); // 新球員已經加進 players 了
 
     const noGame = !!(await kvGetJson(env, noGameKey(today), null));
@@ -6380,13 +6399,32 @@ async function buildFromManual(env, prev, players, times, signups, selfHead, isB
     // 貼的名單上的人不搬；之後才 +1 的人湊兩人一組
     const paired = pairUpFixed(slots, playerSlots, [...Object.values(prev.slots).flat(), ...(prev.pinned || [])], added.map(a => a.id));
     const where = id => Object.keys(slots).find(t => slots[t].includes(id));
-    if (added.length) await kvPutJson(env, noticeKey(today), { ...prev, slots });
+    // 前一天貼的明天名單：當天第一次「生通知」才幫名單上的人頭卡記點（不成團、本人 +1、已經禁用中的不記）
+    let banLater = !!prev.banLater, headNote = '';
+    if (banLater && !scope().tmr) {
+        const noGame = !!(await kvGetJson(env, noGameKey(today), null));
+        if (!noGame) {
+            const bans = await loadBanRecords(env), availDate = addDays(today, cfg().banDays), done = [];
+            for (const id of Object.values(prev.slots).flat()) {
+                const p = players.find(x => cardOf(x.id) === cardOf(id));
+                if (!p || !p.headCard || selfHead(p) || bans.some(r => cardOf(r.playerId) === cardOf(p.id) && r.availDate > today)) continue;
+                bans.push({ id: `${Date.now()}${done.length}`, playerId: p.id, playerLabel: p.label, banDate: today, availDate, source: 'notice' });
+                done.push(shortName(p.label));
+            }
+            if (done.length) await saveBanRecords(env, bans);
+            if (done.length) headNote = `名單上的人頭卡：${done.join('、')}，今天照常用，系統已自動把卡設成禁用（${fmtMD(availDate)} 起可再用）`;
+            banLater = false;
+        }
+    }
+    const { banLater: _was, ...rest } = prev;
+    if (added.length || prev.banLater !== banLater) await kvPutJson(env, noticeKey(today), { ...rest, slots, ...(banLater ? { banLater: true } : {}) });
     const notes = [scope().club ? '今天照群組裡貼的新名單（要全部重排打「重新生通知」）' : `今天照群組裡貼的新名單（要全部重排請${adminShortName(players)}打「重新生通知」）`];
     if (added.length) notes.push(`之後新 +1 的已補上：${added.map(a => `${a.label}（${where(a.id) || a.t}）`).join('、')}`);
     notes.push(...pairUpNotes(paired, id => shortName((players.find(x => x.id === id) || {}).label || id), slotChanges(starts, slots)));
     if (unmatched.length) notes.push(`還沒對應、沒排進去：${unmatched.join('、')}`);
     if (skipped.length) notes.push(`禁用中、沒排：${skipped.join('、')}`);
     if (overflow.length) notes.push(`時段不夠、沒排到：${overflow.join('、')}`);
+    if (headNote) notes.push(headNote);
     return [renderNotice([], slots, prev.courts), notes.join('\n')];
 }
 

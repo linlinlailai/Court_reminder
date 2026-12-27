@@ -90,6 +90,8 @@
         .seg button { flex: 1; border: 0; background: none; border-radius: 24px; min-height: 48px; padding: 5px 8px; color: var(--dim); font-weight: 700; line-height: 1.25; }
         .seg button small { display: block; font-size: 13px; font-weight: 600; }
         .seg button.active { background: var(--card); color: var(--ink); box-shadow: 0 2px 0 var(--line); }
+        .day-card .seg button { min-height: 56px; font-size: 17px; }
+        .day-hint { margin: 10px 4px 0; }
         .empty { display: flex; align-items: center; gap: 12px; background: var(--soft); border-radius: 18px; padding: 12px 16px; color: var(--dim); }
         .empty svg { width: 52px; height: 60px; flex: none; }
         .note { color: var(--dim); font-size: 15px; margin: 6px 0; }
@@ -507,13 +509,21 @@
 
         <div id="generator" class="tab-content active">
 
+            <section class="card day-card">
+                <div class="seg" id="daySeg" role="group" aria-label="排哪一天的通知">
+                    <button type="button" class="active" aria-pressed="true" onclick="switchDay(0, true)">今天<small id="dayLbl0"></small></button>
+                    <button type="button" aria-pressed="false" onclick="switchDay(1, true)">明天<small id="dayLbl1"></small></button>
+                </div>
+                <p class="hint day-hint" id="dayHint" hidden>這是明天的通知：複製或分享都不會記點，明天的人頭卡當天才記點</p>
+            </section>
+
             <section class="card">
                 <h2>選時段，再點要打球的人</h2>
                 <div class="time-buttons" id="timeButtons"></div>
             </section>
 
             <section class="card signup-panel" id="signupPanel" hidden>
-                <h2>今天 LINE 報名 <span class="cnt" id="signupCount"></span></h2>
+                <h2><span class="day-word">今天</span> LINE 報名 <span class="cnt" id="signupCount"></span></h2>
                 <div id="signupList"></div>
                 <div class="two">
                     <button type="button" class="btn sm" onclick="rearrangeFromSignups()">照報名重排</button>
@@ -554,7 +564,7 @@
             </section>
 
             <section class="card output-section">
-                <h2>生成的訊息</h2>
+                <h2><span class="day-word">今天</span>的通知</h2>
                 <textarea id="output" readonly placeholder="選好時段和人，訊息就會出現在這裡" aria-label="生成的訊息"></textarea>
                 <div class="action-buttons">
                     <button class="btn go copy-btn" onclick="copyToClipboard()"><svg class="i" aria-hidden="true"><use href="#i-copy"/></svg>複製文字</button>
@@ -1086,10 +1096,25 @@
             headSlot: '18:30',     // 人頭卡時段
             firstSlot: '19:00',    // 報名的人從這個時段開始排
             headPick2: true,       // 沒有 bot 的通知時，網站自己在人頭卡時段挑兩張（別的球團設成很多張或不自動排時關掉）
+            bookingTime: '14:00',  // 幾點開始打電話約場地（之後今天排好的人就不換時段）
         };
         let selectedTime = null;
         const assignments = {};
         const playerStatus = {};
+        const handPlaced = new Set();  // 自己點進時段的人（自動排的時候不搬）
+
+        // === 今天／明天（韋伶 12-27：有些球團前一天就報明天）===
+        // 兩天的名單分開存，用真正的日期當鍵；過了半夜，原本「明天」那份就變成今天的。
+        let viewOffset = 0;            // 0 今天、1 明天
+        let shownDate = viewDate(0);   // 畫面上這份名單是哪一天的
+        let dayChosen = false;         // 自己按過今天／明天就照他選的，直到重新打開
+        let viewToken = 0;             // 換天時加一，晚回來的請求不會寫到另一天
+        function viewDate(off = viewOffset) {
+            const d = new Date();
+            d.setDate(d.getDate() + off);
+            return localDateStr(d);
+        }
+        function dayWord() { return viewOffset ? '明天' : '今天'; }
 
 
         // headCard: true = 人頭卡。排進當天名單、按「複製文字」或「分享到 LINE」時會自動記點（禁用一週）。
@@ -1235,7 +1260,9 @@
                     if (playerStatus[player.id] === selectedTime) {
                         assignments[selectedTime] = assignments[selectedTime].filter(id => id !== player.id);
                         delete playerStatus[player.id];
+                        handPlaced.delete(player.id);
                     } else {
+                        handPlaced.add(player.id); // 自己點的位置，自動排的時候不搬
                         if (playerStatus[player.id]) {
                             const oldTime = playerStatus[player.id];
                             assignments[oldTime] = assignments[oldTime].filter(id => id !== player.id);
@@ -1298,7 +1325,8 @@
 
         // 更新輸出訊息
         function updateOutput() {
-            let message = GROUP.noticeHeader + "\n";
+            // 明天的通知最上面寫日期，跟群組「生明天通知」一樣；貼回群組時球經也看得出是明天的名單
+            let message = (viewOffset ? `📅 明天（${formatBanDate(shownDate)}）的通知\n` : '') + GROUP.noticeHeader + "\n";
             const sortedTimes = orderedTimes(Object.keys(assignments).sort());
             sortedTimes.forEach(time => {
                 if (assignments[time] && assignments[time].length > 0) {
@@ -1331,6 +1359,11 @@
             });
         }
 
+        // 選的那天還在禁用中的卡（可使用日在那天之後）；選明天時，明天就能用的卡可以排
+        function recomputeBans() {
+            activeBannedIds = new Set(banRecordsCache.filter(r => r.availDate > shownDate).map(r => r.playerId.slice(0, 7)));
+        }
+
         function toggleBanBlock() {
             const toggle = document.getElementById('banToggle');
             toggle.setAttribute('aria-expanded', toggle.classList.toggle('open'));
@@ -1359,9 +1392,7 @@
                 const records = data.records || [];
                 banRecordsCache = records;
                 const today = new Date(); today.setHours(0, 0, 0, 0);
-                activeBannedIds = new Set(
-                    records.filter(r => new Date(r.availDate + 'T00:00:00') > today).map(r => r.playerId.slice(0, 7))
-                );
+                recomputeBans();
                 applyBanWarnings();
                 if (records.length === 0) {
                     listEl.innerHTML = '<p class="note">目前無禁用紀錄</p>';
@@ -1442,6 +1473,10 @@
         // 人頭卡自動記點：當天名單裡有 headCard 的人，複製或分享名單時自動新增禁用紀錄（今天禁用，第 8 天可用）。
         // 已在禁用中的卡會跳過，所以同一天重複複製不會重複記。
         async function autoBanHeadCards() {
+            if (checkRollover() || viewOffset === 1) {
+                if (viewOffset === 1) showSuccessMessage('這是明天的通知，人頭卡沒有記點，明天當天才記點');
+                return;
+            }
             if (await refreshNoGame()) {
                 showSuccessMessage('今天不成團，人頭卡沒有記點');
                 return;
@@ -1485,11 +1520,13 @@
         // === 今天不成團：當天人頭卡不記點 ===
         // 狀態存在 Worker（line_nogame:<日期>），群組有人說「不成團」或這裡按按鈕都會設定；bot 和網站共用。
         let noGameToday = false;
+        let noGameKnown = false;
 
         function renderNoGameBtn() {
             const btn = document.getElementById('noGameBtn');
             if (!btn) return;
             btn.classList.toggle('on', noGameToday);
+            btn.hidden = !noGameKnown || viewOffset === 1; // 不成團只能設今天
             btn.textContent = noGameToday ? '今天不成團（按一下恢復）' : '今天不成團';
         }
 
@@ -1500,7 +1537,7 @@
                 const data = await res.json();
                 if (data && typeof data.noGame === 'boolean') {
                     noGameToday = data.noGame;
-                    document.getElementById('noGameBtn').hidden = false;
+                    noGameKnown = true;
                     renderNoGameBtn();
                 }
             } catch (e) { /* 讀不到就用上次的狀態 */ }
@@ -1524,25 +1561,28 @@
         }
 
         // === LINE 報名（bot 收到的 +1） ===
-        // 讀 GET /line-signups?date=今天。Worker 還沒部署這個功能時整塊隱藏，不影響其他功能。
+        // 讀 GET /line-signups?date=選的那天（今天或明天）。Worker 還沒部署這個功能時整塊隱藏，不影響其他功能。
+        // todaySignups＝目前選的那天的報名（名字沿用，選明天時就是明天的）
         let todaySignups = [];
 
         async function renderSignups() {
+            checkRollover();
             const panel = document.getElementById('signupPanel');
             const listEl = document.getElementById('signupList');
-            const date = localDateStr(new Date());
+            const date = shownDate, tok = viewToken;
             let data;
             try {
                 const res = await fetch(`${WORKER_URL}/line-signups?date=${date}`);
                 data = await res.json();
             } catch (e) { data = null; }
+            if (tok !== viewToken) return; // 等的時候換了另一天：這份不要用
             if (!data || !Array.isArray(data.signups)) { panel.hidden = true; return; }
             panel.hidden = false;
             todaySignups = data.signups;
             document.getElementById('signupCount').textContent = `${todaySignups.length} 人`;
             listEl.innerHTML = '';
             if (todaySignups.length === 0) {
-                listEl.innerHTML = '<span class="note">今天還沒有人 +1</span>';
+                listEl.innerHTML = `<span class="note">${dayWord()}還沒有人 +1</span>`;
             }
             const signedIds = new Set();
             todaySignups.forEach(s => {
@@ -1577,8 +1617,8 @@
                 const btn = document.getElementById('btn_' + p.id);
                 if (btn) btn.classList.toggle('signed-up', signedIds.has(p.id));
             });
-            await autoArrange(todaySignups);
-            updateSignupChips();
+            await autoArrange(todaySignups, date, tok);
+            if (tok === viewToken) updateSignupChips();
         }
 
         // === 自動排進通知 ===
@@ -1608,14 +1648,16 @@
             playerStatus[id] = t;
         }
 
-        async function autoArrange(signups) {
+        async function autoArrange(signups, date = shownDate, tok = viewToken) {
             await banListReady;
             let notice = null;
             try {
-                const res = await fetch(`${WORKER_URL}/line-notice?date=${localDateStr(new Date())}`);
+                // 選明天時讀的是群組「生明天通知」存的那份
+                const res = await fetch(`${WORKER_URL}/line-notice?date=${date}`);
                 const data = await res.json();
                 if (data && data.notice) notice = data.notice;
             } catch (e) { /* 沒有就自己排 */ }
+            if (tok !== viewToken || date !== shownDate) return; // 等的時候換了另一天
             const findP = id => players.find(p => p.id === id || p.id.slice(0, 7) === String(id).slice(0, 7));
             const selfHeads = selfSignedCards();
             const isSelfHead = p => p.headCard && selfHeads.has(p.id.slice(0, 7));
@@ -1623,7 +1665,7 @@
             const freeHeads = () => players.filter(p => p.headCard && !isSelfHead(p) && !activeBannedIds.has(p.id.slice(0, 7)) && !playerStatus[p.id])
                 .sort((a, b) => lastBan(a).localeCompare(lastBan(b)));
             // 人頭卡本人 +1：今天被當人頭記的點會被 bot 取消，只有之前就禁用中才不排
-            const todayStr = localDateStr(new Date());
+            const todayStr = date;
             const bannedBeforeToday = p => banRecordsCache.some(r => r.playerId.slice(0, 7) === p.id.slice(0, 7) && r.banDate < todayStr && r.availDate > todayStr);
             let changed = false;
             let fill1830 = 0;
@@ -1670,6 +1712,9 @@
                 }
             }
 
+            // 設了每人固定時段的球團：跟球經「生通知」一樣先排固定的人，再兩人一組（丹尼斯和沒設的團照舊）
+            const useFixed = Object.keys(GROUP.fixedSlots || {}).length > 0;
+            const pending = [];
             for (const s of signups) {
                 const p = s.playerId && findP(s.playerId);
                 if (!p || (p.headCard && !isSelfHead(p)) || autoPlaced.has(p.id)) continue;
@@ -1685,6 +1730,7 @@
                 if (playerStatus[p.id] || (isSelfHead(p) ? bannedBeforeToday(p) : activeBannedIds.has(p.id.slice(0, 7)))) continue;
                 let t = noticeSlotOf(p.id);
                 if (!t && fill1830 > 0) { t = AUTO_HEAD_SLOT; fill1830--; }
+                if (!t && useFixed) { pending.push(p); continue; }
                 const fixedT = (GROUP.fixedSlots || {})[p.id.slice(0, 7)];
                 if (!t && fixedT && times.includes(fixedT) && (assignments[fixedT] || []).length < 4) t = fixedT;
                 if (!t) t = orderedTimes(times).find(x => x >= AUTO_FIRST_SLOT && (assignments[x] || []).length < 2);
@@ -1692,16 +1738,116 @@
                 placePlayer(p.id, t);
                 changed = true;
             }
+            if (pending.length && placeLikeBot(pending, notice, date)) changed = true;
             updatePlayerButtons();
             if (changed) updateOutput(); else saveGeneratorState();
         }
 
+        // === 跟球經「生通知」一樣的排法（worker.js 的 openSlot / placeNewPlayer / fixedFirst / pairUpFixed 照抄，改這裡也要改那裡）===
+        // fx：{ 卡號: 'HH:MM' } 每人固定時段；slots：{ 'HH:MM': [id] }；keep：不能搬的人
+        const SLOT_MAX = 4, SLOT_PER = 2;
+        function botOpenSlot(playerSlots, slots) {
+            return playerSlots.find(x => (slots[x] || []).length % 2 === 1 && (slots[x] || []).length < SLOT_MAX)
+                || playerSlots.find(x => (slots[x] || []).length < SLOT_PER);
+        }
+        function botFixedSlotOf(fx, id, playerSlots) {
+            const t = fx[String(id).slice(0, 7)];
+            return t && playerSlots.includes(t) ? t : null;
+        }
+        function botFixedFirst(fx, ids, playerSlots) {
+            return [...ids.filter(id => botFixedSlotOf(fx, id, playerSlots)), ...ids.filter(id => !botFixedSlotOf(fx, id, playerSlots))];
+        }
+        function botPlaceNew(fx, id, playerSlots, slots, keep) {
+            const f = botFixedSlotOf(fx, id, playerSlots);
+            if (f) {
+                const cur = slots[f] || [];
+                if (cur.length >= 2 && cur.length % 2 === 0 && cur.length < SLOT_MAX) {
+                    const guest = cur.find(x => fx[String(x).slice(0, 7)] !== f && !keep.includes(x));
+                    const to = guest && botOpenSlot(playerSlots.filter(x => x !== f), slots);
+                    if (to) {
+                        slots[f] = cur.filter(x => x !== guest);
+                        (slots[to] = slots[to] || []).push(guest);
+                    }
+                }
+                if ((slots[f] || []).length < SLOT_MAX) { (slots[f] = slots[f] || []).push(id); return f; }
+            }
+            const t = botOpenSlot(playerSlots, slots);
+            if (t) (slots[t] = slots[t] || []).push(id);
+            return t;
+        }
+        function botPairUp(fx, slots, playerSlots, keep, newIds) {
+            const keepSet = new Set(keep), fresh = new Set(newIds);
+            const oddSlots = () => playerSlots.filter(t => (slots[t] || []).length % 2 === 1);
+            const pick = from => {
+                const c = (slots[from] || []).filter(id => !keepSet.has(id));
+                if (!c.length) return null;
+                const score = id => (fx[String(id).slice(0, 7)] === from ? 2 : 0) + (fresh.has(id) ? 0 : 1);
+                return c.map((id, i) => [id, score(id), -i]).sort((a, b) => a[1] - b[1] || a[2] - b[2])[0][0];
+            };
+            const move = (id, from, to) => {
+                slots[from] = slots[from].filter(x => x !== id);
+                (slots[to] = slots[to] || []).push(id);
+            };
+            for (let guard = 0; guard < 40; guard++) {
+                const odd = oddSlots();
+                if (odd.length < 2) break;
+                let done = false;
+                for (let ti = 0; ti < odd.length && !done; ti++) {
+                    const to = odd[ti];
+                    if ((slots[to] || []).length >= SLOT_MAX) continue;
+                    for (let fi = odd.length - 1; fi > ti && !done; fi--) {
+                        const id = pick(odd[fi]);
+                        if (id) { move(id, odd[fi], to); done = true; }
+                    }
+                }
+                for (let fi = 0; fi < odd.length && !done; fi++) {
+                    const id = pick(odd[fi]);
+                    if (!id) continue;
+                    const to = odd.find(t => t !== odd[fi] && (slots[t] || []).length < SLOT_MAX);
+                    if (to) { move(id, odd[fi], to); done = true; }
+                }
+                if (!done) break;
+            }
+        }
+        // 今天過了打電話約場地的時間（14:00）：已經排好的人不換時段（球經也一樣）
+        function pastBooking(date) {
+            if (date !== viewDate(0)) return false;
+            const [h, m] = String(GROUP.bookingTime || '14:00').split(':').map(Number);
+            const now = new Date();
+            return now.getHours() * 60 + now.getMinutes() >= h * 60 + m;
+        }
+        // 網站自己排（球經還沒生通知、或生完之後才 +1 的人）：固定時段的人先排，再兩人一組。
+        // 不搬：自己點過的、球經通知上排好的、人頭卡；今天 14:00 後，已經排好的人也不搬
+        function placeLikeBot(pending, notice, date) {
+            const fx = GROUP.fixedSlots || {};
+            const playerSlots = orderedTimes(times.filter(x => x >= AUTO_FIRST_SLOT));
+            const slots = {};
+            playerSlots.forEach(t => { slots[t] = [...(assignments[t] || [])]; });
+            const before = Object.values(slots).flat();
+            const inNotice = id => notice && notice.slots && Object.values(notice.slots).some(a => a.some(x => x.slice(0, 7) === id.slice(0, 7)));
+            const keep = before.filter(id => handPlaced.has(id) || inNotice(id) || (players.find(p => p.id === id) || {}).headCard);
+            if (pastBooking(date)) keep.push(...before);
+            const newIds = [];
+            for (const id of botFixedFirst(fx, pending.map(p => p.id), playerSlots)) {
+                if (botPlaceNew(fx, id, playerSlots, slots, keep)) newIds.push(id);
+            }
+            if (!newIds.length) return false;
+            botPairUp(fx, slots, playerSlots, keep, newIds);
+            playerSlots.forEach(t => {
+                assignments[t] = slots[t];
+                slots[t].forEach(id => { playerStatus[id] = t; });
+                if (!slots[t].length) delete assignments[t];
+            });
+            return true;
+        }
+
         // 照報名重排：清空通知，重新自動排一次
         async function rearrangeFromSignups() {
-            if (!await sure('清掉目前的名單，照今天的 LINE 報名重新排？')) return;
+            if (!await sure(`清掉目前的名單，照${dayWord()}的 LINE 報名重新排？`)) return;
             for (const key in assignments) delete assignments[key];
             for (const key in playerStatus) delete playerStatus[key];
             autoPlaced.clear();
+            handPlaced.clear();
             headAutoDone = false;
             manualAppliedAt = null;
             slotCourts = {};
@@ -1844,8 +1990,8 @@
             x.title = '刪除這筆報名';
             x.setAttribute('aria-label', `刪除「${name}」的報名`);
             x.onclick = async () => {
-                if (!await sure(`刪除「${name}」今天的報名？`, '刪除', true)) return;
-                await apiWrite(`/line-signups/${localDateStr(new Date())}/${encodeURIComponent(s.id)}`, { method: 'DELETE' });
+                if (!await sure(`刪除「${name}」${dayWord()}的報名？`, '刪除', true)) return;
+                await apiWrite(`/line-signups/${shownDate}/${encodeURIComponent(s.id)}`, { method: 'DELETE' });
                 renderSignups();
             };
             return x;
@@ -1867,10 +2013,24 @@
 
         // === 通知產生器自動儲存（當日） ===
         const GEN_KEY = 'badminton_generator';
+        // 存成 { v: 2, days: { 'YYYY-MM-DD': 那天的狀態 } }，今天和明天各一份
+        function readGenStore() {
+            let raw = null;
+            try { raw = JSON.parse(localStorage.getItem(GEN_KEY)); } catch (e) { raw = null; }
+            if (raw && raw.v === 2 && raw.days && typeof raw.days === 'object') return raw;
+            const days = {};
+            // 舊格式（只存一天、日期用 UTC）：跟以前一樣，UTC 日期是今天才還原，當成今天的
+            if (raw && raw.date && raw.date === new Date().toISOString().slice(0, 10)) days[viewDate(0)] = raw;
+            return { v: 2, days };
+        }
+        function writeGenStore(store) {
+            const today = viewDate(0);
+            for (const d of Object.keys(store.days)) if (d < today) delete store.days[d]; // 過去的不留
+            try { localStorage.setItem(GEN_KEY, JSON.stringify(store)); } catch (e) { /* 存不了就算了 */ }
+        }
         function saveGeneratorState() {
-            const today = new Date().toISOString().slice(0, 10);
             const state = {
-                date: today,
+                date: shownDate,
                 selectedTime,
                 assignments: JSON.parse(JSON.stringify(assignments)),
                 playerStatus: JSON.parse(JSON.stringify(playerStatus)),
@@ -1878,24 +2038,42 @@
                 autoPlaced: [...autoPlaced],
                 headAutoDone,
                 manualAppliedAt,
-                slotCourts
+                slotCourts,
+                handPlaced: [...handPlaced]
             };
-            localStorage.setItem(GEN_KEY, JSON.stringify(state));
+            const store = readGenStore();
+            store.days[shownDate] = state;
+            writeGenStore(store);
         }
         function clearGeneratorState() {
-            localStorage.removeItem(GEN_KEY);
+            const store = readGenStore();
+            delete store.days[shownDate];
+            writeGenStore(store);
+        }
+        // 畫面清空（換天前）
+        function resetGenerator() {
+            selectedTime = null;
+            for (const key in assignments) delete assignments[key];
+            for (const key in playerStatus) delete playerStatus[key];
+            autoPlaced.clear();
+            handPlaced.clear();
+            headAutoDone = false;
+            manualAppliedAt = null;
+            slotCourts = {};
+            todaySignups = [];
+            document.querySelectorAll('.time-buttons button').forEach(b => b.classList.remove('active'));
+            document.getElementById('output').value = '';
         }
         function restoreGeneratorState() {
-            const today = new Date().toISOString().slice(0, 10);
             try {
-                const state = JSON.parse(localStorage.getItem(GEN_KEY));
-                if (!state || state.date !== today) return; // 非當日，不還原
-
+                const state = readGenStore().days[shownDate];
+                if (!state) return; // 這一天還沒排過
                 // 還原變數
                 selectedTime = state.selectedTime;
                 Object.assign(assignments, state.assignments);
                 Object.assign(playerStatus, state.playerStatus);
                 (state.autoPlaced || []).forEach(id => autoPlaced.add(id));
+                (state.handPlaced || []).forEach(id => handPlaced.add(id));
                 headAutoDone = !!state.headAutoDone;
                 manualAppliedAt = state.manualAppliedAt || null;
                 slotCourts = state.slotCourts || {};
@@ -1913,6 +2091,68 @@
                 // 還原輸出文字
                 document.getElementById('output').value = state.output || '';
             } catch (e) { /* 解析失敗就靜默跳過 */ }
+        }
+
+        // 換到今天／明天：先存目前這天，再換成那天的名單
+        async function switchDay(off, byUser) {
+            if (byUser) dayChosen = true;
+            checkRollover();
+            if (off === viewOffset) return;
+            saveGeneratorState();
+            viewOffset = off;
+            showDay(viewDate());
+            await renderSignups();
+        }
+        function showDay(date) {
+            viewToken++;
+            resetGenerator();
+            shownDate = date;
+            restoreGeneratorState();
+            updatePlayerButtons();
+            paintDaySeg();
+            recomputeBans();
+            applyBanWarnings();
+            renderNoGameBtn();
+            if (Object.keys(assignments).length) updateOutput();
+        }
+        function paintDaySeg() {
+            document.querySelectorAll('#daySeg button').forEach((b, i) => {
+                b.classList.toggle('active', i === viewOffset);
+                b.setAttribute('aria-pressed', i === viewOffset ? 'true' : 'false');
+            });
+            document.getElementById('dayLbl0').textContent = formatBanDate(viewDate(0));
+            document.getElementById('dayLbl1').textContent = formatBanDate(viewDate(1));
+            document.getElementById('dayHint').hidden = viewOffset !== 1;
+            document.querySelectorAll('.day-word').forEach(el => { el.textContent = dayWord(); });
+        }
+        // 過了半夜還開著：原本「明天」那份就是今天的；原本看今天的，換成新的今天
+        function checkRollover() {
+            if (viewDate() === shownDate) return false;
+            if (viewOffset === 1 && viewDate(0) === shownDate) {
+                viewOffset = 0;
+                viewToken++;
+                paintDaySeg();
+                recomputeBans();
+                applyBanWarnings();
+                renderNoGameBtn();
+                updateOutput();
+                return true;
+            }
+            saveGeneratorState();
+            showDay(viewDate());
+            return true;
+        }
+        // 打開時：今天沒人報名、明天有人報名，就先顯示明天
+        async function pickStartDay() {
+            if (dayChosen) return;
+            try {
+                const get = d => fetch(`${WORKER_URL}/line-signups?date=${d}`).then(r => r.json()).catch(() => null);
+                const [a, b] = await Promise.all([get(viewDate(0)), get(viewDate(1))]);
+                if (dayChosen || viewOffset !== 0) return;
+                const n = x => (x && Array.isArray(x.signups) ? x.signups.length : 0);
+                const hasToday = Object.keys(assignments).length > 0;
+                if (!hasToday && n(a) === 0 && n(b) > 0) { saveGeneratorState(); viewOffset = 1; showDay(viewDate(1)); }
+            } catch (e) { /* 讀不到就看今天 */ }
         }
 
         // 複製到剪貼簿
@@ -1956,6 +2196,7 @@
             selectedTime = null;
             for (const key in assignments) delete assignments[key];
             for (const key in playerStatus) delete playerStatus[key];
+            handPlaced.clear();
             slotCourts = {};
             updatePlayerButtons();
             document.querySelectorAll(".time-buttons button").forEach(b => b.classList.remove("active"));
@@ -4091,6 +4332,7 @@
                 if (c.headCardSlot) GROUP.headSlot = AUTO_HEAD_SLOT = c.headCardSlot;
                 if (c.firstPlayerSlot) GROUP.firstSlot = AUTO_FIRST_SLOT = c.firstPlayerSlot;
                 if (Array.isArray(c.slotOrder)) GROUP.slotOrder = c.slotOrder;
+                if (/^\d{2}:\d{2}$/.test(c.bookingTime || '')) GROUP.bookingTime = c.bookingTime;
                 if (c.slotCourts && typeof c.slotCourts === 'object') GROUP.slotCourts = c.slotCourts;
                 if (c.fixedSlots && typeof c.fixedSlots === 'object') GROUP.fixedSlots = c.fixedSlots;
                 GROUP.headPick2 = c.headAuto !== false && c.headCount === 2 && (c.headPerSlot || 2) === 2;
@@ -4139,9 +4381,11 @@
             initScoreboard();
             initPublicAccountTab();
             updateSplitCalc(); // 預先渲染計算結果
-            restoreGeneratorState(); // 還原當日通知產生器狀態
+            restoreGeneratorState(); // 還原今天的通知產生器狀態
+            paintDaySeg();
             initBanBlock();
-            loadExtraPlayers().finally(() => renderSignups());
+            loadExtraPlayers().finally(() => pickStartDay().then(() => renderSignups()));
+            document.addEventListener('visibilitychange', () => { if (!document.hidden && checkRollover()) renderSignups(); });
             refreshNoGame();
             initFullscreen();
         });
