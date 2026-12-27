@@ -6163,6 +6163,16 @@ async function maybeRescheduleAnyDay(env, userId, text, event = null) {
     const okA = Array.isArray(a), okB = Array.isArray(b); // 有改到才會回陣列；只有錯誤訊息是字串
     // 那一天沒改成（例如時段滿了），另一天只是還沒生通知、要順便幫他報名：說沒改成的原因，不跑去另一天
     const signOnly = r => /記住了/.test(r[0]) && /還沒報名/.test(r[0]);
+    // 那一天本來就排在那個時段，另一天他沒報名也沒排：不要跑去另一天幫他報名（韋伶 12-27「佳佳換到2000」跑去排明天）
+    const isIn = r => Array.isArray(r) && (/已幫/.test(r[0]) || (/記住了/.test(r[0]) && !/還沒報名/.test(r[0])));
+    const already = r => typeof r === 'string' && /本來就(?:排|記)在/.test(r);
+    const stay = (r, here, other) => {
+        const m = r.match(/^(.+?)本來就(?:排|記)在\s*(?:今天|明天)?\s*(\d{1,2}:\d{2})/m);
+        const line = r.replace(/本來就(排|記)在\s*(?:今天|明天)?\s*/g, (_, x) => `${here}本來就${x}在 `);
+        return m ? `${line}\n要排${other}就打「${m[1].trim()} ${other}改 ${m[2]}」` : line;
+    };
+    if (already(a) && okB && !isIn(b)) return stay(a, '今天', '明天');
+    if (already(b) && okA && !isIn(a)) return stay(b, '明天', '今天');
     if (okA && !okB) return b && signOnly(a) ? b : await reschedOnDay(env, userId, text, 'today', false);
     if (okB && !okA) return a && signOnly(b) ? a : await reschedOnDay(env, userId, text, 'tmr', false);
     if (!okA && !okB) return a || b || null;
