@@ -5969,12 +5969,12 @@ function noticeFlex(data, extra = [], notes = []) {
     if (ns.length) body.push({ type: 'separator', color: '#EEEEEE', margin: 'md' }, ...ns.map(x => fText(x, { size: 'xs', color: '#555555' })));
     const bubble = {
         type: 'bubble', size: 'giga',
-        styles: { header: { backgroundColor: '#FF8FB3' }, body: { backgroundColor: '#FFFFFF' }, footer: { backgroundColor: '#FFFFFF' } },
-        header: { type: 'box', layout: 'vertical', paddingAll: '14px', spacing: 'xs', contents: [fText(data.title, { size: 'lg', weight: 'bold', color: '#FFFFFF' }), ...data.lines.map(x => fText(x, { size: 'sm', color: '#FFFFFF' }))] },
+        styles: { header: { backgroundColor: '#FFC7D6' }, body: { backgroundColor: '#FFFFFF' }, footer: { backgroundColor: '#FFFFFF' } },
+        header: { type: 'box', layout: 'vertical', paddingAll: '14px', spacing: 'xs', contents: [fText(data.title, { size: 'lg', weight: 'bold', color: '#4A1C38' }), ...data.lines.map(x => fText(x, { size: 'sm', color: '#6B2D52' }))] },
         body: { type: 'box', layout: 'vertical', spacing: 'sm', paddingAll: '12px', contents: body },
     };
     const tel = data.phone.replace(/[^\d+]/g, '');
-    if (tel.length >= 6) bubble.footer = { type: 'box', layout: 'vertical', paddingAll: '10px', contents: [{ type: 'button', style: 'primary', color: '#E85D8E', height: 'sm', action: { type: 'uri', label: ('打電話 ' + data.phone).slice(0, 40), uri: 'tel:' + tel } }] };
+    if (tel.length >= 6) bubble.footer = { type: 'box', layout: 'vertical', paddingAll: '10px', contents: [{ type: 'button', style: 'primary', color: '#C22D63', height: 'sm', action: { type: 'uri', label: ('打電話 ' + data.phone).slice(0, 40), uri: 'tel:' + tel } }] };
     return { type: 'flex', altText: (data.title + (data.rows.length ? `，${data.rows.length} 個時段` : '')).slice(0, 400), contents: bubble };
 }
 const flexBytes = m => new TextEncoder().encode(JSON.stringify(m.contents)).length;
