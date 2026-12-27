@@ -1910,7 +1910,7 @@ async function adminGroup(raw, g) {
 // 要存的資料：只收認得的，以後多了新的一種會列在檔案的 unknown，不會不見也不會誤存。
 // 不存：聊天內容（line_msg、AI 最近訊息）、暫存（*_pending、清空的備份）、用量、陌生人的私訊（dm:）、球團密碼
 const BACKUP_KEY_RE = /^(?:g:[^:]+:)?(?:(?:group_config|roster|club_info|ball_purchases|frequency_tiers|payment_status|public_account|ball_inventory|ban_records|line_members|line_names|line_pics|line_unknown|line_ignored|line_pending_names|line_pair_manual|line_who_asked|line_stickers|line_extra_players|line_eng_pending|line_ai_chats|line_main_group)$|line_ai_mem:|line_signup:|line_signup_journal:|line_notice:|line_nogame:|line_heads:|club:|club_gid:)/;
-const BACKUP_SKIP_RE = /^(?:dm:|(?:g:[^:]+:)?(?:line_msg:|line_prof_seen:|line_[a-z_]+_pending(?::|$)|line_clear_|line_ai_recent:|line_ai_chime:|line_ai_usage:|line_dup_pushed:|line_elsewhere$|line_here$))/;
+const BACKUP_SKIP_RE = /^(?:dm:|(?:g:[^:]+:)?(?:line_msg:|line_prof_seen:|line_[a-z_]+_pending(?::|$)|line_clear_|line_meta:|line_ai_recent:|line_ai_chime:|line_ai_usage:|line_dup_pushed:|line_elsewhere$|line_here$))/;
 async function backupKV(raw) {
     const kv = raw.BALL_KV, keys = [], unknown = [];
     let cursor;
@@ -2250,7 +2250,7 @@ async function adminDo(raw, b, audit) {
 // 私訊：已經配對成球員的人照舊動主群組的資料（例如私訊幫自己 +1）；還不認得的人放在他自己的一份（dm:<userId>:），怎麼試都不會動到真的。
 // LINE 帳號↔球員的配對、名字、頭像、AI 開關和用量是全部共用的。
 const KV_MAIN_GROUP = 'line_main_group';
-const SCOPED_KEY_RE = /^(line_addp_pending:|line_resched_pending:|line_clear_|line_signup:|line_signup_journal:|line_notice:|line_nogame:|line_plus_pending:|ban_records$|line_stickers$|line_extra_players$|line_eng_pending$)/;
+const SCOPED_KEY_RE = /^(line_meta:|line_addp_pending:|line_resched_pending:|line_clear_|line_signup:|line_signup_journal:|line_notice:|line_nogame:|line_plus_pending:|ban_records$|line_stickers$|line_extra_players$|line_eng_pending$)/;
 // 預覽用：寫入只留在記憶體裡，不會真的存到 KV（不存通知、不記點）
 function dryKV(kv) {
     const mem = new Map();
@@ -3165,6 +3165,17 @@ export class ChatLog extends DurableObject {
         await this.ctx.storage.deleteAll();
         return true;
     }
+    // 這個聊天室的小筆記（例如「最後一次有人喊明天+1」、誰被問今天還是明天），不佔 KV 寫入
+    async getMeta(key) {
+        const v = await this.ctx.storage.get('m:' + key);
+        if (!v) return null;
+        if (v.exp && v.exp < Date.now()) return null;
+        return v.val;
+    }
+    async setMeta(key, val, ttlMs) {
+        await this.ctx.storage.put('m:' + key, val == null ? null : { val, exp: ttlMs ? Date.now() + ttlMs : 0 });
+        return true;
+    }
 }
 // 圖片、貼圖這類（m）連著傳只留最後一筆、算張數，洗版時不會把真的對話擠掉
 const MEDIA_WORD = { image: '張圖片', video: '段影片', audio: '段語音', file: '個檔案', sticker: '張貼圖', location: '個位置' };
@@ -3177,6 +3188,93 @@ function pushChatEntry(log, entry) {
         return;
     }
     log.push(entry);
+}
+// === 跟著別人喊「明天+1」時，沒說哪天的 +1／-1 先問今天還是明天（韋伶 12-27）===
+const TMR_CALL_WINDOW_MS = 2 * 3600 * 1000; // 最後一次有人明確喊「明天+1」後多久內，沒寫哪天的要問
+const DAY_ANSWER_WINDOW_MS = 2 * 3600 * 1000; // 被問之後多久內回「今天／明天」才算（過半夜一律失效）
+async function chatMetaGet(env, event, key) {
+    const id = chatIdOf(event);
+    const stub = chatLog(env, id);
+    if (stub) { try { return await stub.getMeta(key); } catch (e) { console.log('chat meta get failed', e && e.message); } }
+    const v = await kvGetJson(env, `line_meta:${key}`, null);
+    return v && (!v.exp || v.exp > Date.now()) ? v.val : null;
+}
+async function chatMetaSet(env, event, key, val, ttlMs) {
+    const id = chatIdOf(event);
+    const stub = chatLog(env, id);
+    if (stub) { try { await stub.setMeta(key, val, ttlMs); return; } catch (e) { console.log('chat meta set failed', e && e.message); } }
+    try {
+        if (val == null) await env.BALL_KV.delete(`line_meta:${key}`);
+        else await env.BALL_KV.put(`line_meta:${key}`, JSON.stringify({ val, exp: ttlMs ? Date.now() + ttlMs : 0 }), ttlMs ? { expirationTtl: Math.max(60, Math.ceil(ttlMs / 1000)) } : undefined);
+    } catch (e) { /* 記不到就不問 */ }
+}
+// 現在是不是「有人剛喊明天+1」的時候：最後一次在 2 小時內、而且那個「明天」還是現在的明天（過半夜就變今天了，不用問）
+async function tmrCallActive(env, event) {
+    const h = await chatMetaGet(env, event, 'tmr');
+    return !!(h && Date.now() - h.at < TMR_CALL_WINDOW_MS && h.day === addDays(taipeiToday(), 1));
+}
+async function userSignedOn(env, userId, day) {
+    const card = ((await kvGetJson(env, KV_MEMBERS, {}))[userId] || {}).playerId;
+    return (await loadSignups(env, day)).some(s => (s.userId === userId && s.via !== 'proxy') || (card && s.playerId && cardOf(s.playerId) === cardOf(card)));
+}
+async function playerSignedOn(env, player, day) {
+    return (await loadSignups(env, day)).some(s => s.playerId && cardOf(s.playerId) === cardOf(player.id));
+}
+// 先記下要問的這則，回了「今天／明天」再照那天做；同一個人連問好幾則（「我+1，冠勳+1」）就一起記
+async function askWhichDay(env, event, userId, item, minus) {
+    const today = taipeiToday();
+    const old = await chatMetaGet(env, event, 'day:' + userId);
+    const items = old && old.asked === today && Date.now() - old.at < DAY_ANSWER_WINDOW_MS ? old.items : [];
+    items.push(item);
+    await chatMetaSet(env, event, 'day:' + userId, { asked: today, at: Date.now(), items: items.slice(-5) }, DAY_ANSWER_WINDOW_MS);
+    if (minus) return '要取消今天還是明天的？回我「今天」或「明天」就好（回了才取消）';
+    return '上面有人在喊明天，你要報今天還是明天？回我「今天」或「明天」就好（回了才記）';
+}
+const DAY_ANSWER_RE = /^(?:報|記|算|取消|是)?(今天|今晚|明天|兩天都要|兩天都|兩天|都要|都)(?:的)?(?:啦|喔|哦|唷|吧|呀|ㄛ|!|！|~|～|。)*$/;
+async function maybeDayAnswer(env, event, userId, compact) {
+    const m = compact.match(DAY_ANSWER_RE);
+    if (!m || !userId) return null;
+    const pend = await chatMetaGet(env, event, 'day:' + userId);
+    if (!pend || Date.now() - pend.at > DAY_ANSWER_WINDOW_MS) return null;
+    await chatMetaSet(env, event, 'day:' + userId, null);
+    if (pend.asked !== taipeiToday()) return '已經過了半夜，剛剛那則沒有記，請再打一次「今天+1」或「明天+1」';
+    const w = m[1];
+    const days = /^(兩天|都)/.test(w) ? [pend.asked, addDays(pend.asked, 1)] : [w === '明天' ? addDays(pend.asked, 1) : pend.asked];
+    if (days.includes(addDays(pend.asked, 1))) await chatMetaSet(env, event, 'tmr', { at: Date.now(), day: addDays(pend.asked, 1) }, TMR_CALL_WINDOW_MS);
+    const out = [];
+    for (const day of days) {
+        for (const it of pend.items) {
+            const message = it.sticker ? { id: `${it.msgId}_d${day.slice(-2)}`, type: 'sticker', packageId: it.sticker.packageId, stickerId: it.sticker.stickerId }
+                : { id: `${it.msgId}_d${day.slice(-2)}`, type: 'text', text: it.text };
+            const r = await inScope({ ...scope(), forceDay: day }, () => handleLineEventCore(env, { ...event, message }));
+            if (r) out.push(...(Array.isArray(r) ? r : [r]));
+        }
+    }
+    return out.length ? out.join('\n') : null;
+}
+// 這則 +1／-1 沒寫哪天時算哪天：forceDay（回答問題時）＞ 引用「明天+1」那則 ＞ 有人剛喊明天 → 'ask' ＞ 今天
+async function plusDayOf(env, event, compact) {
+    const fd = scope().forceDay;
+    if (fd) return fd === taipeiToday() ? null : fd;
+    const src = event.source || {};
+    if (!src.groupId && !src.roomId) return null;
+    if (/今天|今晚|今日/.test(compact)) return null;
+    const msg = event.message || {};
+    if (msg.quotedMessageId) {
+        const q = await kvGetJson(env, `line_msg:${msg.quotedMessageId}`, null);
+        if (q && /明天/.test(q.text || '') && /[+＋]|打/.test(q.text || '')) return addDays(taipeiToday(), 1);
+    }
+    return (await tmrCallActive(env, event)) ? 'ask' : null;
+}
+// 有人明確喊明天（或回答「明天」）就記下時間；明確喊今天就停
+async function noteTmrCall(env, event, compact, day) {
+    if (scope().forceDay) return;
+    const src = event.source || {};
+    if (!src.groupId && !src.roomId) return;
+    if (day && day === addDays(taipeiToday(), 1)) await chatMetaSet(env, event, 'tmr', { at: Date.now(), day }, TMR_CALL_WINDOW_MS);
+    else if (/今天|今晚|今日/.test(compact) && await chatMetaGet(env, event, 'tmr')) await chatMetaSet(env, event, 'tmr', null);
+    // 自己打了寫明哪天的 +1／-1，之前問他的就不用再等
+    if (src.userId && (day || /今天|今晚|今日/.test(compact)) && await chatMetaGet(env, event, 'day:' + src.userId)) await chatMetaSet(env, event, 'day:' + src.userId, null);
 }
 function chatLog(env, id) {
     const ns = env && env.CHAT_LOG;
@@ -3863,9 +3961,17 @@ async function handleLineEventCore(env, event) {
         const st = userId && stickers.find(s => s.packageId === msg.packageId && s.stickerId === msg.stickerId);
         if (st) {
             // 登記成 +2、+3 的貼圖：跟打「+2」一樣，再問要幫誰報名
-            if ((st.count || 1) > 1) return await startPlusN(env, userId, groupId, msg.id, st.count, null, 'sticker');
-            const res = await addSignup(env, { userId, groupId, msgId: msg.id, via: 'sticker' });
-            return joinLines(signupConfirm(res), await unbanSelfHead(env, userId), await whoAskLine(env, userId, res));
+            // 剛有人喊明天+1：貼圖也先問今天還是明天（已經報了明天的人就是今天）
+            let sday = await plusDayOf(env, event, '');
+            if (sday === 'ask') {
+                const tmr = addDays(taipeiToday(), 1);
+                if ((st.count || 1) > 1 || !(await userSignedOn(env, userId, tmr))) return await askWhichDay(env, event, userId, { sticker: { packageId: msg.packageId, stickerId: msg.stickerId }, msgId: msg.id }, false);
+                sday = null;
+            }
+            if (sday && !scope().forceDay) await noteTmrCall(env, event, '', sday);
+            if ((st.count || 1) > 1) return await startPlusN(env, userId, groupId, msg.id, st.count, sday, 'sticker');
+            const res = await addSignup(env, { userId, groupId, msgId: msg.id, via: 'sticker', date: sday });
+            return joinLines(signupConfirm(res), sday ? null : await unbanSelfHead(env, userId), await whoAskLine(env, userId, res));
         }
         // 後台「貼圖」頁列得出最近傳過、還沒設定的：只記哪一張、哪一團，不記誰傳的（存在 Monitor，不用 KV）
         const a = auditStore.getStore();
@@ -3923,6 +4029,11 @@ async function handleLineEventCore(env, event) {
         }
     }
 
+    // 回答「要報今天還是明天？」（跟著別人喊明天時問的）
+    if (userId) {
+        const dayAns = await maybeDayAnswer(env, event, userId, compact);
+        if (dayAns) return dayAns;
+    }
     // 團主回新球員的英文名
     const engReply = userId ? await maybeSetEnglishName(env, userId, text) : null;
     if (engReply) return engReply;
@@ -4034,14 +4145,33 @@ async function handleLineEventCore(env, event) {
         day = addDays(taipeiToday(), 1);
         sc = compact.replace('明天', '');
     }
+    // 沒寫哪天的 +1／-1：剛有人喊「明天+1」就先問（回答時 forceDay 指定那天）
+    let askDay = false;
+    const plusMinusLike = /(\+[1-9２-９]|\+\+|-1)$/.test(sc) || NATURAL_PLUS_RE.test(sc) || NATURAL_MINUS_RE.test(sc);
+    if (plusMinusLike) {
+        if (day === null) { const d = await plusDayOf(env, event, compact); if (d === 'ask') askDay = true; else day = d; }
+        await noteTmrCall(env, event, compact, day);
+    }
+    const tmrDay = addDays(taipeiToday(), 1);
+    const askItem = { text, msgId: msg.id };
     const dayWord = day ? '明天' : '';
     // -1：取消自己今天（或明天）的報名
     if (/^(.*?)-1$/.test(sc) && SELF_MINUS_FILLER_RE.test(sc.replace(/-1$/, ''))) {
+        if (askDay) {
+            const [t, m] = [await userSignedOn(env, userId, taipeiToday()), await userSignedOn(env, userId, tmrDay)];
+            if (t && m) return await askWhichDay(env, event, userId, askItem, true);
+            if (m) day = tmrDay;
+        }
         const n = await removeSignup(env, userId, day);
         return await minusConfirm(env, n, await nameOfUser(env, userId, groupId), day);
     }
     // 「我今天不打了」「我不去了」「今天請假」：有報名才幫他取消，沒報名就當聊天不回
     if (NATURAL_MINUS_RE.test(sc)) {
+        if (askDay) {
+            const [t, m] = [await userSignedOn(env, userId, taipeiToday()), await userSignedOn(env, userId, tmrDay)];
+            if (t && m) return await askWhichDay(env, event, userId, askItem, true);
+            if (m) day = tmrDay;
+        }
         const n = await removeSignup(env, userId, day);
         return n ? await minusConfirm(env, n, await nameOfUser(env, userId, groupId), day) : null;
     }
@@ -4058,6 +4188,11 @@ async function handleLineEventCore(env, event) {
         if (matches.length === 0) {
             return rawName.length <= 6 ? `名單裡找不到「${rawName}」，要幫誰 -1？請打網站上的名字` : null;
         }
+        if (askDay) {
+            const [t, m] = [await playerSignedOn(env, matches[0], taipeiToday()), await playerSignedOn(env, matches[0], tmrDay)];
+            if (t && m) return await askWhichDay(env, event, userId, askItem, true);
+            if (m) day = tmrDay;
+        }
         const n = await removePlayerSignups(env, matches[0], day);
         return joinLines(await minusConfirm(env, n, shortName(matches[0].label), day), bySound ? `（「${rawName}」照讀音對到${fullNameOf(matches[0])}）` : null);
     }
@@ -4066,6 +4201,11 @@ async function handleLineEventCore(env, event) {
     const selfPrefix = /(\+1|\+\+)$/.test(sc) ? sc.replace(/(\+1|\+\+)$/, '') : null;
     const selfPlus = selfPrefix !== null && (SELF_FILLER_RE.test(selfPrefix) || LATE_PREFIX_RE.test(selfPrefix));
     if (selfPlus || OPENER_RE.test(sc) || NATURAL_PLUS_RE.test(sc)) {
+        // 剛有人喊明天：已經報了明天的人打 +1 就是今天；兩天都報了就照舊回「已經報過」；其他人先問
+        if (askDay && (selfPlus || NATURAL_PLUS_RE.test(sc))) {
+            const [t, m] = [await userSignedOn(env, userId, taipeiToday()), await userSignedOn(env, userId, tmrDay)];
+            if (!m) return await askWhichDay(env, event, userId, askItem, false);
+        }
         const res = await addSignup(env, { userId, groupId, msgId: msg.id, via: 'text', date: day });
         // 已經報過名的人再問「打球嗎」只是在問大家，不用回「已經報名過了」
         const opener = OPENER_RE.test(sc);
@@ -4076,11 +4216,25 @@ async function handleLineEventCore(env, event) {
     let plusN = sc.match(/^(.*?)[+]([2-9２-９])$/);
     if (plusN && !SELF_FILLER_RE.test(plusN[1])) plusN = null;
     if (plusN) {
+        if (askDay) return await askWhichDay(env, event, userId, askItem, false);
         const n = Number(String(plusN[2]).replace(/[２-９]/, c => String(c.charCodeAt(0) - 0xFF10)));
         return await startPlusN(env, userId, groupId, msg.id, n, day, 'text');
     }
     // Will 也+1、德謙+1：幫別人報名
     const proxy = sc.match(/^(.+?)也?(\+1|\+\+)$/);
+    if (proxy && askDay && /[A-Za-z\u4e00-\u9fff]/.test(proxy[1])) {
+        // 幫別人報（一位或好幾位）：名字對得到才問，對不到照原本的回法
+        const players = await loadSitePlayers();
+        const one = findPlayersByName(proxy[1], players, await loadPinyin()).matches;
+        if (one.length === 1) {
+            const [t, m] = [await playerSignedOn(env, one[0], taipeiToday()), await playerSignedOn(env, one[0], tmrDay)];
+            if (!m) return await askWhichDay(env, event, userId, askItem, false);
+        } else if (one.length === 0) {
+            const tokens = proxy[1].split(/[\s、,，/／&]+|和|跟|還有/).map(x => x.replace(/也$/, '').trim()).filter(Boolean);
+            const py = await loadPinyin();
+            if (tokens.length >= 2 && tokens.some(tk => tk === '我' || findPlayersByName(tk, players, py).matches.length === 1)) return await askWhichDay(env, event, userId, askItem, false);
+        }
+    }
     if (proxy) {
         const rawName = proxy[1];
         // 「今天打球的+1+1」這種長句或沒有字的就不當成幫人報名
