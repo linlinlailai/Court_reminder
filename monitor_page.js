@@ -22,12 +22,18 @@ export const MONITOR_PAGE = String.raw`<!DOCTYPE html>
 :root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
 *{box-sizing:border-box;min-width:0}
 html{-webkit-text-size-adjust:100%;background:var(--bg)}
-body{overflow-wrap:break-word;margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 ui-rounded,"SF Pro Rounded",system-ui,-apple-system,"PingFang TC","Noto Sans TC","Microsoft JhengHei",sans-serif;overflow-x:clip;padding-bottom:calc(92px + env(safe-area-inset-bottom,0px))}
+body{overflow-wrap:break-word;margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 ui-rounded,"SF Pro Rounded",system-ui,-apple-system,"PingFang TC","Noto Sans TC","Microsoft JhengHei",sans-serif;overflow-x:clip}
+/* 登入後整頁不捲，只有中間的 #sc 捲，分頁列是最下面一格。別改回 position:fixed：iPhone 在 App 內建瀏覽器收起鍵盤後，fixed 會卡在鍵盤的高度 */
+html:has(#app:not([hidden])){background:var(--card)}
+body:has(#app:not([hidden])){height:100vh;height:100dvh;overflow:hidden;display:flex;flex-direction:column}
+#app{flex:1;min-height:0;position:relative;display:flex;flex-direction:column}
+#sc{flex:1;min-height:0;overflow-x:hidden;overflow-y:auto;overscroll-behavior-y:contain}
+#v{padding-bottom:24px}
 button,input,select{font:inherit;color:inherit}
 button{cursor:pointer}
 :focus-visible{outline:3px solid var(--s2);outline-offset:2px}
 .w{max-width:880px;margin:0 auto;padding:0 16px}
-.top{position:sticky;top:0;z-index:6;background:var(--top);padding-top:env(safe-area-inset-top,0px)}
+.top{flex:none;background:var(--top);padding-top:env(safe-area-inset-top,0px)}
 .bar{display:flex;align-items:center;gap:8px;font-size:14px;color:var(--ont2);min-height:56px}
 .bar b{font-size:16px;color:var(--ont);margin-right:auto}
 .bar button{background:var(--card);border:0;color:var(--ink);border-radius:22px;min-height:44px;padding:0 16px;font-size:15px;font-weight:700}
@@ -49,7 +55,7 @@ h3{font-size:16px;margin:20px 0 6px}
 .seg{display:flex;background:var(--track);border-radius:26px;padding:4px;margin:18px 0 4px}
 .seg button{flex:1;border:0;background:none;border-radius:22px;min-height:44px;color:var(--dim);font-weight:700}
 .seg button[aria-pressed=true]{background:var(--card);color:var(--ink);box-shadow:0 2px 0 var(--line)}
-nav{position:fixed;left:0;right:0;bottom:0;background:var(--card);border-radius:26px 26px 0 0;box-shadow:0 -2px 0 var(--line);padding-bottom:env(safe-area-inset-bottom,0px);z-index:5}
+nav{flex:none;position:relative;background:var(--card);border-radius:26px 26px 0 0;box-shadow:0 -2px 0 var(--line);padding-bottom:env(safe-area-inset-bottom,0px);z-index:5}
 nav div{max-width:880px;margin:0 auto;display:grid;grid-template-columns:repeat(5,1fr);padding:0 6px}
 nav a{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;min-height:68px;font-size:13px;color:var(--dim);text-decoration:none}
 nav a svg{width:52px;height:32px;padding:4px 14px;border-radius:16px;fill:none;stroke:currentColor;stroke-width:2.1;stroke-linecap:round;stroke-linejoin:round}
@@ -148,7 +154,7 @@ th,td{text-align:right;padding:8px 6px;border-bottom:1px solid var(--line);white
 th:first-child,td:first-child{text-align:left;white-space:normal;overflow-wrap:anywhere}
 th{color:var(--dim);font-weight:700}
 .mt th:first-child,.mt td:first-child{min-width:8.5em}
-.login{min-height:100vh;min-height:100dvh;background:var(--top);color:var(--ont);padding:max(36px,8vh) 24px 24px;margin-bottom:calc(-92px - env(safe-area-inset-bottom,0px))}
+.login{min-height:100vh;min-height:100dvh;background:var(--top);color:var(--ont);padding:max(36px,8vh) 24px 24px}
 .login>*{max-width:380px;margin-left:auto;margin-right:auto}
 .login svg{display:block;width:176px;height:200px;margin:0 auto -14px;position:relative}
 .login .box{background:var(--card);color:var(--ink);border-radius:30px;padding:26px 20px 14px}
@@ -219,9 +225,9 @@ dialog .nt{font-size:15px;line-height:1.5;white-space:pre-line;overflow-wrap:any
 .sb{display:block;width:120px;height:120px;object-fit:contain;margin:0 auto 8px}
 .pr select,.pr .btn{grid-column:2}
 .pr .btn{justify-self:start}
-.stick{position:sticky;bottom:calc(74px + env(safe-area-inset-bottom,0px));padding:8px 0 10px;background:var(--card);z-index:3}
+.stick{position:sticky;bottom:0;padding:8px 0 10px;background:var(--card);z-index:3}
 .stick .btn{width:100%;min-height:50px}
-#toast{position:fixed;left:12px;right:12px;bottom:calc(80px + env(safe-area-inset-bottom,0px));z-index:7;max-width:560px;margin:0 auto;background:var(--ink);color:var(--bg);border-radius:24px;padding:6px 8px 6px 18px;display:flex;align-items:center;gap:8px;white-space:pre-line;font-size:15px}
+#toast{position:absolute;left:12px;right:12px;bottom:calc(80px + env(safe-area-inset-bottom,0px));z-index:7;max-width:560px;margin:0 auto;background:var(--ink);color:var(--bg);border-radius:24px;padding:6px 8px 6px 18px;display:flex;align-items:center;gap:8px;white-space:pre-line;font-size:15px}
 #toast span{flex:1;padding:6px 0;overflow-wrap:anywhere}
 #toast #tu{background:var(--bg);color:var(--ink);border-radius:22px;padding:0 16px}
 #toast button{border:0;background:none;min-width:44px;min-height:44px;font-weight:800;color:inherit}
@@ -241,8 +247,10 @@ dialog .nt{font-size:15px;line-height:1.5;white-space:pre-line;overflow-wrap:any
 </div>
 <div id="app" hidden>
 <div class="top"><div class="w bar"><button id="bk" type="button" hidden></button><b id="nm">球經後台</b><span id="at"></span><button id="re" type="button">更新</button></div></div>
+<div id="sc">
 <header><div class="w"><div class="tx"><h1 id="t"></h1><p id="s"></p></div><div id="mas" aria-hidden="true"></div></div></header>
 <main class="w" id="v"></main>
+</div>
 <nav aria-label="分頁"><div>
 <a href="#groups"><svg viewBox="0 0 24 24"><path d="M4 3h16v18H4zM4 12h16M12 3v6M12 15v6M4 9h16M4 15h16"/></svg>球團</a>
 <a href="#timeline"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/></svg>時間軸</a>
@@ -283,7 +291,7 @@ function seen(v) { if (!demo && v && v !== VER) { newer = v; swap(); } }
 function swap(moved) {
     const [v, at] = String(box('qjv') || '').split(' ');
     if (!newer || busy() || (v === newer && Date.now() - at < 300e3)) return false; // 同一版五分鐘內只試一次，免得一直重新載入
-    box('qjv', newer + ' ' + Date.now()); box('qjs', moved ? null : JSON.stringify({ hash: location.hash, st, y: window.scrollY })); // moved：正要換頁，舊頁的篩選不用帶過去
+    box('qjv', newer + ' ' + Date.now()); box('qjs', moved ? null : JSON.stringify({ hash: location.hash, st, y: $('sc').scrollTop })); // moved：正要換頁，舊頁的篩選不用帶過去
     location.reload();
     return true;
 }
@@ -753,7 +761,7 @@ const VIEW = {
             $('v').innerHTML = o;
             if ($('hc')) $('hc').querySelectorAll('button').forEach(b => { b.onclick = b.onmouseenter = () => { $('hd').textContent = tell(Number(b.dataset.i)); $('hc').querySelectorAll('button').forEach(y => y.setAttribute('aria-pressed', y === b)); }; });
             $('v').querySelectorAll('[data-u]').forEach(b => { const u = d.undo[Number(b.dataset.u)]; b.onclick = () => undo(u.id, u.t); });
-            if ($('ct')) $('ct').onclick = () => { st.tl.cut = !st.tl.cut; const y = window.scrollY; draw(); window.scrollTo(0, y); };
+            if ($('ct')) $('ct').onclick = () => { st.tl.cut = !st.tl.cut; const y = $('sc').scrollTop; draw(); $('sc').scrollTop = y; };
             const gone = '時間軸和個人頁會看不到，報名、名單、記點和人數都不變。刪了救不回來，也不能復原。';
             if ($('ca')) $('ca').onclick = () => ask({ title: '刪掉' + gn + ' ' + md(d.day) + ' 的 ' + d.all.n + ' 筆紀錄？', body: (st.tl.g ? '' : '現在選的是全部球團，每一團這天的都會刪，連私訊和改設定的也刪。') + gone, yes: '刪掉 ' + d.all.n + ' 筆', no: '先不要', del: 1, run: () => post({ act: 'evdel', day: d.day, g: st.tl.g || undefined, max: d.all.max }) });
             $('v').querySelectorAll('[data-cut]').forEach(b => { const e = ev[Number(b.dataset.cut)], t = b.previousElementSibling; b.onclick = () => ask({ title: '刪掉這筆紀錄？', body: hm(e.at) + ' ' + t.querySelector('.m').innerText.replace(/\s+/g, ' ').trim() + '。' + gone, yes: '刪掉', no: '先不要', del: 1, run: () => post({ act: 'evdel', id: e.id }) }); });
@@ -914,7 +922,7 @@ async function load(fresh, quiet) {
 const PARENT = { person: 'people', switches: 'groups', stickers: 'groups', manage: 'groups', roster: 'groups', pair: 'groups', memory: 'ai', dmai: 'ai' }, UPTEXT = { person: '‹ 所有人', manage: '‹ 所有球團', switches: '‹ 所有球團', stickers: '‹ 所有球團', pair: '‹ 所有球團', roster: '‹ 所有球團', memory: '‹ AI', dmai: '‹ AI' };
 const opened = () => [...document.querySelectorAll('#v details')].map(x => x.open);
 function route() {
-    if (cur >= 0 && data) snaps.set(cur, { st: JSON.parse(JSON.stringify(st)), y: window.scrollY, open: opened(), data });
+    if (cur >= 0 && data) snaps.set(cur, { st: JSON.parse(JSON.stringify(st)), y: $('sc').scrollTop, open: opened(), data });
     const hs = history.state, old = hs && Number.isInteger(hs.i);
     cur = old ? hs.i : jump !== null ? jump : cur + 1;
     jump = null;
@@ -936,9 +944,9 @@ function route() {
     $('bk').textContent = cur ? '‹ 返回上一頁' : UPTEXT[tab] || '';
     $('bk').hidden = !cur && !PARENT[tab]; $('nm').hidden = !$('bk').hidden;
     if (!back) {
-        window.scrollTo(0, 0);
+        $('sc').scrollTop = 0;
         let s = null; try { s = JSON.parse(box('qjs')); } catch (e) {} box('qjs', null);
-        if (s && s.hash === location.hash) { Object.assign(st, s.st); load().then(() => window.scrollTo(0, s.y)); } else load();
+        if (s && s.hash === location.hash) { Object.assign(st, s.st); load().then(() => $('sc').scrollTop = s.y); } else load();
         return;
     }
     seq++;
@@ -946,7 +954,7 @@ function route() {
     draw();
     document.querySelectorAll('#v details').forEach((d, i) => { d.open = !!back.open[i]; });
     $('at').textContent = hm(data.now) + ' 的資料';
-    window.scrollTo(0, back.y);
+    $('sc').scrollTop = back.y;
     if (back.old || (!demo && Date.now() - data.now > 60e3)) load(false, true); // 超過一分鐘的、剛剛改過東西的才在背後更新
 }
 $('bk').onclick = () => { if (cur) history.back(); else { jump = 0; location.replace('#' + PARENT[st.tab]); } };
@@ -955,12 +963,12 @@ $('re').onclick = () => load(true);
 $('loginForm').onsubmit = async e => {
     e.preventDefault();
     $('loginMsg').textContent = '';
-    if (demo) { $('pw').value = ''; load(); return; }
+    if (demo) { $('pw').value = ''; $('pw').blur(); load(); return; }
     try {
         const r = await fetch('/admin/login', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password: $('pw').value }) });
         const j = await r.json().catch(() => ({}));
         if (!r.ok) { $('loginMsg').textContent = j.error || '登入失敗，等一下再試'; return; }
-        $('pw').value = '';
+        $('pw').value = ''; $('pw').blur(); // 先收鍵盤再換頁
         load();
     } catch (x) { $('loginMsg').textContent = '連不上，檢查一下網路'; }
 };
@@ -981,9 +989,15 @@ function liven(box) {
         a.onfinish = a.oncancel = () => { on = false; if (again) { again = false; jump(); } };
     };
     box.addEventListener('click', jump);
-    addEventListener('scroll', () => box.classList.toggle('still', scrollY > 260), { passive: true });
+    $('sc').addEventListener('scroll', () => box.classList.toggle('still', $('sc').scrollTop > 260), { passive: true });
 }
 liven($('mas')); liven($('lm'));
+// 鍵盤收起來後，iPhone 有時讓整頁停在往上推的位置：沒在打字就推回去
+const settle = () => setTimeout(() => { const a = document.activeElement; if (!$('app').hidden && scrollY && !(a && /^(INPUT|SELECT|TEXTAREA)$/.test(a.tagName))) scrollTo(0, 0); }, 80);
+addEventListener('focusout', settle);
+if (window.visualViewport) visualViewport.addEventListener('resize', settle);
+// 再點一次正在看的分頁＝回最上面（整頁不捲了，點 iPhone 最上面的時間列沒有用）
+document.querySelector('nav').addEventListener('click', e => { const a = e.target.closest('a'); if (a && a.hash === (location.hash || '#groups')) $('sc').scrollTo({ top: 0, behavior: 'smooth' }); });
 if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
 addEventListener('hashchange', route);
 if (demo) { $('demo').hidden = false; if (window.QJ_DEMO.note) $('demo').textContent = window.QJ_DEMO.note; $('pw').placeholder = '預覽：隨便打一個字就能進'; }
