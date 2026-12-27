@@ -1289,6 +1289,13 @@
             return [...list].sort((a, b) => at(a) - at(b) || a.localeCompare(b));
         }
 
+        // 英文名的人：卡號、名字、末三碼中間空一格比較好讀（XJ12A34TOM123 → XJ12A34 TOM 123），只改顯示；中文名照舊
+        function showId(id) {
+            const s = String(id || '');
+            const m = s.match(/^([A-Za-z]{2}[0-9A-Za-z]{5})([A-Za-z][A-Za-z .'-]*?)\s*(\d{3})?$/);
+            return m ? [m[1], m[2].trim(), m[3]].filter(Boolean).join(' ') : s;
+        }
+
         // 更新輸出訊息
         function updateOutput() {
             let message = GROUP.noticeHeader + "\n";
@@ -1298,7 +1305,7 @@
                     const court = slotCourts[time] || (GROUP.slotCourts || {})[time];
                     message += time + (court ? ' ' + court : '') + "\n";
                     assignments[time].forEach(playerId => {
-                        message += playerId + "\n";
+                        message += showId(playerId) + "\n";
                     });
                 }
             });

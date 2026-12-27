@@ -2469,7 +2469,9 @@ function resolveTargets(rest, players, py = null) {
     const lines = [];
     const sound = {}; // 卡號 → 照讀音對到時使用者打的字
     let any = false;
-    const tokens = String(rest).split(/[\s,，、]+/).filter(Boolean).filter(t => !/^\d{1,2}\/\d{1,2}$/.test(t));
+    let tokens = String(rest).split(/[\s,，、]+/).filter(Boolean).filter(t => !/^\d{1,2}\/\d{1,2}$/.test(t));
+    // 從通知複製的「XJ12A34 TOM 123」：有卡號時，後面的末三碼不是名字
+    if (tokens.some(t => /^[A-Za-z]{2}[0-9A-Za-z]{5}$/.test(t))) tokens = tokens.filter(t => !/^\d{3}$/.test(t));
     for (const raw of tokens) {
         const cardMatch = raw.match(/^([A-Za-z]{2}[0-9A-Za-z]{5})$/);
         if (cardMatch) { any = true; cards.push(cardMatch[1].toUpperCase()); continue; }
@@ -5252,7 +5254,8 @@ function parsePlayerParts(body, into = {}) {
             else if (!out.full) out.full = tok;
             continue;
         }
-        if (/^[A-Za-z][A-Za-z.'-]{0,15}$/.test(tok) && !out.eng) out.eng = tok;
+        const em = tok.match(/^([A-Za-z][A-Za-z.'-]{0,15}?)(\d{3})?$/);
+        if (em && !out.eng) { out.eng = em[1]; if (em[2]) out.last3 = em[2]; }
     }
     return out;
 }
@@ -5280,6 +5283,8 @@ async function addPlayerWithParts(env, userId, parts) {
     const players = await loadSitePlayers();
     const had = parts.card && players.find(p => cardOf(p.id) === parts.card);
     if (had) { await env.BALL_KV.delete(addPendingKey(userId)); return `${parts.card} 已經在名單上了：${had.label}`; }
+    // 只有英文名的人（外籍球友）：英文名就是全名
+    if (!parts.full && parts.eng && !parts.short) parts = { ...parts, full: parts.eng, short: parts.eng, eng: undefined };
     const missing = [];
     if (!parts.card) missing.push('卡號（例如 CK55677）');
     if (!parts.full) missing.push('全名（例如 朋佳佳）');
@@ -5291,10 +5296,10 @@ async function addPlayerWithParts(env, userId, parts) {
     }
     await env.BALL_KV.delete(addPendingKey(userId));
     const short = parts.short || (parts.full.length >= 3 ? parts.full.slice(1) : parts.full);
-    const label = parts.eng ? `${short} ${parts.eng}` : short;
+    const label = parts.eng && parts.eng !== short ? `${short} ${parts.eng}` : short;
     const id = `${parts.card}${parts.full}${parts.last3 || ''}`;
     if (!(await addPlayerEntry(env, id, label))) return '這筆資料格式不對，請再打一次，例如：加入球員 CK55677 朋佳佳 佳佳 193';
-    return `已加入名單：${label}（${id}）\n之後打「${short}+1」就可以報名`;
+    return `已加入名單：${label}（${showId(id)}）\n之後打「${short}+1」就可以報名`;
 }
 // === 隨口說「幫我加小明」（韋伶 12-27）===
 // 以前這種話交給聊天的 AI，它只會說「我沒辦法改名單」。現在用固定規則接：
@@ -5599,12 +5604,113 @@ function placeNewPlayer(p, playerSlots, slots, pinned = []) {
     if (t) (slots[t] = slots[t] || []).push(p.id);
     return t;
 }
+// 韋伶 12-27：固定時段排完，有的時段只有一位（UC 三個人各在不同時段）→ 兩人一組併起來。
+// 從打電話訂場順序最前面、只有單數的時段開始補，從最後面的單數時段搬一位過來；搬的人：不是固定在那裡的優先、這次才排進來的優先。
+// 不搬：改過時間的人（pinned）、群組貼的名單上的人、人頭卡（keep）。最後剩一位就留在原地，備註說一聲。
+// 只有設了每人固定時段的球團才會做（丹尼斯、沒設的照舊）
+function pairUpFixed(slots, playerSlots, keep = [], newIds = []) {
+    const out = { moved: [], odd: [] };
+    const fx = cfg().fixedSlots || {};
+    if (!Object.keys(fx).length) return out;
+    const keepSet = new Set(keep), fresh = new Set(newIds);
+    const oddSlots = () => playerSlots.filter(t => (slots[t] || []).length % 2 === 1);
+    const pick = (from) => {
+        const c = (slots[from] || []).filter(id => !keepSet.has(id));
+        if (!c.length) return null;
+        const score = id => (fx[cardOf(id)] === from ? 2 : 0) + (fresh.has(id) ? 0 : 1);
+        return c.map((id, i) => [id, score(id), -i]).sort((a, b) => a[1] - b[1] || a[2] - b[2])[0][0];
+    };
+    const move = (id, from, to) => {
+        slots[from] = slots[from].filter(x => x !== id);
+        (slots[to] = slots[to] || []).push(id);
+        out.moved.push({ id, from, to });
+    };
+    for (let guard = 0; guard < 40; guard++) {
+        const odd = oddSlots();
+        if (odd.length < 2) break;
+        let done = false;
+        // 前面的單數時段收人，從最後面的單數時段搬
+        for (let ti = 0; ti < odd.length && !done; ti++) {
+            const to = odd[ti];
+            if ((slots[to] || []).length >= MAX_PER_SLOT) continue;
+            for (let fi = odd.length - 1; fi > ti && !done; fi--) {
+                const id = pick(odd[fi]);
+                if (id) { move(id, odd[fi], to); done = true; }
+            }
+        }
+        // 後面的都搬不動（改過時間、貼的名單）：反過來把前面的搬到後面
+        for (let fi = 0; fi < odd.length && !done; fi++) {
+            const id = pick(odd[fi]);
+            if (!id) continue;
+            const to = odd.find(t => t !== odd[fi] && (slots[t] || []).length < MAX_PER_SLOT);
+            if (to) { move(id, odd[fi], to); done = true; }
+        }
+        if (!done) break;
+    }
+    // 同一個人來回搬只留最後結果
+    const last = new Map();
+    for (const m of out.moved) last.set(m.id, { id: m.id, from: last.has(m.id) ? last.get(m.id).from : m.from, to: m.to });
+    out.moved = [...last.values()].filter(m => m.from !== m.to);
+    // 還是單數的時段全部列出來（兩位以上落單、又都不能搬時也要提醒）
+    out.odd = oddSlots().map(t => ({ slot: t, ids: [...slots[t]] }));
+    return out;
+}
+// 韋伶 12-27：cfg().bookingTime（14:00）大家打電話約好場地之後，今天通知上已經排好的人就不換時段了，
+// 只有這次新 +1 的人可以湊組或讓位。明天的通知（scope().tmr）不受影響；「重新生通知」prev 是空的，照舊全部重排。
+// 後台和私訊預覽跑同一段，用同一個時間判斷。只有設了每人固定時段的球團才有搬人，丹尼斯不受影響
+function lockedAfterBooking(prev) {
+    if (!prev || !prev.slots || scope().tmr || !Object.keys(cfg().fixedSlots || {}).length) return [];
+    const now = new Date(Date.now() + 8 * 3600 * 1000);
+    const [bh, bm] = cfg().bookingTime.split(':').map(Number);
+    if (now.getUTCHours() * 60 + now.getUTCMinutes() < bh * 60 + bm) return [];
+    return Object.values(prev.slots).flat();
+}
+// 每個人這次排之前在哪個時段：上一份通知裡的人＝上一份的時段；新 +1、有固定時段的人＝他的固定時段。
+// 新 +1、沒固定時段的人沒有「原本的時段」，不寫備註
+function slotStarts(prev, playerSlots) {
+    const start = new Map();
+    for (const [t, ids] of Object.entries((prev && prev.slots) || {})) for (const id of ids) if (!start.has(id)) start.set(id, t);
+    return {
+        start,
+        noteNew(p) { const f = fixedSlotOf(p, playerSlots); if (f && !start.has(p.id)) start.set(p.id, f); },
+    };
+}
+// 跟上一份通知（或自己的固定時段）比，時段變了的人：同一人只寫最後結果
+function slotChanges(starts, slots) {
+    if (!Object.keys(cfg().fixedSlots || {}).length) return [];
+    const now = new Map();
+    for (const [t, ids] of Object.entries(slots)) for (const id of ids) now.set(id, t);
+    const out = [];
+    for (const [id, from] of starts.start) {
+        const to = now.get(id);
+        if (to && to !== from) out.push({ id, from, to });
+    }
+    return out;
+}
+function pairUpNotes(res, nameOf, moves = [], locked = []) {
+    const notes = [];
+    if (moves.length) notes.push('時段有調整：' + moves.map(m => `${nameOf(m.id)} 從 ${m.from} 移到 ${m.to}`).join('、'));
+    const ones = res.odd.filter(o => o.ids.length === 1);
+    const threes = res.odd.filter(o => o.ids.length === 3);
+    if (ones.length === 1) notes.push(`${nameOf(ones[0].ids[0])} 在 ${ones[0].slot} 還只有一位，再一位 +1 就湊滿`);
+    else if (ones.length > 1) notes.push('還沒湊滿兩人：' + ones.map(o => `${nameOf(o.ids[0])} 在 ${o.slot}`).join('、') + '，各再一位 +1 就湊滿' +
+        (locked.length ? `（${cfg().bookingTime} 後已經排好的人就不換時段了）` : '（改過時間的人不搬）'));
+    for (const o of threes) notes.push(`${o.slot} 有三位（${o.ids.map(nameOf).join('、')}），再一位 +1 就湊滿兩組`);
+    return notes;
+}
 // 有固定時段的人先排，別人再補空位
 function fixedFirst(list, playerSlots) {
     if (!Object.keys(cfg().fixedSlots || {}).length) return list;
     return [...list.filter(p => fixedSlotOf(p, playerSlots)), ...list.filter(p => !fixedSlotOf(p, playerSlots))];
 }
 
+// 通知裡英文名的人：卡號、名字、末三碼中間空一格比較好讀（韋伶 12-27）：XJ12A34TOM123 → XJ12A34 TOM 123。
+// 只改顯示，存的 id 不變；中文名照舊
+function showId(id) {
+    const s = String(id || '');
+    const m = s.match(/^([A-Za-z]{2}[0-9A-Za-z]{5})([A-Za-z][A-Za-z .'-]*?)\s*(\d{3})?$/);
+    return m ? [m[1], m[2].trim(), m[3]].filter(Boolean).join(' ') : s;
+}
 function renderNotice(head, slots, courts = {}) {
     let notice = noticeHeader();
     const all = { ...slots };
@@ -5612,7 +5718,7 @@ function renderNotice(head, slots, courts = {}) {
     const fixed = cfg().slotCourts || {};
     for (const t of orderedSlots(Object.keys(all).sort())) if (all[t].length) {
         const ct = courts[t] || fixed[t];
-        notice += `\n${t}${ct ? ' ' + ct : ''}\n` + all[t].join('\n');
+        notice += `\n${t}${ct ? ' ' + ct : ''}\n` + all[t].map(showId).join('\n');
     }
     return notice;
 }
@@ -5699,11 +5805,18 @@ async function buildNotice(env, fresh = false) {
         slots[t].forEach(id => placed.add(id));
     }
     const overflow = [];
+    const newIds = [];
+    const locked = lockedAfterBooking(prev);
+    const keepIds = [...((prev && prev.pinned) || []), ...locked];
+    const starts = slotStarts(prev || savedNotice, playerSlots); // 「重新生通知」也跟上一份通知比
     for (const p of fixedFirst(toPlace, playerSlots)) {
         if (placed.has(p.id)) continue;
-        const t = placeNewPlayer(p, playerSlots, slots, (prev && prev.pinned) || []);
-        if (t) placed.add(p.id); else overflow.push(p);
+        starts.noteNew(p);
+        const t = placeNewPlayer(p, playerSlots, slots, keepIds);
+        if (t) { placed.add(p.id); newIds.push(p.id); } else overflow.push(p);
     }
+    const paired = pairUpFixed(slots, playerSlots, keepIds, newIds);
+    const moves = slotChanges(starts, slots);
     const head = pair.map(p => p.id);
     await kvPutJson(env, noticeKey(today), { slots, head, pinned: (prev && prev.pinned) || [] });
     const notice = renderNotice(head, slots);
@@ -5742,6 +5855,7 @@ async function buildNotice(env, fresh = false) {
         (unbanned.length ? '（今天原本的記點已取消）' : ''));
     if (headSigned.length) notes.push(`有人幫人頭卡 +1：${headSigned.map(p => p.label).join('、')}，要他本人 +1 才會排進去`);
     if (overflow.length) notes.push(`時段不夠、沒排到：${overflow.map(p => p.label).join('、')}`);
+    notes.push(...pairUpNotes(paired, id => shortName((players.find(x => x.id === id) || {}).label || id), moves, locked));
     if (reused && newly.length) notes.push('（今天已設成禁用的人頭卡不夠兩張，另外補了新的）');
     return [notice, notes.join('\n')];
 }
@@ -5950,11 +6064,18 @@ async function buildMultiHeadNotice(env, c) {
         keep.forEach(id => placed.add(id));
     }
     const overflow = [];
+    const newIds = [];
+    const locked = lockedAfterBooking(prev);
+    const keepIds = [...placedHeads.map(x => x.id), ...((prev && prev.pinned) || []), ...locked];
+    const starts = slotStarts(prev || savedNotice, playerSlots); // 「重新生通知」也跟上一份通知比
     for (const p of fixedFirst(toPlace, playerSlots)) {
         if (placed.has(p.id)) continue;
-        const t = placeNewPlayer(p, playerSlots, slots, [...placedHeads.map(x => x.id), ...((prev && prev.pinned) || [])]);
-        if (t) placed.add(p.id); else overflow.push(p);
+        starts.noteNew(p);
+        const t = placeNewPlayer(p, playerSlots, slots, keepIds);
+        if (t) { placed.add(p.id); newIds.push(p.id); } else overflow.push(p);
     }
+    const paired = pairUpFixed(slots, playerSlots, keepIds, newIds);
+    const moves = slotChanges(starts, slots).filter(m => !placedHeads.some(x => x.id === m.id));
     const multiHead = placedHeads.map(p => p.id);
     const pinned = [...new Set([...multiHead, ...((prev && prev.pinned) || []).filter(id => placed.has(id))])];
     await kvPutJson(env, noticeKey(today), { slots, head: [], multiHead, pinned });
@@ -5988,6 +6109,7 @@ async function buildMultiHeadNotice(env, c) {
     if (selfPlaying.length) notes.push(`人頭卡本人 +1 了：${selfPlaying.map(p => p.label).join('、')}，照一般人排、今天不記點`);
     if (headSigned.length) notes.push(`有人幫人頭卡 +1：${headSigned.map(p => p.label).join('、')}，要他本人 +1 才會排進去`);
     if (overflow.length) notes.push(`時段不夠、沒排到：${overflow.map(p => p.label).join('、')}`);
+    notes.push(...pairUpNotes(paired, id => shortName((players.find(x => x.id === id) || {}).label || id), moves, locked));
     if (placedHeads.some(usedToday) && newly.length) notes.push('（今天已設成禁用的人頭卡不夠，另外補了新的）');
     return notes.length ? [notice, notes.join('\n')] : notice;
 }
@@ -6045,7 +6167,8 @@ function parseScheduleText(text, times, players) {
             continue;
         }
         if (!cur) continue; // 第一個時段前面的說明（像「麻煩14:00幫忙一起搶場地」）不管
-        const cards = [...line.normalize('NFKC').toUpperCase().matchAll(/([A-Z]{2}[0-9A-Z]{5})/g)].map(m => m[1]);
+        // 卡號前面不能黏著英文或數字（XJ12A34ROBERT123 裡的 ROBERT1 不是第二張卡）
+        const cards = [...line.normalize('NFKC').toUpperCase().matchAll(/(?:^|[^0-9A-Z])([A-Z]{2}[0-9A-Z]{5})/g)].map(m => m[1]);
         let id = null;
         if (cards.length === 1) {
             const p = players.find(x => cardOf(x.id) === cards[0]);
@@ -6231,20 +6354,26 @@ async function buildFromManual(env, prev, players, times, signups, selfHead, isB
     const listed = new Set(Object.values(slots).flat().map(cardOf));
     const playerSlots = orderedSlots(times.filter(t => t >= cfg().firstPlayerSlot));
     const added = [], overflow = [], unmatched = [], skipped = [];
+    const starts = slotStarts(prev, playerSlots);
     for (const s of signups) {
         const p = s.playerId && players.find(x => cardOf(x.id) === cardOf(s.playerId));
         if (!p) { unmatched.push(s.rawName ? `「${s.rawName}」` : (s.displayName || 'LINE 用戶')); continue; }
         if (listed.has(cardOf(p.id)) || s.at <= prev.at) continue; // 貼名單之前就 +1 的，照名單（沒列上就是被換掉了）
         if (p.headCard && !selfHead(p)) continue;
         if (isBanned(p)) { skipped.push(p.label); continue; }
+        starts.noteNew(p);
         const t = placeNewPlayer(p, playerSlots, slots, Object.values(prev.slots).flat()) // 貼的名單上的人不讓位;
         if (!t) { overflow.push(p.label); continue; }
         listed.add(cardOf(p.id));
-        added.push(`${p.label}（${t}）`);
+        added.push({ id: p.id, label: p.label, t });
     }
+    // 貼的名單上的人不搬；之後才 +1 的人湊兩人一組
+    const paired = pairUpFixed(slots, playerSlots, [...Object.values(prev.slots).flat(), ...(prev.pinned || [])], added.map(a => a.id));
+    const where = id => Object.keys(slots).find(t => slots[t].includes(id));
     if (added.length) await kvPutJson(env, noticeKey(today), { ...prev, slots });
     const notes = [scope().club ? '今天照群組裡貼的新名單（要全部重排打「重新生通知」）' : `今天照群組裡貼的新名單（要全部重排請${adminShortName(players)}打「重新生通知」）`];
-    if (added.length) notes.push(`之後新 +1 的已補上：${added.join('、')}`);
+    if (added.length) notes.push(`之後新 +1 的已補上：${added.map(a => `${a.label}（${where(a.id) || a.t}）`).join('、')}`);
+    notes.push(...pairUpNotes(paired, id => shortName((players.find(x => x.id === id) || {}).label || id), slotChanges(starts, slots)));
     if (unmatched.length) notes.push(`還沒對應、沒排進去：${unmatched.join('、')}`);
     if (skipped.length) notes.push(`禁用中、沒排：${skipped.join('、')}`);
     if (overflow.length) notes.push(`時段不夠、沒排到：${overflow.join('、')}`);
