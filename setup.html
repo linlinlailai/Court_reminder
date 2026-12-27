@@ -105,7 +105,7 @@
         /* 訊息、確認、輸入的小視窗 */
         .ask-overlay { position: fixed; inset: 0; z-index: 2000; background: rgba(42, 16, 34, .65); display: none; align-items: center; justify-content: center; padding: 16px; }
         .ask-overlay.open { display: flex; }
-        .ask-box { background: var(--card); color: var(--ink); border-radius: 28px; padding: 22px 20px; width: 100%; max-width: 400px; max-height: calc(100vh - 32px); overflow: auto; }
+        .ask-box { background: var(--card); color: var(--ink); border-radius: 28px; padding: 22px 20px; width: 100%; max-width: 400px; max-height: calc(100vh - 32px); max-height: calc(100dvh - 32px); overflow: auto; }
         .ask-title { font-size: 20px; font-weight: 800; line-height: 1.35; margin-bottom: 6px; overflow-wrap: anywhere; }
         .ask-message { color: var(--dim); margin-bottom: 12px; white-space: pre-line; overflow-wrap: anywhere; }
         .ask-message.error { color: var(--bad); font-weight: 700; }
@@ -168,12 +168,12 @@
         .player .wide { grid-column: 1 / -1; }
         .player input[type=text] { min-height: 46px !important; border-color: transparent !important; padding: 0 12px !important; border-radius: 16px !important; }
         .player input[type=text]:focus { border-color: var(--main) !important; }
-        .player .flags { grid-column: 1 / -1; display: flex; align-items: center; gap: 14px; }
-        .player .flags label { display: inline-flex; align-items: center; gap: 7px; min-height: 44px; white-space: nowrap; }
+        .player .flags { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; }
+        .player .flags label { flex: none; display: inline-flex; align-items: center; gap: 7px; min-height: 44px; white-space: nowrap; }
         .player .flags .spacer { flex: 1; }
         .player .nth { grid-column: 1 / -1; font-weight: 800; padding-left: 4px; }
         .player .nth small { display: inline-block; margin-left: 8px; padding: 1px 10px; border-radius: 12px; background: var(--card); font-size: 13px; font-weight: 700; }
-        .btn.danger { min-height: 44px; padding: 0 16px; font-size: 15px; background: var(--card); color: var(--bad); }
+        .btn.danger { flex: none; white-space: nowrap; min-height: 44px; padding: 0 16px; font-size: 15px; background: var(--card); color: var(--bad); }
         code { background: var(--soft); border-radius: 8px; padding: 1px 7px; font: inherit; font-size: 14px; overflow-wrap: anywhere; }
         #siteLink { display: block; padding: 12px 14px; border-radius: 18px; font-size: 15px; user-select: all; -webkit-user-select: all; }
         #siteLink:empty { display: none; }
@@ -183,6 +183,9 @@
         .lk { background: var(--soft); margin: 14px 0 0; }
         #connCard:not(.locked) .chips:empty { display: none; }
         @media (min-width: 700px) { .player { grid-template-columns: 1fr 1fr 1fr; } }
+        /* 很窄的手機、或 Android 把系統字放大（html.big，checkTextZoom() 量的）：一欄，電話、卡號才不會被切掉 */
+        @media (max-width: 340px) { .grid, .player { grid-template-columns: 1fr; } }
+        @media (max-width: 480px) { html.big .grid, html.big .player { grid-template-columns: 1fr; } }
     </style>
 </head>
 <body>
@@ -225,7 +228,7 @@
 
         <h3>時段</h3>
         <div class="grid">
-            <label class="full">每天的時段 <small>用逗號隔開。照打電話訂場的順序寫，通知就照這個順序排；後面可以加場地，例如 20:00C, 19:30C, 20:30C, 19:00C</small><input type="text" id="times" placeholder="19:00, 19:30, 20:00, 20:30"></label>
+            <label class="full">每天的時段 <small>用逗號隔開。照打電話訂場的順序寫，通知就照這個順序排；後面可以加場地，例如 20:00C, 19:30C, 20:30C, 19:00C</small><textarea id="times" rows="2" placeholder="19:00, 19:30, 20:00, 20:30"></textarea></label>
             <label class="full">報名的人從哪個時段開始排<input type="text" id="firstPlayerSlot" placeholder="19:00"></label>
             <label class="full">每人固定時段 <small>一行一個時段，時間後面寫固定的人，名字或卡號都可以，例如「20:00 王小明 陳美美」。寫在這裡的人 +1 就排到自己的時段；沒寫的人照上面時段的順序補空位；固定的人沒 +1 就不排。不用就留空</small><textarea id="fixedSlots" rows="3" placeholder="20:00 王小明 陳美美&#10;19:30 林大雄 張阿華"></textarea></label>
         </div>
@@ -333,6 +336,16 @@
     };
     $('mas').innerHTML = '<div class="bob">' + mascot('happy', 'flag') + '</div>';
     // 小學妹：點一下跳起來，連點就接著跳。平常的眨眼、晃、小跳是 CSS，捲走了就停。手機開了「減少動態效果」是溫和版
+    // Android 把系統字放大時，LINE 內建瀏覽器只放大字、畫面寬度不變：量一下，放大的時候用 html.big 的排版
+    function checkTextZoom() {
+        const t = document.createElement('div');
+        t.style.cssText = 'position:absolute;visibility:hidden;font-size:100px;line-height:1';
+        t.textContent = '字';
+        document.body.appendChild(t);
+        document.documentElement.classList.toggle('big', t.offsetHeight >= 112);
+        t.remove();
+    }
+    checkTextZoom();
     function liven(box) {
         const calm = matchMedia('(prefers-reduced-motion: reduce)');
         let on = false, again = false;
@@ -586,7 +599,7 @@
             box.appendChild(field('card', '卡號 CK12345'));
             box.appendChild(field('fullName', '全名'));
             box.appendChild(field('last3', '末三碼'));
-            box.appendChild(field('zh', '中文名（大家叫的）'));
+            box.appendChild(field('zh', '大家叫的名字'));
             const en = field('en', '英文名（可不填）', 'wide');
             box.appendChild(en);
             box.appendChild(field('nick', '綽號（逗號隔開，可不填）', 'wide'));

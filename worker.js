@@ -3291,7 +3291,7 @@ function helpRowAction(row) {
     return null;
 }
 // 一行：左邊要打的字（粗體），右邊會怎樣，最右邊一個小標籤說點了會怎樣；整行都可以點
-const HELP_CHIP_W = '44px';
+const HELP_CHIP_W = '40px';
 function helpRowBox(row) {
     const act = helpRowAction(row), kind = HELP_KIND[row.k];
     const contents = [
@@ -3302,7 +3302,8 @@ function helpRowBox(row) {
     if (kind) contents.push({ type: 'box', layout: 'vertical', width: HELP_CHIP_W, flex: 0, backgroundColor: kind[1], cornerRadius: '8px', paddingAll: '2px', contents: [{ type: 'text', text: kind[0], size: 'xxs', color: '#FFFFFF', weight: 'bold', align: 'center' }] });
     else contents.push({ type: 'box', layout: 'vertical', width: HELP_CHIP_W, contents: [] }); // 沒有標籤的行也留一樣寬，說明才對得齊
     // alignItems：說明換成兩行時，小標籤不要被撐高
-    const box = { type: 'box', layout: 'horizontal', spacing: 'sm', alignItems: 'flex-start', contents };
+    // 四邊各留 4px 都算在這一行裡：手機上比較好點（只有一行字的只有 20px 高）；用 paddingAll 最省字，整排卡片才不會超過 LINE 的上限
+    const box = { type: 'box', layout: 'horizontal', spacing: 'sm', paddingAll: '4px', alignItems: 'flex-start', contents };
     if (act) box.action = act;
     return box;
 }
@@ -3311,21 +3312,21 @@ const HELP_FILL_NOTE = '「填字」會把字放進你的輸入框，補好再�
 function helpBubble(title, rows, notes = [], footer = null, sub = '', theme = 'overview') {
     const [bg, ink] = helpTheme(theme);
     const body = rows.map(helpRowBox);
-    for (const n of notes) body.push(fText(n, { size: 'xs', color: '#8A8A8A', margin: 'md' }));
-    if (rows.some(r => r.k === 'fill')) body.push(fText(HELP_FILL_NOTE, { size: 'xxs', color: '#8A8A8A', margin: 'md' }));
+    for (const n of notes) body.push(fText(n, { size: 'xs', color: '#8A8A8A', margin: 'md', offsetStart: '4px' }));
+    if (rows.some(r => r.k === 'fill')) body.push(fText(HELP_FILL_NOTE, { size: 'xxs', color: '#8A8A8A', margin: 'md', offsetStart: '4px' }));
     const header = [fText(title, { size: 'lg', weight: 'bold', color: ink })];
     if (sub) header.push(fText(sub, { size: 'xs', color: ink }));
     const b = {
         type: 'bubble', size: 'kilo',
         styles: { header: { backgroundColor: bg }, body: { backgroundColor: '#FFFFFF' }, footer: { backgroundColor: '#FFFFFF' } },
         header: { type: 'box', layout: 'vertical', paddingAll: '12px', spacing: 'xs', contents: header },
-        body: { type: 'box', layout: 'vertical', paddingAll: '12px', spacing: 'sm', contents: body },
+        body: { type: 'box', layout: 'vertical', paddingAll: '8px', contents: body },
     };
     if (footer) b.footer = { type: 'box', layout: 'vertical', paddingAll: '10px', spacing: 'sm', contents: Array.isArray(footer) ? footer : [footer] };
     return b;
 }
 const helpButton = (label, text, style = 'primary') => ({ type: 'button', style, color: style === 'link' ? HELP_PINK : style === 'secondary' ? '#F2E6EB' : HELP_PINK, height: 'sm', action: { type: 'message', label, text } });
-const uriButton = (label, uri, style = 'primary') => ({ type: 'button', style, color: style === 'secondary' ? '#F2E6EB' : HELP_PINK, height: 'sm', action: { type: 'uri', label, uri } });
+const uriButton = (label, uri, style = 'primary') => ({ type: 'button', style, color: style === 'secondary' ? '#F2E6EB' : HELP_PINK, height: 'sm', adjustMode: 'shrink-to-fit', action: { type: 'uri', label, uri } });
 // 文字版（卡片送不出去時用）：一行一件，左邊要打的字，右邊會怎樣
 const helpLines = (rows, notes = []) => [...rows.map(r => `${r.c}　${r.d}`), ...notes.map(n => `（${n}）`)].join('\n');
 function regHelpCard(text, flex, extraFirst = false) {
@@ -3367,7 +3368,7 @@ function helpOverviewBubble(pages, tools) {
     if (tools) body.push(topic('tools', '網站工具', '計分板、戰術板、分帳…', '工具'));
     const common = helpMenuRows();
     body.push(fText('最常用', { size: 'xs', weight: 'bold', color: '#8A8A8A', margin: 'lg' }));
-    for (const r of common) body.push(helpRowBox(r));
+    for (const r of common) body.push({ ...helpRowBox(r), margin: 'none', paddingStart: '0px', paddingEnd: '0px' });
     body.push(fText('粉紅色的字可以直接點；「點」做了就算，「先問」會再問一次', { size: 'xxs', color: '#8A8A8A', margin: 'md' }));
     const ask = askLine().replace(/^\n/, '');
     if (ask) body.push(fText(ask, { size: 'xxs', color: '#8A8A8A' }));
@@ -3455,7 +3456,7 @@ function helpToolsBubble(title) {
     const base = String(helpSiteBase() || '').split('#')[0];
     const [bg, ink] = helpTheme('tools');
     const cell = ([tab, label, what]) => ({ type: 'box', layout: 'vertical', flex: 1, spacing: 'xs', contents: [
-        { type: 'button', style: 'primary', color: HELP_PINK, height: 'sm', action: { type: 'uri', label, uri: `${base}#${tab}` } },
+        { type: 'button', style: 'primary', color: HELP_PINK, height: 'sm', adjustMode: 'shrink-to-fit', action: { type: 'uri', label, uri: `${base}#${tab}` } },
         fText(what, { size: 'xxs', color: '#8A8A8A', align: 'center' }),
     ] });
     const rows = [];
@@ -3897,11 +3898,13 @@ function grabSlotPress(t, day, l, need, court0, tag = grabTag(), level = 0, base
     return { type: 'box', layout: 'vertical', margin: 'sm', spacing: 'xs', contents: rows };
 }
 // 按錯了的取消：淡色小字「取消」（兩面的寫「取消 A」「取消 B」），整個字可以按
-function grabUndoTexts(t, day, l, need, court0, tag = grabTag()) {
-    return l.map((x, i) => {
+// 「取消」：旁邊留白也按得到；搶到兩面以上時上下排，窄手機才不會有一個被切掉
+function grabUndoBox(t, day, l, need, court0, tag = grabTag(), pad = {}) {
+    return { type: 'box', layout: 'vertical', flex: 0, contents: l.map((x, i) => {
         const c = grabEntryCourt(x, i, court0), w = need > 1 && c ? `取消 ${c}` : '取消';
-        return fText(w, { size: 'xs', color: '#8A8A8A', flex: 0, decoration: 'underline', action: { type: 'postback', label: `按錯了，取消 ${t}${c ? ' ' + c : ''}`.slice(0, 20), data: grabData(false, day, t, c, tag) } });
-    });
+        return { type: 'box', layout: 'vertical', paddingTop: '4px', paddingBottom: '4px', ...pad, action: { type: 'postback', label: `按錯了，取消 ${t}${c ? ' ' + c : ''}`.slice(0, 20), data: grabData(false, day, t, c, tag) },
+            contents: [{ type: 'text', text: w, size: 'xs', color: '#8A8A8A', decoration: 'underline' }] };
+    }) };
 }
 // 名單一人一行「CG88888　王小明　000」（韋伶 12-27「卡號姓名 末三碼超遠也對不到表頭」）：連在一起靠左，像文字通知，
 // 名字粗體；太長整行換行，末三碼不會被切掉
@@ -3921,12 +3924,12 @@ function grabSlotBox(o) {
     const box = { type: 'box', layout: 'vertical', backgroundColor: bg, cornerRadius: '8px', paddingAll: '6px', margin: 'sm' };
     if (l.length >= need) return { ...box, contents: [{ type: 'box', layout: 'horizontal', spacing: 'sm', contents: [
         fText(grabLine(t, l, need, court0), { size: 'sm', weight: 'bold', color: '#1F6E3D', flex: 0, wrap: false }),
-        fText(names.join('、'), { size: 'md', scaling: true, color: '#333333', flex: 1 }), ...grabUndoTexts(t, day, l, need, court0, tag)] }] };
+        fText(names.join('、'), { size: 'md', scaling: true, color: '#333333', flex: 1 }), grabUndoBox(t, day, l, need, court0, tag, { paddingStart: '8px', paddingEnd: '4px' })] }] };
     const leftCol = [fText(t, { size: 'md', weight: 'bold', color: fg })];
     if (l.length) {
         const cs = [...new Set(l.map((x, i) => grabEntryCourt(x, i, court0)).filter(Boolean))].join('、');
         leftCol.push(fText(`✅ ${cs || courtWord(l.length) + '面'}，還差${courtWord(need - l.length)}面`, { size: 'xxs', weight: 'bold', color: '#1F6E3D' }),
-            { type: 'box', layout: 'horizontal', spacing: 'sm', contents: grabUndoTexts(t, day, l, need, court0, tag) });
+            grabUndoBox(t, day, l, need, court0, tag, { paddingEnd: '8px' }));
     }
     const press = grabSlotPress(t, day, l, need, court0, tag, level, base);
     return { ...box, contents: [
@@ -7040,8 +7043,8 @@ function noticeCardData(head, slots, courts = {}) {
     return { day, word, title: `${word ? word + ' ' : ''}${fmtMD(day)}搶場地名單`, lines: noticeHeader().split('\n').map(x => x.trim()).filter(x => x && x !== phone), phone, rows };
 }
 const fText = (text, o = {}) => ({ type: 'text', text: String(text || ' ').slice(0, 2000) || ' ', wrap: true, ...o });
-// 表格卡片的固定欄寬（16px 字：卡號 7 個字、末三碼 3 個數字、時段 5 個字），不夠時字自己縮小不會被切掉
-const NOTICE_COL = { time: '52px', card: '76px', d3: '36px' };
+// 表格卡片的固定欄寬（16px 字：卡號 7 個字、末三碼 3 個數字、時段 5 個字；320 寬的手機三個字的名字也要在一行），不夠時字自己縮小不會被切掉
+const NOTICE_COL = { time: '48px', card: '74px', d3: '34px' };
 function noticeFlex(data, extra = [], notes = []) {
     const col = (text, flex, o = {}) => fText(text, { size: 'sm', color: '#333333', flex, ...o });
     // 表格卡片：卡號、末三碼固定寬度一行不換（窄手機也不會從中間斷開），名字吃剩下的寬度、太長換行；表頭用一樣的寬度才對得齊
@@ -7049,7 +7052,7 @@ function noticeFlex(data, extra = [], notes = []) {
     const fixed = (w, t, o = {}) => ({ type: 'box', layout: 'vertical', width: w, flex: 0, contents: [{ type: 'text', text: String(t || ' ') || ' ', adjustMode: 'shrink-to-fit', ...o }] });
     const W = NOTICE_COL;
     const head = { type: 'box', layout: 'horizontal', spacing: 'sm', paddingStart: '6px', paddingEnd: '6px', contents: [
-        fixed(W.time, '時段', { size: 'xs', color: '#8A8A8A' }), fixed(W.card, '卡號', { size: 'xs', color: '#8A8A8A' }), col('名字', 1, { size: 'xs', color: '#8A8A8A' }), fixed(W.d3, '末三碼', { size: 'xs', color: '#8A8A8A', align: 'end' })] };
+        fixed(W.time, '時段', { size: 'xs', color: '#8A8A8A' }), fixed(W.card, '卡號', { size: 'xs', color: '#8A8A8A' }), col('名字', 1, { size: 'xs', color: '#8A8A8A' }), fixed(W.d3, '末三碼', { size: 'xxs', color: '#8A8A8A', align: 'end' })] };
     const slotBox = (r, i) => {
         const [bg, fg] = CARD_COLORS[i % CARD_COLORS.length];
         // 沒開搶場打勾的表格卡片照舊（韋伶 12-27「沒開搶場的還可以閱讀」）；開了的一人一行（personLine）
@@ -7107,7 +7110,7 @@ function lineMessages(list, notices) {
         const nextIsNotes = !n.flex && n.style === 'card' && typeof next === 'string' && !notices.some(x => next.includes(x.text));
         const card = n.flex || noticeFlex(n.data, extra, nextIsNotes ? next.split('\n') : []);
         // 可以左右滑的卡片（功能說明）整則 50KB 以內、每張 30KB 以內
-        const tooBig = card.contents && card.contents.type === 'carousel' ? flexBytes(card) > 48000 || card.contents.contents.some(b => new TextEncoder().encode(JSON.stringify(b)).length > CARD_MAX_BYTES) : flexBytes(card) > CARD_MAX_BYTES;
+        const tooBig = card.contents && card.contents.type === 'carousel' ? flexBytes(card) > 49000 || card.contents.contents.some(b => new TextEncoder().encode(JSON.stringify(b)).length > CARD_MAX_BYTES) : flexBytes(card) > CARD_MAX_BYTES;
         if (tooBig) { out.push(s); continue; }
         flex = true;
         if (n.keepExtra && extra.length) { if (n.extraFirst) out.push(extra.join('\n'), card); else out.push(card, extra.join('\n')); } // 功能卡片後面接的話（管理員提示、還沒配對的人）另外送一則
