@@ -7772,7 +7772,8 @@ async function selfRemember(env, userId, raw) {
     return await rememberMoves(env, site, times, [{ player, target }], { userId });
 }
 
-const SELF_RESCHED_LEAD_RE = /^(?:我|我們|那我|那|我要|我想|我也|我也要|我可以|可以|幫我|麻煩|麻煩幫我|先|好|好啊|那就|還是|要|想|今天|明天|今晚|晚上|等等|我今天|我明天|請|請幫我)$/;
+// 開頭有這些字就是在說自己（「時間改2000」「不好意思改2000」「幫我把時間改2000」）；只有像名字、又不含這些字的短詞才算別人
+const SELF_RESCHED_LEAD_RE = /我|時間|時段|幫|麻煩|可以|想|要|抱歉|不好意思|歹勢|臨時|今天|明天|今晚|晚上|等等|那|先|好|請|還是|也|再|就|改|換|排/;
 async function maybeReschedule(env, userId, raw) {
     const today = taipeiToday();
     const state = await kvGetJson(env, noticeKey(today), null);
