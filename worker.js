@@ -103,6 +103,7 @@ const DEFAULT_GROUP_CONFIG = {
     shortCall: false,                   // 報名差一個人時，球經在 +1／-1 的回覆後面喊「缺一」（韋伶 12-26：後台每團各自開關，預設關）
     dupSay: true,                       // 同一張卡今天在別團也排了：在這團的群組說一聲（韋伶 12-26：後台每團各自開關）
     dupPush: true,                      // 同上：私訊韋伶哪幾團、哪個時段（只看丹尼斯這份，後台「系統」頁開關）
+    grabTick: false,                    // 搶場打勾：卡片每個時段有「搶到了」，打「搶到 20:00 C」也算（韋伶 12-27，後台每團各自開關，預設關）
     siteUrl: 'https://linlinlailai.github.io/Court_reminder/', // 網站網址（讀名單、pinyin.txt、產生連結）
     clubQuestion: '',                   // 網站寫入前的驗證題目（空白＝網站內建的）
     clubChoices: [],                    // 題目選項（空白＝網站內建的；別的球團沒填就改成打字輸入密碼）
@@ -161,7 +162,7 @@ function normalizeGroupConfig(raw, base) {
     const hc = Number(src.headCount);
     if (Number.isInteger(hc) && hc >= 0 && hc <= 20) c.headCount = hc;
     if (typeof src.headAuto === 'boolean') c.headAuto = src.headAuto;
-    for (const k of ['shortCall', 'dupSay', 'dupPush']) if (typeof src[k] === 'boolean') c[k] = src[k];
+    for (const k of ['shortCall', 'dupSay', 'dupPush', 'grabTick']) if (typeof src[k] === 'boolean') c[k] = src[k];
     if (['text', 'card', 'both'].includes(src.noticeStyle)) c.noticeStyle = src.noticeStyle; // 通知的樣子（NOTICE_STYLES，這裡比它早跑）
     const hp = Number(src.headPerSlot);
     if (Number.isInteger(hp) && hp >= 1 && hp <= 4) c.headPerSlot = hp;
@@ -257,6 +258,8 @@ async function saveGroupConfig(env, body, origin) {
     c.dupSay = stored.dupSay !== false;
     // 通知的樣子只在後台改：設定頁存檔時照舊的留著
     if (NOTICE_STYLES.includes(stored.noticeStyle)) c.noticeStyle = stored.noticeStyle; else delete c.noticeStyle;
+    // 搶場打勾也只在後台開關
+    if (stored.grabTick === true) c.grabTick = true; else delete c.grabTick;
     delete c.dupPush;
     await kvPutJson(env, GROUP_CONFIG_KV_KEY, c);
     // 改團名：登記紀錄也跟著改（代碼和連結不變）
@@ -727,6 +730,8 @@ async function noticePreview(rawEnv, env, tmr, fresh = false) {
     // 後台預覽：那團選的通知樣子（卡片的話連卡片一起給後台畫）
     const style = NOTICE_STYLES.includes(sc.cfg.noticeStyle) ? sc.cfg.noticeStyle : 'text';
     const n = cards.find(x => String(notice || '').includes(x.text));
+    // 開了搶場打勾：卡片上也畫「搶到了」和今天已經有的勾
+    if (n && sc.cfg.grabTick === true) n.data.grab = { day: n.data.day, tag: sc.club ? sc.club.code : 'm', ticks: tmr ? {} : await grabRead(dry, env.CLUB ? env.CLUB.gid : 'main', n.data.day).catch(() => ({})) };
     const card = n && style !== 'text' ? noticeFlex(n.data, [], style === 'card' ? notes.split('\n') : []).contents : null;
     return { notice: String(notice || ''), notes, style, card };
 }
@@ -1593,6 +1598,8 @@ async function handleLineWebhook(request, env, ctx) {
                     const reply = (await maybeAiMemory(env, event)) || (await maybeClubCommand(env, scoped, event)) || (await maybeMainGroupCommand(env, event)) || await handleLineEvent(scoped, event);
                     ms.handle = Date.now() - te;
                     const out = reply ? (Array.isArray(reply) ? reply : [reply]) : [];
+                    // 開了搶場打勾的團：通知卡片放「搶到了」，有勾的寫上誰搶到
+                    if (out.length && audit.notices.length) await grabShow(scoped, event, out, audit.notices).catch(e => auditErr('grab', e));
                     // 有卡片：先拿現在的訊息給 LINE 檢查，跟後面撞卡提醒這些一起等（送出時卡片沒變就不用再等一次檢查）
                     const early = out.length && event.replyToken ? lineCheckEarly(env, out, audit.notices) : null;
                     // 生過通知的日子：+1／-1 直接排進存好的通知，回覆後面列出幾點是誰（不記點；韋伶 12-27）
@@ -1765,7 +1772,7 @@ function watchKV(kv, a) {
 async function auditFlush(rawEnv, a) {
     try {
         const stub = monitorStub(rawEnv);
-        if (!stub || !(a.kv.w || a.kv.d || a.kv.l || a.ai.length || a.err.length || a.ops.length)) return;
+        if (!stub || !(a.kv.w || a.kv.d || a.kv.l || a.ai.length || a.err.length || a.ops.length || (a.grab && a.grab.length))) return;
         const pack = { at: a.at, gid: a.gid, kv: a.kv, err: a.err, su: [], nt: [], ev: [], ai: [], touch: [...a.wrote].filter(k => UNDO_KEY_RE.test(k)), out: !a.admin, stk: a.stk };
         // 球員名單剛寫成什麼樣子（只存雜湊）：設定頁存檔時用來看有沒有人剛改過
         pack.hash = await Promise.all([...a.last].filter(([k]) => /^g:[^:]+:(?:roster|line_extra_players)$/.test(k)).map(async ([k, v]) => [k, await listHash(v)]));
@@ -1778,6 +1785,8 @@ async function auditFlush(rawEnv, a) {
 async function auditDiff(rawEnv, a, pack) {
     // 後台按的、沒有動到報名資料的事（開關 AI、改記憶）
     for (const x of a.extra) pack.ev.push({ at: a.at, src: 'admin', uid: a.admin.uid, who: a.admin.name, wcard: a.admin.card, ...x });
+    // 搶場打勾（存在 Durable Object，KV 看不到）：誰幾點勾了哪個時段
+    for (const x of a.grab || []) pack.ev.push({ at: a.at, gid: a.gid, ...x });
     if (a.quiet || (!a.ops.length && !a.ai.length)) return; // quiet：後台改名單，紀錄由 Monitor.rekey 一起換，不當成有人取消又報名
     const J = s => { try { return s ? JSON.parse(s) : null; } catch (e) { return null; } };
     const uid = a.admin ? a.admin.uid : a.event && a.event.source && a.event.source.userId;
@@ -1922,6 +1931,8 @@ function adminDeps() {
         // 在那一團的範圍裡讀 LINE 配對清單（別團看不到丹尼斯的人，規則在 groupUserIds）
         lineMembers: async env => (await (await getLineMembers(env, null)).json()).members,
         dmPeople: adminDmPeople,
+        // 搶場打勾：那一團那天誰搶到哪個時段（gid 'main' 是丹尼斯）
+        grabs: (env, genv, gid, day) => grabRead(genv, gid, day).catch(() => ({})),
         // 丹尼斯的名單在 KV 那份跟網站一不一樣（只給狀況和人數，不給名單）
         rosterState: async env => { const r = await inScope(await buildScope(env, env), () => loadMainRoster(true)); return { state: r.state, why: r.why, n: r.n, at: r.at }; },
         followNames, nickList, kvGetJson, allClubs, clubEnv, buildScope, inScope, cardOf, shortName, linksOf: key => (key === 'main' ? { site: DEFAULT_GROUP_CONFIG.siteUrl } : clubLinks(key)), mainName: DEFAULT_GROUP_CONFIG.groupName, aiFree: AI_FREE_NEURONS, aiStop: AI_STOP_NEURONS,
@@ -1968,7 +1979,7 @@ async function adminGroup(raw, g) {
 // 要存的資料：只收認得的，以後多了新的一種會列在檔案的 unknown，不會不見也不會誤存。
 // 不存：聊天內容（line_msg、AI 最近訊息）、暫存（*_pending、清空的備份）、用量、陌生人的私訊（dm:）、球團密碼
 const BACKUP_KEY_RE = /^(?:g:[^:]+:)?(?:(?:group_config|roster|main_roster|club_info|ball_purchases|frequency_tiers|payment_status|public_account|ball_inventory|ban_records|line_members|line_names|line_pics|line_unknown|line_ignored|line_pending_names|line_pair_manual|line_who_asked|line_stickers|line_extra_players|line_eng_pending|line_ai_chats|line_main_group)$|line_ai_mem:|line_signup:|line_signup_journal:|line_notice:|line_pretime:|line_nogame:|line_heads:|club:|club_gid:)/;
-const BACKUP_SKIP_RE = /^(?:dm:|(?:g:[^:]+:)?(?:line_msg:|line_prof_seen:|line_[a-z_]+_pending(?::|$)|line_clear_|line_meta:|line_ai_recent:|line_ai_chime:|line_ai_usage:|line_dup_pushed:|line_elsewhere$|line_here$))/;
+const BACKUP_SKIP_RE = /^(?:dm:|(?:g:[^:]+:)?(?:line_msg:|line_prof_seen:|line_[a-z_]+_pending(?::|$)|line_clear_|line_grab:|line_meta:|line_ai_recent:|line_ai_chime:|line_ai_usage:|line_dup_pushed:|line_elsewhere$|line_here$))/;
 async function backupKV(raw) {
     const kv = raw.BALL_KV, keys = [], unknown = [];
     let cursor;
@@ -2099,6 +2110,12 @@ async function adminDo(raw, b, audit) {
         if (!res.ok) return no(res.error);
         audit.extra.push({ gid, act: 'set', d: { t: `${on ? '打開' : '關掉'}喊缺人` } });
         return { ok: true, text: `喊缺人${on ? '開了' : '關了'}，群組最慢一分鐘後生效` };
+    }
+    if (b.act === 'grab') {
+        const on = b.on === true;
+        await setGroupFlag(raw, b.g, 'grabTick', on);
+        audit.extra.push({ gid, act: 'set', d: { t: `${on ? '打開' : '關掉'}搶場打勾` } });
+        return { ok: true, text: `搶場打勾${on ? '開了：之後生的通知卡片會有「搶到了」' : '關了：卡片不放按鈕，搶場回報照舊不回'}，最慢一分鐘後生效` };
     }
     if (b.act === 'nstyle') {
         const v = NOTICE_STYLES.includes(b.v) ? b.v : null;
@@ -2334,7 +2351,7 @@ async function adminDo(raw, b, audit) {
 // 私訊：已經配對成球員的人照舊動主群組的資料（例如私訊幫自己 +1）；還不認得的人放在他自己的一份（dm:<userId>:），怎麼試都不會動到真的。
 // LINE 帳號↔球員的配對、名字、頭像、AI 開關和用量是全部共用的。
 const KV_MAIN_GROUP = 'line_main_group';
-const SCOPED_KEY_RE = /^(line_meta:|line_addp_pending:|line_resched_pending:|line_renotice_pending$|line_clear_|line_signup:|line_signup_journal:|line_notice:|line_pretime:|line_nogame:|line_plus_pending:|ban_records$|line_stickers$|line_extra_players$|line_eng_pending$)/;
+const SCOPED_KEY_RE = /^(line_meta:|line_addp_pending:|line_resched_pending:|line_renotice_pending$|line_clear_|line_grab:|line_signup:|line_signup_journal:|line_notice:|line_pretime:|line_nogame:|line_plus_pending:|ban_records$|line_stickers$|line_extra_players$|line_eng_pending$)/;
 // 預覽用：寫入只留在記憶體裡，不會真的存到 KV（不存通知、不記點）
 function dryKV(kv) {
     const mem = new Map();
@@ -3029,7 +3046,8 @@ const helpText = () => localizeExamples(HELP_TEXT
     .replace('（14:00 後換的', `（${cfg().bookingTime} 後換的`)
     .replace('第 8 天可再用', `第 ${cfg().banDays} 天可再用`)
     .replace('有問題找韋伶～', askLine().replace(/^\n/, ''))
-    + (scope().club ? '\n\n' + headsHelp() : ''));
+    + (scope().club ? '\n\n' + headsHelp() : '')
+    + (cfg().grabTick === true ? '\n\n【搶場打勾】\n• 搶到場地：按通知卡片上那個時段的「搶到了」，或打「搶到 20:00 C」（「730a」這種回報也算）\n• 按錯了：打「取消搶到 20:00」\n• 搶場狀況：看哪些時段搶到了、還差哪些' : ''));
 // === 別的球團：球經自己說明 ===
 // 「功能」回短選單；「報名說明」「排名單說明」「人頭卡說明」「記點說明」「網站說明」回細項；「全部功能」回完整指令表
 const CLUB_MENU_RE = /^(功能|說明|功能說明|使用說明|指令|指令表|怎麼用|怎麼使用|help|教學|選單|菜單|咒語|你會什麼|你會做什麼|你會幹嘛|你會幹麻|你能做什麼|你可以做什麼|你有什麼功能|有什麼功能|有哪些功能|球經功能|球經說明|可愛球經功能|可愛球經說明|球經會什麼|球經可以做什麼)[?？!！~～。]*$/i;
@@ -3191,14 +3209,246 @@ function isCourtReport(text) {
     return !!t && !t.includes('\n') && COURT_REPORT_RE.test(t);
 }
 
+// === 搶場打勾（韋伶 12-27「如果卡片做成可以搶到就打勾大家都即時看到可以嗎」「有搶到了按鈕的」）===
+// 每團一個開關 cfg().grabTick（後台「搶場打勾」，預設關）。開了之後：
+// • 通知卡片每個時段有「搶到了」，按了（postback，聊天室不會多一句話）球經回最新的打勾狀況
+// • 打「搶到 20:00 C」、搶場回報「730a」「830D」（時間對得上今天名單的時段）也算；打錯打「取消搶到 20:00」
+// • 「搶場狀況」看現在哪些時段搶到了
+// 只算今天的名單；別天的卡片、名單上已經沒有的時段按了會說清楚。勾跟著時段走（換人、重新生通知都還在）。
+// 存在 Durable Object（ChatLog，名字「grab:<團>」），每團每天一份、一次只改一個，兩個人同時按不會互相蓋掉；3 天前的自己清掉。
+// 沒有 Durable Object 時退回 KV「line_grab:<日期>」。不動報名、不記點、不改排人；搶場回報照樣不算 +1。
+const GRAB_KEEP_DAYS = 3;
+// 一個時段要租幾面：兩位一面（6 位三面），單數的最後一位還沒湊滿不算（跟「📣 T 有 6 位，要租三面」同一個算法）
+const grabNeed = n => Math.max(1, Math.floor(n / 2));
+// all = { 'HH:MM': [{ by, uid, court, at }] }；op = { add: 紀錄, need } 或 { del: uid }
+function grabApply(all, t, op) {
+    const list = Array.isArray(all[t]) ? [...all[t]] : [];
+    let res;
+    if (op.add) {
+        const r = op.add;
+        const blank = r.court && list.find(x => !x.court && (x.uid === r.uid || list.length >= op.need));
+        if (r.court && list.some(x => x.court === r.court)) res = 'same';
+        else if (blank) { blank.court = r.court; res = 'court'; } // 先按了按鈕、後來打「730a」：補上場地
+        else if (!r.court && list.some(x => x.uid && x.uid === r.uid)) res = 'same'; // 同一個人又按一次
+        else if (list.length >= op.need) res = 'full';
+        else { list.push(r); res = 'added'; }
+    } else {
+        const mine = list.map(x => x.uid).lastIndexOf(op.del);
+        const i = mine >= 0 ? mine : list.length - 1;
+        if (i < 0) res = 'none';
+        else { res = { removed: list[i] }; list.splice(i, 1); }
+    }
+    if (list.length) all[t] = list; else delete all[t];
+    return res;
+}
+// 哪一份：球團用群組 ID，丹尼斯用 main，別的群組（測試群組）用自己的群組 ID
+function grabSpace(env, event) {
+    const src = (event && event.source) || {};
+    return env.CLUB ? env.CLUB.gid : env.SCOPE === 'group' ? (src.groupId || src.roomId || null) : 'main';
+}
+async function grabEdit(env, space, day, t, op) {
+    const ns = env && env.CHAT_LOG;
+    if (ns && space) {
+        try { return await ns.get(ns.idFromName('grab:' + space)).grabEdit(day, t, op || null); } catch (e) { console.log('grab DO failed', e && e.message); }
+    }
+    const k = 'line_grab:' + day;
+    const all = (await kvGetJson(env, k, {})) || {};
+    const res = op ? grabApply(all, t, op) : null;
+    if (op && !['same', 'full', 'none'].includes(res)) await env.BALL_KV.put(k, JSON.stringify(all), { expirationTtl: GRAB_KEEP_DAYS * 86400 });
+    return { all, res };
+}
+const grabRead = async (env, space, day) => (await grabEdit(env, space, day, null, null)).all || {};
+// 卡片按鈕帶的「這是哪一團」：球團代碼，丹尼斯 m（按鈕被轉到別的群組不會記到那團）
+const grabTag = () => (scope().club ? scope().club.code : 'm');
+// 今天的名單：每個時段的人（丹尼斯 18:30 人頭卡也算一個時段）、場地字母、照打電話的順序
+async function grabState(env, day) {
+    const notice = await kvGetJson(env, noticeKey(day), null);
+    if (!notice) return null;
+    const c = cfg(), all = {};
+    for (const [t, ids] of Object.entries(notice.slots || {})) if (ids && ids.length) all[t] = [...ids];
+    if (!notice.manual && (notice.head || []).length) all[c.headCardSlot] = [...notice.head, ...(all[c.headCardSlot] || [])];
+    const players = (await loadSiteData()).players;
+    const nameOf = id => { const p = players.find(x => cardOf(x.id) === cardOf(id)); return shortName(p ? p.label : String(id).slice(7).replace(/\d+$/, '')); };
+    return { day, all, times: orderedSlots(Object.keys(all).sort()), courts: { ...(c.slotCourts || {}), ...(notice.courts || {}) }, nameOf };
+}
+function grabRows(s, ticks) {
+    return s.times.map(t => {
+        const l = ticks[t] || [], need = grabNeed(s.all[t].length), cs = l.map(x => x.court).filter(Boolean);
+        return { t, l, need, done: l.length >= need, part: l.length > 0 && l.length < need, court: cs.length ? cs.join('、') : (s.courts[t] || ''), names: s.all[t].map(s.nameOf), left: Math.max(0, need - l.length) };
+    });
+}
+const grabMissing = rows => rows.filter(r => !r.done).map(r => r.t + (r.part ? ` ${courtWord(r.left)}面` : ''));
+const grabFoot = rows => { const miss = grabMissing(rows); return miss.length ? `還差 ${miss.join('、')}，大家加油` : '全部時段都搶到了，辛苦大家 🎉'; };
+function grabText(rows, head, hint) {
+    const lines = head ? [head] : [];
+    for (const r of rows) lines.push(`${r.done ? '✅' : '⬜'} ${r.t}${r.court ? ' ' + r.court : ''} ${r.names.join('、')}${r.part ? `（還差${courtWord(r.left)}面）` : ''}`);
+    lines.push(grabFoot(rows));
+    if (hint) lines.push(hint);
+    return lines.join('\n');
+}
+// 卡片上的小按鈕（整個小框可以按，按了只送 postback，聊天室不會多一句話）
+function grabPill(label, data, bg) {
+    return { type: 'box', layout: 'vertical', backgroundColor: bg, cornerRadius: '12px', paddingTop: '4px', paddingBottom: '4px', paddingStart: '6px', paddingEnd: '6px', margin: 'sm',
+        action: { type: 'postback', label, data }, contents: [fText(label, { size: 'xxs', color: '#FFFFFF', weight: 'bold', align: 'center', wrap: false })] };
+}
+const grabData = (on, day, t) => `grab|${on ? 1 : 0}|${day}|${t}|${grabTag()}`;
+// 打勾狀況的小卡片（開了表格卡片的團用）：沒搶到的「搶到了」，搶到的「取消」
+function grabFlex(rows, head, day) {
+    const body = [];
+    if (head) body.push(fText(head, { size: 'md', weight: 'bold', color: '#4A1C38' }), { type: 'separator', color: '#EEEEEE', margin: 'md' });
+    for (const r of rows) {
+        body.push({ type: 'box', layout: 'horizontal', spacing: 'sm', margin: 'md', alignItems: 'center', contents: [
+            { type: 'box', layout: 'vertical', flex: 4, contents: [fText(`${r.done ? '✅' : '⬜'} ${r.t}`, { size: 'sm', weight: 'bold', color: r.done ? '#1F6E3D' : '#333333' }), ...(r.court ? [fText('場地 ' + r.court, { size: 'xxs', color: '#8A8A8A' })] : [])] },
+            { type: 'box', layout: 'vertical', flex: 6, contents: [fText(r.names.join('、'), { size: 'sm', color: '#333333' }), ...(r.l.length ? [fText(r.l.map(x => x.by).join('、') + (r.part ? ` 搶到${courtWord(r.l.length)}面，還差${courtWord(r.left)}面` : ' 搶到的'), { size: 'xxs', color: '#8A8A8A' })] : [])] },
+            { type: 'box', layout: 'vertical', flex: 3, contents: [r.done ? grabPill('取消', grabData(false, day, r.t), '#9A9A9A') : grabPill('搶到了', grabData(true, day, r.t), '#C22D63')] }] });
+    }
+    body.push({ type: 'separator', color: '#EEEEEE', margin: 'md' }, fText(grabFoot(rows), { size: 'sm', weight: 'bold', color: '#6B2D52', margin: 'md' }));
+    const bubble = { type: 'bubble', size: 'mega', body: { type: 'box', layout: 'vertical', paddingAll: '14px', contents: body } };
+    return { type: 'flex', altText: (head || '搶場狀況').slice(0, 400), contents: bubble };
+}
+// 回覆：文字的團回文字；開了卡片的團登記成小卡片（送出前換成卡片，LINE 不收就照舊送文字）
+function grabReply(rows, head, day) {
+    const card = NOTICE_STYLES.includes(cfg().noticeStyle) && cfg().noticeStyle !== 'text';
+    const text = grabText(rows, head, card ? '' : '打錯了打「取消搶到 幾點」');
+    if (card) {
+        const a = auditStore.getStore();
+        if (a && a.notices) a.notices.push({ text, style: 'card', flex: grabFlex(rows, head, day) });
+    }
+    return text;
+}
+// 按的人或打字的人：配對過的叫網站上的名字，沒配對的用 LINE 名字
+async function grabWho(env, event) {
+    const src = (event && event.source) || {};
+    if (!src.userId) return { uid: null, by: 'LINE 用戶' };
+    const m = (await kvGetJson(env, KV_MEMBERS, {}))[src.userId];
+    if (m && m.label) return { uid: src.userId, by: shortName(m.label) };
+    return { uid: src.userId, by: (await lineDisplayName(env, src.groupId || src.roomId, src.userId)) || 'LINE 用戶' };
+}
+function grabLog(event, who, act, t) {
+    const a = auditStore.getStore();
+    if (!a) return;
+    (a.grab = a.grab || []).push({ act, uid: who.uid, who: who.by, d: { t } });
+}
+// 打勾或取消。items = [{ t, court }]；from: 'button' | 'typed' | 'report'（搶場回報對不上就安靜）
+async function grabDo(env, event, on, day, items, from) {
+    const today = taipeiToday();
+    if (day !== today) {
+        if (from !== 'button') return null;
+        return day < today ? `這是 ${fmtMD(day)}的卡片，已經過了；今天的請按今天生的通知` : `這是${day === addDays(today, 1) ? '明天' : ''} ${fmtMD(day)}的名單，那天再按 😊`;
+    }
+    const s = await grabState(env, today);
+    if (!s) return from === 'report' ? null : '今天還沒生通知，生了通知再打勾';
+    const ok = items.filter(x => s.times.includes(x.t)), off = items.filter(x => !s.times.includes(x.t));
+    if (!ok.length) return from === 'report' ? null : `${off.map(x => x.t).join('、')} 不在今天的名單上${from === 'button' ? '了（名單後來改過），請看最新的通知' : ''}`;
+    const space = grabSpace(env, event), who = await grabWho(env, event);
+    let ticks = null;
+    const did = [], dup = [], moved = [];
+    for (const x of ok) {
+        const op = on ? { add: { by: who.by, uid: who.uid, court: x.court || '', at: Date.now() }, need: grabNeed(s.all[x.t].length) } : { del: who.uid };
+        const r = await grabEdit(env, space, today, x.t, op);
+        ticks = r.all || {};
+        if (on && (r.res === 'added' || r.res === 'court')) {
+            did.push(x);
+            grabLog(event, who, 'grab', x.t + (x.court ? ' ' + x.court : ''));
+            if (x.court && s.courts[x.t] && x.court !== s.courts[x.t]) moved.push(`${x.t} 名單上寫 ${s.courts[x.t]}，照回報記 ${x.court}`);
+        } else if (on && r.res === 'full') dup.push(x);
+        else if (!on && r.res && r.res.removed) { did.push({ ...x, was: r.res.removed.by }); grabLog(event, who, 'ungrab', x.t); }
+    }
+    if (!ticks) ticks = await grabRead(env, space, today);
+    const rows = grabRows(s, ticks);
+    if (on && !did.length) {
+        // 同一個人再按一次：不出聲；別人按已經搶到的：說一句
+        if (!dup.length) return null;
+        return dup.map(x => { const r = rows.find(y => y.t === x.t); return `${x.t} ${r && r.l.length ? r.l.map(y => y.by).join('、') + ' ' : ''}已經搶到了 👍`; }).join('\n');
+    }
+    if (!on && !did.length) return `${ok.map(x => x.t).join('、')} 本來就還沒有人按搶到`;
+    const label = x => { const r = rows.find(y => y.t === x.t); return x.t + (x.court ? ' ' + x.court : r && r.court ? ' ' + r.court : ''); };
+    let head = on ? `${who.by}搶到 ${did.map(label).join('、')} 了 🎉` : `好，${did.map(x => x.t).join('、')} 改回還沒搶到` + (did.some(x => x.was && x.was !== who.by) ? `（原本是 ${[...new Set(did.map(x => x.was))].join('、')} 按的）` : '');
+    if (moved.length) head += `\n（${moved.join('；')}）`;
+    if (off.length && from !== 'report') head += `\n${off.map(x => x.t).join('、')} 不在今天的名單上，沒記`;
+    return grabReply(rows, head, today);
+}
+// 卡片上的按鈕：grab|1|日期|時段|團（1 搶到、0 取消）
+async function grabPostback(env, event) {
+    const m = String((event.postback && event.postback.data) || '').match(/^grab\|([01])\|(\d{4}-\d{2}-\d{2})\|(\d{2}:\d{2})\|([\w-]{1,40})$/);
+    if (!m) return null;
+    const src = event.source || {};
+    if (!src.groupId && !src.roomId) return '私訊裡不能打勾，請到群組的通知卡片上按';
+    if (m[4] !== grabTag()) return '這張卡片是別的群組的，請按這個群組自己的通知';
+    if (cfg().grabTick !== true) return '這個群組沒有開「搶場打勾」，按了不會記';
+    return await grabDo(env, event, m[1] === '1', m[2], [{ t: m[3], court: '' }], 'button');
+}
+// 時間寫法：「730」「7:30」「7.30」「19:30」「7點半」「8點」→ 19:30、20:00
+const GRAB_TIME = '\\d{1,2}[:：.]?\\d{2}|\\d{1,2}點半?';
+function grabClock(raw) {
+    const t = normalizeClock(String(raw || '')).replace(/[：.]/g, ':');
+    return eveningSlot(t.includes(':') ? t : t.replace(/^(\d{1,2})(\d{2})$/, '$1:$2'));
+}
+function grabClean(text) {
+    return String(text || '').normalize('NFKC').replace(new RegExp('@' + BOT_NAME + '\\s*', 'g'), '').replace(/^(?:可愛)?球經[\s,，:：~～!！、]*/, '')
+        .replace(/[\u{1F000}-\u{1FFFF}\u2600-\u27BF\uFE0F]/gu, '').trim();
+}
+const GRAB_TYPED_RE = new RegExp(`^(?:我)?(?:搶到|訂到|約到|拿到)了?\\s*(${GRAB_TIME})\\s*(?:-?\\s*([A-Za-z])(?![A-Za-z]))?\\s*場?\\s*(?:了|囉|啦|喔)?\\s*[!！~～。.]*$|^(${GRAB_TIME})\\s*(?:-?\\s*([A-Za-z])(?![A-Za-z]))?\\s*場?\\s*(?:我)?(?:搶到|訂到|約到|拿到)了?\\s*[!！~～。.]*$`);
+const GRAB_CANCEL_RE = new RegExp(`^(?:取消(?:搶到|搶場)|搶到取消|沒搶到)\\s*(${GRAB_TIME})\\s*(?:[A-Za-z](?![A-Za-z]))?\\s*場?$|^(${GRAB_TIME})\\s*(?:[A-Za-z](?![A-Za-z]))?\\s*場?\\s*(?:取消搶到|沒搶到|搶到取消|按錯了?)$`);
+const GRAB_STATUS_RE = /^(?:搶場|搶到)(?:狀況|進度|情況|名單)[?？]?$|^(?:搶到哪些(?:了)?|誰搶到了?|還差哪些時段?|還差幾個時段)[?？]?$/;
+// 群組裡打字的搶場指令（開了才看）。回 { reply } 表示是搶場的事（reply 可以是 null＝不出聲）；不是就回 null
+async function maybeGrabText(env, event, raw, report) {
+    const src = event.source || {};
+    if ((!src.groupId && !src.roomId) || cfg().grabTick !== true) return null;
+    const text = grabClean(raw);
+    const today = taipeiToday();
+    if (report) {
+        const items = [...text.matchAll(new RegExp(`(${GRAB_TIME})\\s*-?\\s*([A-Za-z])(?![A-Za-z])`, 'g'))].map(m => ({ t: grabClock(m[1]), court: m[2].toUpperCase() })).filter(x => x.t);
+        return { reply: items.length ? await grabDo(env, event, true, today, items, 'report') : null };
+    }
+    let m = text.match(GRAB_TYPED_RE);
+    if (m) { const t = grabClock(m[1] || m[3]), c = (m[2] || m[4] || '').toUpperCase(); return t ? { reply: await grabDo(env, event, true, today, [{ t, court: c }], 'typed') } : null; }
+    m = text.match(GRAB_CANCEL_RE);
+    if (m) { const t = grabClock(m[1] || m[2]); return t ? { reply: await grabDo(env, event, false, today, [{ t, court: '' }], 'typed') } : null; }
+    if (GRAB_STATUS_RE.test(text.replace(/\s+/g, ''))) {
+        const s = await grabState(env, today);
+        if (!s) return { reply: '今天還沒生通知，還沒有時段可以打勾' };
+        return { reply: grabReply(grabRows(s, await grabRead(env, grabSpace(env, event), today)), '今天搶場的狀況：', today) };
+    }
+    return null;
+}
+// 要送出的通知（卡片、文字）加上打勾：卡片每個時段放「搶到了」或「✅ 誰」；文字的團有勾才在通知後面加一行
+async function grabShow(env, event, out, notices) {
+    if (cfg().grabTick !== true || !notices || !notices.length) return;
+    const src = (event && event.source) || {};
+    if (!src.groupId && !src.roomId) return; // 私訊的預覽不放按鈕
+    const space = grabSpace(env, event), today = taipeiToday();
+    const list = notices.filter(n => n.data && !n.flex);
+    for (const day of [...new Set(list.map(n => n.data.day))]) {
+        const ticks = day === today ? await grabRead(env, space, day) : {};
+        for (const n of list.filter(x => x.data.day === day)) n.data.grab = { day, tag: grabTag(), ticks };
+        if (day !== today) continue;
+        const done = Object.keys(ticks).filter(t => ticks[t] && ticks[t].length);
+        if (!done.length) continue;
+        // 文字的團：通知那則不動（大家會複製貼上），勾寫在下一則說明的最前面
+        for (const n of list.filter(x => x.data.day === day && x.style === 'text')) {
+            const i = out.findIndex(x => typeof x === 'string' && x.includes(n.text));
+            if (i < 0) continue;
+            const courtOf = t => { const cs = ticks[t].map(x => x.court).filter(Boolean), r = n.data.rows.find(x => x.t === t); return cs.length ? cs.join('、') : (r && r.court) || ''; };
+            const line = '搶到了：' + done.sort().map(t => `${t}${courtOf(t) ? ' ' + courtOf(t) : ''}（${ticks[t].map(x => x.by).join('、')}）`).join('、');
+            if (typeof out[i + 1] === 'string' && !notices.some(x => out[i + 1].includes(x.text))) out[i + 1] = line + '\n' + out[i + 1];
+            else if (out.length < 5) out.splice(i + 1, 0, line);
+        }
+    }
+}
+
 async function handleLineEvent(env, event) {
+    if (event && event.type === 'postback') return await grabPostback(env, event); // 卡片上的「搶到了」
     const msg = event && event.message;
     if (!msg || msg.type !== 'text') {
         if (msg) await rememberMedia(env, event);
         return await handleLineEventCore(env, event);
     }
     await rememberRecentChat(env, event);
-    if (isCourtReport(msg.text)) return null; // 搶場回報：安靜
+    // 搶場回報：安靜；開了搶場打勾、時間對得上今天名單的就打勾
+    if (isCourtReport(msg.text)) return (await maybeGrabText(env, event, msg.text, true) || {}).reply || null;
+    const grab = await maybeGrabText(env, event, msg.text, false);
+    if (grab) return grab.reply;
     const aiToggle = await maybeToggleAi(env, event);
     if (aiToggle) return aiToggle;
     // @可愛球經，或開頭叫「球經」「可愛球經」（例如「球經今天幾個人」）都算在叫它
@@ -3445,6 +3695,19 @@ export class ChatLog extends DurableObject {
     async clear() {
         await this.ctx.storage.deleteAll();
         return true;
+    }
+    // 搶場打勾（名字「grab:<團>」的那一個）：一次只改一個時段，兩個人同時按不會互相蓋掉；op 是 null 就只讀
+    async grabEdit(day, t, op) {
+        const key = 'grab:' + day;
+        const all = (await this.ctx.storage.get(key)) || {};
+        if (!op) return { all, res: null };
+        const res = grabApply(all, t, op);
+        await this.ctx.storage.put(key, all);
+        if (res === 'added') {
+            const old = await this.ctx.storage.list({ prefix: 'grab:' });
+            for (const k of old.keys()) if (k < 'grab:' + addDays(day, -GRAB_KEEP_DAYS)) await this.ctx.storage.delete(k);
+        }
+        return { all, res };
     }
     // 這個聊天室的小筆記（例如「最後一次有人喊明天+1」、誰被問今天還是明天），不佔 KV 寫入
     async getMeta(key) {
@@ -6037,7 +6300,7 @@ function regNotice(text, head, slots, courts) {
     const list = (sc && sc.noticeCards) || (a && a.notices);
     if (!list) return;
     const style = NOTICE_STYLES.includes(cfg().noticeStyle) ? cfg().noticeStyle : 'text';
-    if (style === 'text' && !(sc && sc.noticeCards)) return;
+    if (style === 'text' && !(sc && sc.noticeCards) && cfg().grabTick !== true) return; // 文字的團開了搶場打勾也記（有勾時在後面加一行）
     const data = noticeCardData(head, slots, courts);
     list.push({ text, style, data });
 }
@@ -6061,8 +6324,14 @@ function noticeFlex(data, extra = [], notes = []) {
         const people = r.people.map(([card, name, d3]) => ({ type: 'box', layout: 'horizontal', spacing: 'sm', contents: [
             col(card, 4, { color: '#222222' }), col(name || ' ', 5, { color: '#222222', weight: 'bold' }), col(d3 || ' ', 3, { color: '#222222', align: 'end' })] }));
         if (r.people.length === 1) people.push(fText('還差一位，想打的 +1', { size: 'xs', color: fg }));
+        // 搶場打勾：還沒搶到的放「搶到了」，搶到的寫誰（一個時段好幾面的，每面各自按）
+        const g = data.grab, l = g ? (g.ticks[r.t] || []) : [], need = grabNeed(r.people.length), cs = l.map(x => x.court).filter(Boolean);
+        const court = cs.length ? cs.join('、') : r.court;
+        const mark = !g ? [] : [
+            ...(l.length ? [fText('✅ ' + l.map(x => x.by).join('、'), { size: 'xxs', color: fg, weight: 'bold' })] : []),
+            ...(l.length < need ? [grabPill(l.length ? `搶到第${'一二三四五六七八九十'[l.length] || l.length + 1}面` : '搶到了', `grab|1|${g.day}|${r.t}|${g.tag}`, fg)] : [])];
         return { type: 'box', layout: 'horizontal', spacing: 'sm', backgroundColor: bg, cornerRadius: '10px', paddingAll: '8px', contents: [
-            { type: 'box', layout: 'vertical', flex: 3, justifyContent: 'center', contents: [fText(r.t, { size: 'md', weight: 'bold', color: fg }), ...(r.court ? [fText('場地 ' + r.court, { size: 'xs', color: fg })] : [])] },
+            { type: 'box', layout: 'vertical', flex: 3, justifyContent: 'center', contents: [fText(r.t, { size: 'md', weight: 'bold', color: fg }), ...(court ? [fText('場地 ' + court, { size: 'xs', color: fg })] : []), ...mark] },
             { type: 'box', layout: 'vertical', flex: 12, spacing: 'xs', contents: people }] };
     };
     const body = [];
@@ -6070,6 +6339,7 @@ function noticeFlex(data, extra = [], notes = []) {
     if (extra.length) body.push({ type: 'separator', color: '#EEEEEE' });
     body.push(head, ...data.rows.map(slotBox));
     if (!data.rows.length) body.push(fText('還沒有人排進時段', { size: 'sm', color: '#666666' }));
+    if (data.grab && data.rows.length) body.push(fText('搶到場地就按那個時段的「搶到了」，大家都看得到；按錯打「取消搶到 幾點」', { size: 'xxs', color: '#8A8A8A', margin: 'sm' }));
     const ns = notes.filter(Boolean);
     if (ns.length) body.push({ type: 'separator', color: '#EEEEEE', margin: 'md' }, ...ns.map(x => fText(x, { size: 'xs', color: '#555555' })));
     const bubble = {
@@ -6098,8 +6368,8 @@ function lineMessages(list, notices) {
         const extra = [s.slice(0, at), s.slice(at + n.text.length)].join('\n').split('\n').map(x => x.trim()).filter(Boolean);
         // 卡片：緊接在通知後面的說明也放進卡片（只有卡片時就不再另外送那則）
         const next = texts[i + 1];
-        const nextIsNotes = n.style === 'card' && typeof next === 'string' && !notices.some(x => next.includes(x.text));
-        const card = noticeFlex(n.data, extra, nextIsNotes ? next.split('\n') : []);
+        const nextIsNotes = !n.flex && n.style === 'card' && typeof next === 'string' && !notices.some(x => next.includes(x.text));
+        const card = n.flex || noticeFlex(n.data, extra, nextIsNotes ? next.split('\n') : []);
         if (flexBytes(card) > CARD_MAX_BYTES) { out.push(s); continue; }
         flex = true;
         if (n.style === 'both') out.push(card, s);
