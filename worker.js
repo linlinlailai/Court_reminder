@@ -3289,14 +3289,18 @@ function helpRowAction(row) {
     return null;
 }
 // 一行：左邊要打的字（粗體），右邊會怎樣，最右邊一個小標籤說點了會怎樣；整行都可以點
+const HELP_CHIP_W = '44px';
 function helpRowBox(row) {
     const act = helpRowAction(row), kind = HELP_KIND[row.k];
     const contents = [
-        fText(row.c, { size: 'sm', weight: 'bold', color: act ? HELP_PINK : HELP_INK, flex: 5 }),
-        fText(row.d, { size: 'sm', color: '#555555', flex: 6 }),
+        fText(row.c, { size: 'sm', weight: 'bold', color: act ? HELP_PINK : HELP_INK, flex: 6 }),
+        fText(row.d, { size: 'sm', color: '#555555', flex: 5 }),
     ];
-    if (kind) contents.push({ type: 'box', layout: 'vertical', flex: 0, backgroundColor: kind[1], cornerRadius: '8px', paddingAll: '2px', contents: [{ type: 'text', text: kind[0], size: 'xxs', color: '#FFFFFF', weight: 'bold' }] });
-    const box = { type: 'box', layout: 'horizontal', spacing: 'sm', contents };
+    // 小標籤固定寬度、字置中：「選時間」三個字也放得下，四種標籤上下對齊
+    if (kind) contents.push({ type: 'box', layout: 'vertical', width: HELP_CHIP_W, flex: 0, backgroundColor: kind[1], cornerRadius: '8px', paddingAll: '2px', contents: [{ type: 'text', text: kind[0], size: 'xxs', color: '#FFFFFF', weight: 'bold', align: 'center' }] });
+    else contents.push({ type: 'box', layout: 'vertical', width: HELP_CHIP_W, contents: [] }); // 沒有標籤的行也留一樣寬，說明才對得齊
+    // alignItems：說明換成兩行時，小標籤不要被撐高
+    const box = { type: 'box', layout: 'horizontal', spacing: 'sm', alignItems: 'flex-start', contents };
     if (act) box.action = act;
     return box;
 }
