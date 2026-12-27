@@ -78,6 +78,7 @@ nav a[aria-current] svg{background:var(--top);color:var(--ont)}
 .sl time small{display:block;font-weight:600;font-size:13px}
 .sl time small.g{display:flex;align-items:flex-start;gap:3px;font-weight:800;font-size:14px;line-height:1.3;padding-right:4px}
 .sl time small.g svg{width:15px;height:15px;margin-top:2px}
+.ot{display:flex;align-items:center;gap:8px;margin-top:10px;font-weight:700}.ot select{flex:1;min-height:44px;font:inherit;border-radius:12px;padding:0 10px;border:2px solid var(--line);background:var(--card);color:var(--ink)}
 .sl time small.gm{font-size:13px;font-weight:700;white-space:nowrap}
 .sl .ps{display:grid;grid-template-columns:1fr 1fr;border-left:2px solid var(--net);gap:4px;padding:4px}
 .sl a{color:var(--ink);background:var(--card);border-radius:12px;text-decoration:none;padding:9px 10px;min-height:44px;overflow-wrap:anywhere;font-weight:600;line-height:1.35}
@@ -568,14 +569,18 @@ const VIEW = {
                     }
                     return p;
                 };
-                ask({ title: r.name + ' 改到幾點？', body: g.name + '，' + mdw(day) + (r.t ? (x.plan ? '，預排在 ' : '，現在排 ') + r.t : '') + (x.plan ? '\n還沒生通知，球經會先記住這個時間，生通知時照這個排。' : ''), html: '<div class="ts">' + g.times.map(t => '<button class="btn" type="button" data-t="' + h(t) + '"' + (t === r.t ? ' disabled' : '') + '>' + h(t) + '</button>').join('') + '</div>', no: '不改' });
-                $('dx').querySelectorAll('[data-t]').forEach(b => { b.onclick = async () => {
-                    const bs = $('dx').querySelectorAll('button'); bs.forEach(y => { y.disabled = true; }); $('dm').textContent = '';
-                    const p = await send(b.dataset.t, true);
+                ask({ title: r.name + ' 改到幾點？', body: g.name + '，' + mdw(day) + (r.t ? (x.plan ? '，預排在 ' : '，現在排 ') + r.t : '') + (x.plan ? '\n還沒生通知，球經會先記住這個時間，生通知時照這個排。' : ''), html: '<div class="ts">' + [...new Set([...g.times, ...(x.slots || []).map(y => y.t)])].sort().map(t => '<button class="btn" type="button" data-t="' + h(t) + '"' + (t === r.t ? ' disabled' : '') + '>' + h(t) + '</button>').join('') + '</div>' +
+                    // 設定頁沒有的時段也可以指定（韋伶 12-27「不管有沒有在設定頁設定該時段 有人指定就要過去」），只多這一天
+                    '<label class="ot">別的時間<select id="mvo"><option value="">選一個</option>' + Array.from({ length: 36 }, (_, i) => String(6 + (i >> 1)).padStart(2, '0') + (i % 2 ? ':30' : ':00')).filter(t => !g.times.includes(t) && !(x.slots || []).some(y => y.t === t)).map(t => '<option value="' + t + '">' + t + '</option>').join('') + '</select></label>', no: '不改' });
+                const pick = async to => {
+                    const bs = $('dx').querySelectorAll('button,select'); bs.forEach(y => { y.disabled = true; }); $('dm').textContent = '';
+                    const p = await send(to, true);
                     if (!p || !$('dlg').open) return;
                     if (!p.ok) { bs.forEach(y => { y.disabled = y.dataset.t === r.t; }); $('dm').textContent = p.text; return; }
-                    ask({ title: x.plan ? '這樣記住可以嗎？' : '這樣改可以嗎？', body: p.text, yes: x.plan ? '確定記住' : '確定改', no: '不改', run: () => send(b.dataset.t, false) });
-                }; });
+                    ask({ title: x.plan ? '這樣記住可以嗎？' : '這樣改可以嗎？', body: p.text, yes: x.plan ? '確定記住' : '確定改', no: '不改', run: () => send(to, false) });
+                };
+                if ($('mvo')) $('mvo').onchange = e => { if (e.target.value) pick(e.target.value); };
+                $('dx').querySelectorAll('[data-t]').forEach(b => { b.onclick = () => pick(b.dataset.t); });
             });
             $('v').querySelectorAll('[data-ub]').forEach(e => { const b = g.bans[Number(e.dataset.ub)]; e.onclick = () => ask({ title: '取消 ' + b.n + ' 的記點？', body: g.name + '，' + md(b.from) + ' 記的。取消後這張卡馬上可以再排。', yes: '取消記點', no: '留著', run: () => post({ act: 'unban', g: g.key, card: b.c }) }); });
             if ($('bn')) $('bn').onclick = () => {
