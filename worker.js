@@ -622,15 +622,16 @@ function noticeCardSlots(n, headSlot = '') {
 // 今天每一團（丹尼斯和還在的球團）的名單
 async function allNoticesToday(rawEnv) {
     const d = taipeiToday();
-    const mainCfg = normalizeGroupConfig(await kvGetJson(rawEnv, GROUP_CONFIG_KV_KEY, null), DEFAULT_GROUP_CONFIG);
-    const list = [{ key: 'main', name: '丹尼斯羽球團', headSlot: mainCfg.headCardSlot, notice: await kvGetJson(rawEnv, noticeKey(d), null) }];
-    for (const c of await allClubs(rawEnv)) {
-        if (c.leftAt) continue;
+    // 各團互不相干：一起讀
+    const [mainSaved, mainNotice, clubs] = await Promise.all([kvGetJson(rawEnv, GROUP_CONFIG_KV_KEY, null), kvGetJson(rawEnv, noticeKey(d), null), allClubs(rawEnv)]);
+    const mainCfg = normalizeGroupConfig(mainSaved, DEFAULT_GROUP_CONFIG);
+    const list = [{ key: 'main', name: '丹尼斯羽球團', headSlot: mainCfg.headCardSlot, notice: mainNotice }];
+    const rest = await Promise.all(clubs.filter(c => !c.leftAt).map(async c => {
         const ce = clubEnv(rawEnv, c);
-        const cc = normalizeGroupConfig(await kvGetJson(ce, GROUP_CONFIG_KV_KEY, null), CLUB_DEFAULT_CONFIG);
-        list.push({ key: c.gid, name: c.name, headSlot: cc.headCardSlot, notice: await kvGetJson(ce, noticeKey(d), null) });
-    }
-    return list;
+        const [saved, notice] = await Promise.all([kvGetJson(ce, GROUP_CONFIG_KV_KEY, null), kvGetJson(ce, noticeKey(d), null)]);
+        return { key: c.gid, name: c.name, headSlot: normalizeGroupConfig(saved, CLUB_DEFAULT_CONFIG).headCardSlot, notice };
+    }));
+    return [...list, ...rest];
 }
 function scopeKeyOf(scopedEnv, event) {
     if (scopedEnv.CLUB) return scopedEnv.CLUB.gid;
@@ -1565,13 +1566,19 @@ async function handleLineWebhook(request, env, ctx) {
             const audit = newAudit(event);
             // AI 全部加起來最多用到這個時間，留時間把回覆送出去（waitUntil 大約只能多跑 30 秒）
             audit.aiUntil = t0 + AI_BUDGET_MS;
+            // 每一步花多久（毫秒）：生通知那筆時間軸紀錄會帶著，不記內容
+            const te = Date.now(), ms = audit.ms = { _t: te };
+            // 讀過的先記著、常用的先一起讀（readAhead）
+            const ra = audit.ra = readAhead(plainEnv.BALL_KV);
+            prefetchStart(ra, event);
             // 不影響回覆的寫入（訊息紀錄、名字快取、用量、插話次數）存不了就略過，照樣回話
-            const env = { ...plainEnv, BALL_KV: watchKV(softKV(plainEnv.BALL_KV), audit) };
+            const env = { ...plainEnv, BALL_KV: watchKV(softKV(ra), audit) };
             await auditStore.run(audit, async () => { try {
                 normalizeBotMention(event);
                 // 只有丹尼斯羽球團動真的資料；登記過的球團用自己那份（名單、配對、設定都分開）；
                 // 其他群組（例如測試群組）和不認得的人私訊，各自用一份分開的資料
                 const scoped = await envForEvent(env, event);
+                prefetchGroup(ra, scoped, event);
                 auditGroup(audit, scoped);
                 // 配對：球團用自己那份；其他照舊用共用的
                 const pairEnv = scoped.CLUB ? scoped : env;
@@ -1582,8 +1589,12 @@ async function handleLineWebhook(request, env, ctx) {
                     await autoBindOrRemember(pairEnv, event, scoped.SCOPE === 'group');
                     // 今天的名單有沒有被這則訊息改到（生通知、貼名單、改時間）：改到了就看有沒有卡在別團也排了
                     const dupWatch = await dupWatchStart(env, scoped, event);
+                    ms.scope = Date.now() - te;
                     const reply = (await maybeAiMemory(env, event)) || (await maybeClubCommand(env, scoped, event)) || (await maybeMainGroupCommand(env, event)) || await handleLineEvent(scoped, event);
+                    ms.handle = Date.now() - te;
                     const out = reply ? (Array.isArray(reply) ? reply : [reply]) : [];
+                    // 有卡片：先拿現在的訊息給 LINE 檢查，跟後面撞卡提醒這些一起等（送出時卡片沒變就不用再等一次檢查）
+                    const early = out.length && event.replyToken ? lineCheckEarly(env, out, audit.notices) : null;
                     // 生過通知的日子：+1／-1 直接排進存好的通知，回覆後面列出幾點是誰（不記點；韋伶 12-27）
                     const placed = await autoPlaceTouched(scoped, audit).catch(e => { console.log('auto place failed', e && e.stack || e); auditErr('autoplace', e); return []; });
                     if (out.length && placed.length) { const i = out.length - 1; if (typeof out[i] === 'string') out[i] += '\n' + placed.join('\n'); else if (out.length < 5) out.push(placed.join('\n')); }
@@ -1597,11 +1608,14 @@ async function handleLineWebhook(request, env, ctx) {
                     // 團主下指令（或私訊 bot）時，順便告訴她還有誰不認得
                     const unknownNote = out.length ? await unknownNoteForAdmin(pairEnv, event) : null;
                     if (unknownNote) out.push(unknownNote);
+                    audit.early = early;
+                    ms.post = Date.now() - te;
                     return out;
                 });
                 if (list.length && event.replyToken) {
                     const ts = Date.now();
-                    const sent = await lineReplyNotices(env, event.replyToken, list, audit.notices);
+                    const sent = await lineReplyNotices(env, event.replyToken, list, audit.notices, audit.early, ms);
+                    ms.sent = Date.now() - te;
                     // 有叫 AI 的訊息：每段花幾秒記在最後一筆 AI 紀錄的 note（不多寫 KV、不記內容）
                     if (audit.ai.length) {
                         const last = audit.ai[audit.ai.length - 1], s1 = x => (x / 1000).toFixed(1) + 's';
@@ -1840,7 +1854,9 @@ async function auditDiff(rawEnv, a, pack) {
             if (act === 'autoplace') continue; // +1／-1 自動排進通知：報名那筆已經記了
             if (act === 'move' && !moves.length && !put.length) continue;
             noticed = act !== 'move';
-            ev(act, { tday: day, d: { n: y.size, moves, put, off } });
+            // 生通知這筆帶著這則訊息每一步花幾毫秒（讀資料、處理、檢查卡片、送出；不含卡號、名字）
+            const msOut = /notice$/.test(act) && a.ms ? Object.fromEntries(Object.entries(a.ms).filter(([k]) => k !== '_t')) : null;
+            ev(act, { tday: day, d: { n: y.size, moves, put, off, ...(msOut ? { ms: msOut } : {}) } });
         }
         if (fromSched.length && !noticed) ev('sched', { tday: fromSched[0].day, d: { list: fromSched.map(x => x.name) } });
         // 還沒生通知就記住的時間（取消報名時拿掉的不另外記，取消那筆已經記了）
@@ -2432,6 +2448,45 @@ function softKV(kv) {
         });
         return timed(f.bind(t));
     } });
+}
+// === 一則訊息裡的 KV 讀取：讀過的先記著、常用的先一起讀（韋伶 12-27「生卡片可以快一點嗎」）===
+// 一則訊息從頭到尾會把同一個 key 讀好幾次（配對表、今天的通知），每次都要等一趟 KV。
+// 這一層：同一則訊息裡讀過的 key 直接用剛剛讀到的；寫過、刪過的 key 就忘掉重讀；排名單的鎖拿到之後全部忘掉重讀（別人剛改的要看得到）。
+// prefetch：先把等一下一定會讀的幾個 key 一起發出去讀（一次等一趟，不是一個一個等）。順序、寫入、鎖都不動，結果跟原本一樣。
+function readAhead(kv) {
+    const memo = new Map();
+    const read = k => { let p = memo.get(k); if (!p) { p = kv.get(k).catch(e => { memo.delete(k); throw e; }); memo.set(k, p); } return p; };
+    return new Proxy(kv, { get(t, prop) {
+        if (prop === 'prefetch') return keys => { for (const k of keys) if (k && !memo.has(k)) read(k).catch(() => {}); };
+        if (prop === 'forget') return () => memo.clear();
+        const f = t[prop];
+        if (typeof f !== 'function') return f;
+        if (prop === 'get') return (k, o) => {
+            const type = typeof o === 'string' ? o : o && o.type;
+            if (type && type !== 'text' && type !== 'json') return f.call(t, k, o);
+            return read(k).then(v => (type === 'json' && v != null ? JSON.parse(v) : v));
+        };
+        if (prop === 'put' || prop === 'delete') return async (k, ...rest) => { memo.delete(k); try { return await f.call(t, k, ...rest); } finally { memo.delete(k); } };
+        return f.bind(t);
+    } });
+}
+// 這則訊息一進來就先一起讀的 key（一般 +1、生通知、改時間都會讀到的）
+function prefetchStart(ra, event) {
+    const src = (event && event.source) || {}, gid = src.groupId || src.roomId, uid = src.userId;
+    ra.prefetch([GROUP_CONFIG_KV_KEY, KV_EXTRA_PLAYERS, KV_MAIN_GROUP, KV_MEMBERS, 'line_names', 'line_ai_chats', gid && `club_gid:${gid}`, uid && `line_prof_seen:${uid}`]);
+}
+// 知道是哪一團之後：那團的資料一起讀（球團 g:群組ID: 開頭；丹尼斯沒有前綴；其他群組、私訊不先讀）
+function prefetchGroup(ra, scoped, event) {
+    const src = (event && event.source) || {}, uid = src.userId;
+    let p;
+    if (scoped.CLUB) p = `g:${scoped.CLUB.gid}:`;
+    else if (!scoped.SCOPE && (src.groupId || src.roomId)) p = '';
+    else return;
+    const t = taipeiToday(), m = addDays(t, 1);
+    const keys = [KV_MEMBERS, noticeKey(t), noticeKey(m), CLEAR_PENDING_KEY, 'line_ignored', `line_signup_journal:${t}`, BAN_RECORDS_KV_KEY, noGameKey(t), pretimeKey(t)];
+    if (uid) keys.push(`line_addp_pending:${uid}`, `line_who_pending:${uid}`);
+    if (scoped.CLUB) keys.push(headsKey(t));
+    ra.prefetch(keys.map(k => p + k));
 }
 const KV_FULL_RE = /limit|exceed|quota|429|too many/i;
 // 這則訊息出錯時要不要回一句：叫了球經，或看起來是指令才回；聊天就安靜
@@ -6035,10 +6090,21 @@ async function lineValidate(env, messages) {
         return false;
     } catch (e) { return true; } // 檢查連不上就直接送，送不出去還會改送文字
 }
-async function lineReplyNotices(env, replyToken, list, notices) {
+// 卡片先檢查：拿處理完指令當下的訊息去檢查（不等後面撞卡提醒那些）；回傳檢查過的卡片和結果
+function lineCheckEarly(env, list, notices) {
+    const m = lineMessages(list, notices);
+    if (!m.flex) return null;
+    const cards = m.messages.filter(x => typeof x === 'object');
+    return { cards: JSON.stringify(cards), ok: lineValidate(env, m.messages) };
+}
+async function lineReplyNotices(env, replyToken, list, notices, early = null, ms = null) {
     const m = lineMessages(list, notices);
     if (!m.flex) return await lineReply(env, replyToken, list);
-    if (await lineValidate(env, m.messages)) {
+    // 文字訊息照規格包好（lineWire）一定收；卡片跟先檢查過的一模一樣，就用那次的結果，不然再檢查一次
+    const cards = JSON.stringify(m.messages.filter(x => typeof x === 'object'));
+    const okNow = early && early.cards === cards ? await early.ok : await lineValidate(env, m.messages);
+    if (ms && ms._t) ms.check = Date.now() - ms._t;
+    if (okNow) {
         const sent = await lineReply(env, replyToken, m.messages);
         if (sent) return sent;
     }
@@ -6872,6 +6938,8 @@ async function withPlaceLock(env, fn) {
         } catch (e) { stub = null; }
     }
     const sc = scopeStore.getStore() || {};
+    // 拿到鎖之後，這則訊息先前讀過的都重讀（前一個人剛改的要看得到）
+    { const a = auditStore.getStore(); if (a && a.ra) a.ra.forget(); }
     try {
         return await inScope({ ...scope(), recentSignups: recent }, fn);
     } finally {
