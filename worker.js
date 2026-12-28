@@ -1608,7 +1608,7 @@ async function handleLineWebhook(request, env, ctx) {
                 auditGroup(audit, scoped);
                 // 配對：球團用自己那份；其他照舊用共用的
                 const pairEnv = scoped.CLUB ? scoped : env;
-                const list = await inScope(await buildScope(env, scoped), async () => {
+                const list0 = await inScope(await buildScope(env, scoped), async () => {
                     // 這則訊息動到的報名（+1／-1）：先放好，換日、問今天明天這類包一層的也記得到同一份
                     { const sc0 = scopeStore.getStore(); sc0.signupTouched = new Set(); sc0.signupChanges = []; sc0.flags = { tap: !!event._tap }; }
                     // 先認人：團主預先配好的 LINE 名字，第一次說話時自動綁定；對不到的記成「還不認得」
@@ -1642,6 +1642,8 @@ async function handleLineWebhook(request, env, ctx) {
                     ms.post = Date.now() - te;
                     return out;
                 });
+                // 不在丹尼斯的人私訊報名、取消：不記，只回一句請他到群組打
+                const list = scoped.DM_GUARD && (scoped.DM_GUARD.hit || dmSignupShape(event)) ? [DM_NO_SIGNUP_TEXT] : list0;
                 if (list.length && event.replyToken) {
                     const ts = Date.now();
                     const sent = await lineReplyNotices(env, event.replyToken, list, audit.notices, audit.early, ms);
@@ -2438,8 +2440,27 @@ async function envForEvent(env, event) {
     // 配到丹尼斯、而且真的在丹尼斯群組：私訊照舊動丹尼斯的資料（韋伶的卡一律照舊）。
     // 配到丹尼斯卻不在群組的人（像只在別團的坤哥），私訊不再看到、記到丹尼斯（韋伶 12-28）
     if (src.userId && members[src.userId] && (homes.some(h => h.key === 'main') || adminCardSet().has(cardOf(members[src.userId].playerId)))) return { ...env, DM_HOMES: homes };
-    return { ...env, BALL_KV: scopedKV(env.BALL_KV, `dm:${src.userId || 'unknown'}:`), SCOPE: 'sandbox', DM_HOMES: homes };
+    // 不在丹尼斯的人私訊報名、取消：一律不記，請他回自己球團的群組打（韋伶 12-28「合併 A」）
+    const guard = { hit: false };
+    return { ...env, BALL_KV: dmSignupGuard(scopedKV(env.BALL_KV, `dm:${src.userId || 'unknown'}:`), guard), SCOPE: 'sandbox', DM_HOMES: homes, DM_GUARD: guard };
 }
+// 私訊報名的鑰匙：寫、刪都不做，只記下「他想報名或取消」
+const DM_SIGNUP_KEY_RE = /^line_(?:signup|signup_journal|plus_pending):/;
+function dmSignupGuard(kv, guard) {
+    return {
+        ...kv,
+        put: (k, v, o) => { if (DM_SIGNUP_KEY_RE.test(k)) { guard.hit = true; return Promise.resolve(); } return kv.put(k, v, o); },
+        delete: k => { if (DM_SIGNUP_KEY_RE.test(k)) { guard.hit = true; return Promise.resolve(); } return kv.delete(k); },
+    };
+}
+// 看起來是報名、取消的話（+1、-1、明天+1、+2、打球嗎、算我一個、我今天不打了…）
+function dmSignupShape(event) {
+    const m = event && event.message;
+    if (!m || m.type !== 'text') return false;
+    const t = String(m.text || '').normalize('NFKC').replace(/@可愛球經/g, '').replace(/\s+/g, '');
+    return /[+＋][1-9]|\+\+|[-－]1(?!\d)/.test(t) || OPENER_RE.test(t) || NATURAL_PLUS_RE.test(t) || NATURAL_MINUS_RE.test(t);
+}
+const DM_NO_SIGNUP_TEXT = '私訊這裡報名、取消都不會算喔 🙈 請到你們球團的 LINE 群組打，大家才看得到～';
 
 // === 私訊的人真的在哪些群組（韋伶 12-28「私訊球經的功能 網站竟然給丹尼斯的」）===
 // 丹尼斯和每個還在的球團都問 LINE 這個人在不在群組；LINE 回不了時才看配對、說過話的紀錄（丹尼斯另外看「LINE 說不在」的紀錄）。
