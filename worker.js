@@ -4110,6 +4110,7 @@ async function grabShow(env, event, out, notices) {
 
 async function handleLineEvent(env, event) {
     if (event && event.type === 'postback' && /^help\|/.test(String((event.postback || {}).data || ''))) return await helpPostback(env, event); // 功能卡片上點的
+    if (event && event.type === 'postback' && /^who\|/.test(String((event.postback || {}).data || ''))) return await whoPostback(env, event); // 「你是誰」卡片上點了名字
     if (event && event.type === 'postback') return await grabPostback(env, event); // 卡片上的「搶到了」
     const msg = event && event.message;
     if (!msg || msg.type !== 'text') {
@@ -5743,16 +5744,46 @@ const WHO_ASK_LINE = '我還不認得你，回我你在名單上的名字就好 
 function nameKey(s) {
     return String(s || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
 }
-function autoMatchName(name, players) {
-    const n = nameKey(name);
-    if (n.length < 2 || !players || !players.length) return null;
-    const cards = new Set();
+// LINE 名字拆開比（韋伶 12-28「為什麼球員有老闆這個 他不會自動對」）：「鍾老闆(Jack Chung)」→ 整個、「鍾老闆」、「Jack Chung」各比各的
+const NAME_SPLIT_RE = /[()（）[\]【】《》〈〉「」『』{}<>｜|]+/;
+// 名字裡有這些多半是家人（「小明(小明媽媽)」「湘晴&晨瑋爸爸」）：拆開對到也不直接配，只排在選項前面
+const NAME_FAMILY_RE = /(爸|媽|爹|娘|老公|老婆|太太|先生|兒子|女兒|姊|姐|哥|弟|妹|阿姨|叔|伯|家長|爺|奶|阿嬤|阿公)/;
+function lineNameParts(name) {
+    const s = String(name || '');
+    return [...new Set([s, ...s.split(NAME_SPLIT_RE)].map(x => x.trim()).filter(Boolean))];
+}
+function playerNameKeys(p) {
+    const full = fullNameOf(p);
+    return [...String(p.label || '').split(/\s+/), full, full.length >= 3 ? full.slice(1) : '', ...(p.nicks || [])].map(nameKey).filter(k => k.length >= 2);
+}
+// strong＝可以直接配：整個名字跟名單上的名字一模一樣（以前就這樣），或拆開後某一段一模一樣，
+//   或那一段是「姓＋綽號／名」而且姓跟那位的全名一樣（「鍾老闆」＝姓鍾的「老闆」）
+// weak＝只是包含（「老闆娘」包含老闆、「湘晴&晨瑋爸爸」包含晨瑋）或有點像：不直接配，選項排前面，數字越大越前面
+function nameMatches(name, players) {
+    const strong = new Set(), weak = new Map();
+    const whole = nameKey(name);
+    if (whole.length < 2 || !players || !players.length) return { strong, weak };
+    const parts = lineNameParts(name).map(nameKey).filter(k => k.length >= 2);
+    const family = NAME_FAMILY_RE.test(String(name || ''));
+    const words = String(name || '').toLowerCase().split(/[^a-z]+/).filter(w => w.length >= 3);
     for (const p of players) {
-        const full = fullNameOf(p);
-        const keys = [...String(p.label || '').split(/\s+/), full, full.length >= 3 ? full.slice(1) : '', ...(p.nicks || [])];
-        if (keys.some(k => { const kk = nameKey(k); return kk.length >= 2 && kk === n; })) cards.add(cardOf(p.id));
+        const card = cardOf(p.id), keys = playerNameKeys(p);
+        if (keys.includes(whole)) { strong.add(card); continue; }
+        const full = nameKey(fullNameOf(p));
+        const sur = /^\p{Script=Han}/u.test(full) && full.length >= 2 ? full[0] : '';
+        const hit = parts.some(pk => keys.includes(pk) || (sur && pk.length >= 3 && pk[0] === sur && keys.includes(pk.slice(1))));
+        if (hit && !family) { strong.add(card); continue; }
+        let score = hit ? 3 : 0;
+        if (!score && keys.some(k => whole.includes(k))) score = 2;
+        if (!score && words.length && keys.some(k => words.includes(k))) score = 2;
+        if (!score && sur && parts.some(pk => pk[0] === sur && /^\p{Script=Han}/u.test(pk))) score = 1;
+        if (score) weak.set(card, score);
     }
-    return cards.size === 1 ? [...cards][0] : null;
+    return { strong, weak };
+}
+function autoMatchName(name, players) {
+    const { strong } = nameMatches(name, players);
+    return strong.size === 1 ? [...strong][0] : null;
 }
 
 // 自動配：那張卡已經配給別的 LINE 就不動
@@ -5763,6 +5794,7 @@ async function bindAuto(env, userId, card, how) {
     const after = await kvGetJson(env, KV_MEMBERS, {});
     if (!after[userId] || cardOf(after[userId].playerId) !== card) return false;
     after[userId].auto = how;
+    if (how === 'tap') after[userId].at = Date.now(); // 點卡片配的：10 分鐘內點錯可以自己改
     await kvPutJson(env, KV_MEMBERS, after);
     const unknown = await kvGetJson(env, KV_UNKNOWN, {});
     if (unknown[userId]) { delete unknown[userId]; await kvPutJson(env, KV_UNKNOWN, unknown); }
@@ -5771,7 +5803,7 @@ async function bindAuto(env, userId, card, how) {
 }
 
 // 第一次 +1 還不認得：問一次
-async function whoAskLine(env, userId, res) {
+async function whoAskLine(env, userId, res, bare = false) {
     // 第一次報名時名單還空著、沒問到的人，之後再 +1（已經報過）也問一次
     if (!scope().club || !userId || !res || (res.status !== 'added' && res.status !== 'already')) return null;
     if ((await kvGetJson(env, KV_MEMBERS, {}))[userId] || (await kvGetJson(env, KV_IGNORED, {}))[userId]) return null;
@@ -5784,11 +5816,108 @@ async function whoAskLine(env, userId, res) {
         await kvPutJson(env, KV_WHO_ASKED, asked);
         return setupCard('這團還沒有球員名單，先到設定頁填好，大家再打「我是 自己的名字」，我才認得出誰是誰');
     }
-    if (asked[userId]) return null;
-    asked[userId] = taipeiToday();
+    // 一天最多問一次、總共問 WHO_ASK_MAX 次；點過「我不在名單上」就不再問。
+    // 卡片上線前問過的（存的是日期，只看過一行字）再給一次卡片（韋伶 12-28：鍾老闆那時只看到一句話）
+    const prev = asked[userId];
+    if (prev === 'skip') return null;
+    const n = prev && typeof prev === 'object' ? prev.n || 1 : 0;
+    if (n && (prev.d === taipeiToday() || n >= WHO_ASK_MAX)) return null;
+    if (prev && !(await whoFreePlayers(env)).length) return null; // 名單上的人都配好了：問過一次就好
+    asked[userId] = { d: taipeiToday(), n: n + 1 };
     await kvPutJson(env, KV_WHO_ASKED, asked);
     await env.BALL_KV.put(whoPendingKey(userId), '1', { expirationTtl: WHO_TTL });
-    return WHO_ASK_LINE;
+    return bare ? true : await whoCard(env, userId, res.name);
+}
+const WHO_ASK_MAX = 3;
+
+// 「你是誰」的卡片（韋伶 12-28「應該要給還沒配到的球員選項選」）：按鈕是這團還沒配到 LINE 的球員，最像的排前面，
+// 只放名字（不放卡號、末三碼）；只有被問的本人點才算。打字回名字照樣可以
+const WHO_CARD_MAX = 24;
+const whoTag = card => { let h = 5381; for (const c of String(card)) h = ((h * 33) ^ c.charCodeAt(0)) >>> 0; return h.toString(36); };
+async function whoFreePlayers(env) {
+    const members = await kvGetJson(env, KV_MEMBERS, {});
+    const bound = new Set(Object.values(members).map(m => cardOf(m.playerId)));
+    return (await loadSitePlayers()).filter(p => !p.headCard && !bound.has(cardOf(p.id)));
+}
+async function whoCard(env, userId, lineName, intro = WHO_ASK_LINE, sub = '點自己的名字，我就認得你，之後 +1 會直接排進名單') {
+    if (!(await loadSitePlayers()).length) return intro; // 名單還空著（+2 那邊）：照舊一句話
+    const free = await whoFreePlayers(env);
+    const who = lineName && lineName !== '你' ? lineName : '';
+    if (!free.length) return `${intro}\n（名單上已經沒有還沒配的人；你也來打球的話，請${await helperName()}到設定頁把你加進名單）`;
+    const { strong, weak } = nameMatches(lineName || '', free);
+    const score = p => strong.has(cardOf(p.id)) ? 9 : weak.get(cardOf(p.id)) || 0;
+    const ranked = free.map((p, i) => ({ p, i, s: score(p) })).sort((a, b) => b.s - a.s || a.i - b.i);
+    const shown = ranked.slice(0, WHO_CARD_MAX);
+    const shorts = shown.map(x => shortName(x.p.label));
+    const label = (x, i) => shorts.filter(s => s === shorts[i]).length > 1 ? fullNameOf(x.p) || shorts[i] : shorts[i];
+    const names = shown.map(label);
+    const more = ranked.length > shown.length;
+    const text = `${intro}\n還沒配到 LINE 的：${names.join('、')}${more ? '…' : ''}`;
+    const top = shown.filter(x => x.s > 0).slice(0, 3);
+    const rest = shown.filter(x => !top.includes(x));
+    const chip = (x, hi) => ({ type: 'box', layout: 'vertical', flex: 1, cornerRadius: '8px', paddingAll: '6px', backgroundColor: hi ? HELP_PINK : '#FFFFFF', borderWidth: '1px', borderColor: HELP_PINK,
+        action: { type: 'postback', label: [...names[shown.indexOf(x)]].slice(0, 20).join(''), data: `who|p|${userId}|${whoTag(cardOf(x.p.id))}` },
+        contents: [fText(names[shown.indexOf(x)], { size: 'sm', weight: 'bold', align: 'center', color: hi ? '#FFFFFF' : HELP_PINK, wrap: false, adjustMode: 'shrink-to-fit' })] });
+    const rows = (list, hi) => { const out = []; for (let i = 0; i < list.length; i += 3) { const r = list.slice(i, i + 3).map(x => chip(x, hi)); while (r.length < 3) r.push({ type: 'box', layout: 'vertical', flex: 1, contents: [] }); out.push({ type: 'box', layout: 'horizontal', spacing: 'sm', contents: r }); } return out; };
+    const body = [
+        fText(who ? `${who}，你是名單上哪一位？` : '你是名單上哪一位？', { size: 'md', weight: 'bold', color: HELP_INK }),
+        fText(sub, { size: 'xs', color: HELP_SUB }),
+        fText(`只有${who || '被問的人'}點才算`, { size: 'xxs', color: '#8A5A70' }),
+    ];
+    if (top.length) body.push(fText('最像的', { size: 'xxs', color: '#8A5A70', margin: 'md' }), ...rows(top, true));
+    if (rest.length) body.push(fText(top.length ? '其他還沒配到的' : '還沒配到 LINE 的球員', { size: 'xxs', color: '#8A5A70', margin: 'md' }), ...rows(rest, false));
+    body.push(fText(more ? '沒看到自己的名字：直接打名字也可以' : '也可以直接打自己的名字', { size: 'xxs', color: '#8A5A70', margin: 'md' }));
+    body.push({ type: 'box', layout: 'vertical', margin: 'sm', paddingAll: '6px', action: { type: 'postback', label: '我不在名單上', data: `who|n|${userId}` },
+        contents: [fText('我不在名單上', { size: 'xs', align: 'center', color: '#8A5A70', decoration: 'underline' })] });
+    const flex = { type: 'flex', altText: `${who ? who + '，' : ''}你是名單上哪一位？點自己的名字`, contents: {
+        type: 'bubble', size: 'kilo', styles: { body: { backgroundColor: '#FFF0F5' } },
+        body: { type: 'box', layout: 'vertical', paddingAll: '14px', spacing: 'sm', contents: body } } };
+    return regHelpCard(text, flex, true);
+}
+// 卡片上點了（postback「who|p|被問的人|名字代號」「who|n|被問的人」）
+async function whoPostback(env, event) {
+    const p = String((event.postback || {}).data || '').split('|');
+    if (p[0] !== 'who' || !scope().club) return null;
+    const src = event.source || {}, uid = src.userId || '', gid = src.groupId || src.roomId || '';
+    const [, kind, owner, tag] = p;
+    if (!uid || !owner) return null;
+    const ownerName = (await lineDisplayName(env, gid, owner)) || '';
+    if (uid !== owner) {
+        // 別人點：說一次就好（很多人亂點也不會一直跳）
+        if (gid && await helpTapRepeat(env, event, `who|${owner}`, 10 * 60 * 1000)) return null;
+        const me = await tapName(env, uid, gid);
+        return `${me ? me + '，' : ''}這張是問${ownerName || '別人'}的，你點了不算`;
+    }
+    if (gid && await helpTapRepeat(env, event, `who|${kind}|${tag || ''}`)) return null; // 本人連點同一個：只算第一次
+    const members = await kvGetJson(env, KV_MEMBERS, {});
+    const mine = members[uid];
+    const players = await loadSitePlayers();
+    const pl = kind === 'p' ? players.find(x => whoTag(cardOf(x.id)) === tag) : null;
+    if (kind === 'n') {
+        if (mine) return null;
+        const asked = await kvGetJson(env, KV_WHO_ASKED, {});
+        asked[uid] = 'skip';
+        await kvPutJson(env, KV_WHO_ASKED, asked);
+        await env.BALL_KV.delete(whoPendingKey(uid));
+        return joinLines(`好，${ownerName || '你'}先跳過～之後打「我是 名字」我就認得你`, await plusAfterWho(env, uid, false));
+    }
+    if (kind !== 'p') return null;
+    if (!pl) return `名單上已經沒有這個名字了，直接打自己的名字就好`;
+    const card = cardOf(pl.id);
+    if (mine) {
+        if (cardOf(mine.playerId) === card) return null;
+        // 剛剛點的、10 分鐘內點錯了可以改；其他的（自己打的、網站上配的）要請人在網站上改
+        if (!(mine.auto === 'tap' && Date.now() - (mine.at || 0) < 10 * 60 * 1000)) {
+            if (gid && await helpTapRepeat(env, event, `who|bound`, 10 * 60 * 1000)) return null;
+            return `已經認得${ownerName || '你'}是 ${shortName(mine.label)} 了，要改請${await helperName()}在網站上配`;
+        }
+    }
+    if ((await kvGetJson(env, KV_PAIR_MANUAL, {}))[uid]) return `${await helperName()}在網站上配過你了，要改請找${await helperName()}`;
+    // 點的當下再看一次：那位是不是剛被別人配走了
+    if (Object.keys(members).some(u => u !== uid && cardOf(members[u].playerId) === card))
+        return `${shortName(pl.label)} 已經配給別的 LINE 了，點別的名字，或直接打自己的名字`;
+    if (!(await bindAuto(env, uid, card, 'tap'))) return `配不起來，請${await helperName()}在網站上配`;
+    return joinLines(`好，認得你了：${ownerName ? ownerName + ' 就是 ' : ''}${shortName(pl.label)} 🙌${mine ? '（改好了）' : ''}`, mine ? null : await plusAfterWho(env, uid, false));
 }
 
 // 「我是 …」後面這些多半是聊天，不回「找不到」
@@ -6126,13 +6255,13 @@ async function startPlusN(env, userId, groupId, msgId, n, day, via) {
     const res = await addSignup(env, { userId, groupId, msgId, via, date: day });
     const need = n - 1;
     // 球團裡還不認得的人：先只問「你是誰」，配好再問另外幾位（兩個一起問，回「Joe」分不出是在說自己還是朋友）
-    let who = await whoAskLine(env, userId, res);
+    let who = await whoAskLine(env, userId, res, true);
     // 之前問過「你是誰」還沒回：也先等他回自己是誰，免得朋友的名字被當成他自己
     if (!who && scope().club && userId && (await env.BALL_KV.get(whoPendingKey(userId))) && !(await kvGetJson(env, KV_MEMBERS, {}))[userId]) who = true;
     // 這次問的「你是誰」跟著 +2 一起過期：15 分鐘後才回的名字分不出是自己還是朋友，就不當成自己（「我是 名字」隨時都可以）
     if (who) await env.BALL_KV.put(whoPendingKey(userId), '1', { expirationTtl: PLUS_PENDING_TTL });
     await env.BALL_KV.put(plusPendingKey(userId), JSON.stringify({ need, date: day || taipeiToday(), at: Date.now(), ...(who ? { waitWho: true } : {}) }), { expirationTtl: PLUS_PENDING_TTL });
-    if (who) return joinLines(signupConfirm(res), day ? null : await unbanSelfHead(env, userId), whoAskPlusLine(need));
+    if (who) return joinLines(signupConfirm(res), day ? null : await unbanSelfHead(env, userId), await whoCard(env, userId, res && res.name, whoAskPlusLine(need), `點自己的名字，我就認得你；另外 ${need} 位等一下再問`));
     return joinLines(signupConfirm(res), plusAskLine(need), day ? null : await unbanSelfHead(env, userId));
 }
 function plusAskLine(need) { return pickOne(CUTE_ASK)(need) + (need > 1 ? '（用空白或頓號隔開）' : ''); }
@@ -8096,6 +8225,11 @@ async function autoPlaceOne(env, day, isTmr) {
     const just = new Set(changes.filter(x => x.meta && x.meta.playerId).map(x => cardOf(x.meta.playerId)));
     const ban = (cap.banned || []).filter(id => just.has(cardOf(id)));
     if (ban.length) lines.push(`${ban.map(nameOf).join('、')} 卡還在禁用中，沒排進去`);
+    // 球團：這次 +1 但還不認得是誰的（沒配到名單上的名字）先沒排；配好（點卡片上的名字或打名字）就會排進去（韋伶 12-28）
+    if (scope().club) {
+        const unk = [...new Set(changes.filter(x => x.meta && !x.meta.playerId && !x.meta.rawName && x.meta.via !== 'proxy').map(x => x.meta.displayName).filter(Boolean))];
+        if (unk.length) lines.push(`${pre}${unk.join('、')} 還不認得是誰，先沒排；說了是誰就會排進去`);
+    }
     if (!lines.length) return null;
     lines.push(isTmr ? '要完整通知打「生明天通知」' : '要完整通知打「生通知」');
     return lines.join('\n');
