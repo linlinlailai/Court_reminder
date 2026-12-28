@@ -202,7 +202,9 @@ async function buildScope(rawEnv, env) {
         const saved = await kvGetJson(rawEnv, GROUP_CONFIG_KV_KEY, null).catch(() => null);
         // sandbox＝不認得的人私訊球經：他可能是別團的人，回覆不寫韋伶的名字
         // mainGroup＝丹尼斯（或網站、後台這些不分群組的）；別的群組（SCOPE group）、不認得的人私訊（sandbox）都不是
-        return { ...MAIN_SCOPE, cfg: normalizeGroupConfig(saved, DEFAULT_GROUP_CONFIG), raw: rawEnv, sandbox: env.SCOPE === 'sandbox', mainGroup: !env.SCOPE };
+        // 不認得的人私訊：不用丹尼斯的團名、名單（韋伶 12-28：私訊看得到丹尼斯的資料）
+        const sandbox = env.SCOPE === 'sandbox';
+        return { ...MAIN_SCOPE, cfg: sandbox ? normalizeGroupConfig(null, CLUB_DEFAULT_CONFIG) : normalizeGroupConfig(saved, DEFAULT_GROUP_CONFIG), raw: rawEnv, sandbox, mainGroup: !env.SCOPE, ...dmScopeOf(env) };
     }
     const [saved, roster, extras] = await Promise.all([
         kvGetJson(env, GROUP_CONFIG_KV_KEY, null), kvGetJson(env, ROSTER_KV_KEY, []), kvGetJson(env, KV_EXTRA_PLAYERS, []),
@@ -2432,9 +2434,56 @@ async function envForEvent(env, event) {
         return { ...env, BALL_KV: scopedKV(env.BALL_KV, `g:${gid}:`), SCOPE: 'group' };
     }
     const members = await kvGetJson(env, KV_MEMBERS, {});
-    if (src.userId && members[src.userId]) return env;
-    return { ...env, BALL_KV: scopedKV(env.BALL_KV, `dm:${src.userId || 'unknown'}:`), SCOPE: 'sandbox' };
+    const homes = await dmHomes(env, src.userId);
+    // 配到丹尼斯、而且真的在丹尼斯群組：私訊照舊動丹尼斯的資料（韋伶的卡一律照舊）。
+    // 配到丹尼斯卻不在群組的人（像只在別團的坤哥），私訊不再看到、記到丹尼斯（韋伶 12-28）
+    if (src.userId && members[src.userId] && (homes.some(h => h.key === 'main') || adminCardSet().has(cardOf(members[src.userId].playerId)))) return { ...env, DM_HOMES: homes };
+    return { ...env, BALL_KV: scopedKV(env.BALL_KV, `dm:${src.userId || 'unknown'}:`), SCOPE: 'sandbox', DM_HOMES: homes };
 }
+
+// === 私訊的人真的在哪些群組（韋伶 12-28「私訊球經的功能 網站竟然給丹尼斯的」）===
+// 丹尼斯和每個還在的球團都問 LINE 這個人在不在群組；LINE 回不了時才看配對、說過話的紀錄（丹尼斯另外看「LINE 說不在」的紀錄）。
+// 球經已經離開的團不算。一個人十分鐘內不重查；球團清單五分鐘讀一次（KV 的 list 一天有次數限制）
+const DM_HOME_MS = 10 * 60e3, DM_CLUBS_MS = 5 * 60e3;
+const dmHomeCache = new Map();
+let dmClubsCache = { at: 0, list: null };
+async function dmClubs(rawEnv) {
+    if (dmClubsCache.list && Date.now() - dmClubsCache.at < DM_CLUBS_MS) return dmClubsCache.list;
+    const list = (await allClubs(rawEnv)).filter(c => !c.leftAt && c.gid);
+    dmClubsCache = { at: Date.now(), list };
+    return list;
+}
+async function dmHomes(rawEnv, uid) {
+    if (!uid) return [];
+    const hit = dmHomeCache.get(uid);
+    if (hit && Date.now() - hit.at < DM_HOME_MS) return hit.list;
+    const [mainGid, clubs, mainSaved] = await Promise.all([rawEnv.BALL_KV.get(KV_MAIN_GROUP), dmClubs(rawEnv).catch(() => []), kvGetJson(rawEnv, GROUP_CONFIG_KV_KEY, null).catch(() => null)]);
+    const check = async (gid, kvEnv, isMain) => {
+        let v = await inGroupNow(rawEnv, gid, uid);
+        // 丹尼斯：LINE 說不在，要球經自己確定還在群組才算（不然大家都會變成不在）
+        if (v === false && isMain && !(await botSurelyInGroup(rawEnv, gid))) v = null;
+        if (v !== null) return v;
+        const [members, unknown] = await Promise.all([KV_MEMBERS, KV_UNKNOWN].map(k => kvGetJson(kvEnv, k, {})));
+        if (!members[uid] && !unknown[uid]) return false;
+        if (!isMain) return true;
+        const gone = await kvGetJson(kvEnv, KV_ELSEWHERE, {});
+        return !(gone[uid] && Date.now() - gone[uid] < ELSEWHERE_MS);
+    };
+    const tasks = [];
+    if (mainGid) tasks.push(check(mainGid, rawEnv, true).then(ok => ok && { key: 'main', name: normalizeGroupConfig(mainSaved, DEFAULT_GROUP_CONFIG).groupName || '丹尼斯羽球團', site: DEFAULT_GROUP_CONFIG.siteUrl }));
+    for (const c of clubs) tasks.push(check(c.gid, clubEnv(rawEnv, c), false).then(ok => ok && { key: c.code, name: c.name || '球團', site: clubLinks(c.code).site }));
+    const list = (await Promise.all(tasks.map(t => t.catch(() => null)))).filter(Boolean);
+    dmHomeCache.set(uid, { at: Date.now(), list });
+    if (dmHomeCache.size > 500) dmHomeCache.delete(dmHomeCache.keys().next().value);
+    return list;
+}
+function dmScopeOf(env) {
+    return env && env.DM_HOMES ? { dm: true, dmHomes: env.DM_HOMES } : {};
+}
+// 私訊時：這個人在的球團（群組裡回 null）
+const dmChoice = () => (scope().dm ? scope().dmHomes || [] : null);
+const DM_NO_LIST_TEXT = '私訊這裡沒有球團的名單，生通知請在你們球團的 LINE 群組打';
+const DM_NO_SITE_TEXT = '我還認不出你是哪一團的，回你們球團的 LINE 群組打「功能」，裡面的網站工具就是你們團的';
 
 // 團主在群組打「設為主群組」：之後這個群組動真的資料；私訊或群組打「主群組」：看現在哪個是主群組
 async function maybeMainGroupCommand(env, event) {
@@ -2720,6 +2769,8 @@ function clubRosterPlayers() {
 
 async function loadSitePlayers() {
     if (scope().club) return withExtraPlayers(clubRosterPlayers());
+    // 不認得的人私訊：不給丹尼斯的名單（不然生通知、找名字會露出丹尼斯的卡號；韋伶 12-28）
+    if (scope().sandbox) return [];
     return withExtraPlayers((await loadMainRoster()).players);
 }
 
@@ -3156,7 +3207,7 @@ function clubTopicText(key) {
             '  　今天說了「不成團」\n' +
             '  　人頭卡本人自己 +1（當一般人排）',
         site: !scope().club ? '🌐 網站說明\n' +
-            `• 網站：${c.siteUrl}\n` +
+            (dmChoice() ? (dmChoice().length ? dmChoice().map(x => `• ${x.name}的網站：${x.site}\n`).join('') : `• ${DM_NO_SITE_TEXT}\n`) : `• 網站：${c.siteUrl}\n`) +
             '• 可以看今天的 LINE 報名、產生搶場地通知、看禁用紀錄、記帳、LINE 配對\n' +
             '• 改資料要先答對驗證題；跟我在群組說話不用' : '🌐 網站說明\n' +
             (scope().club ? `• 網站：${clubLinks(scope().club.code).site}\n• 設定頁：${clubLinks(scope().club.code).setup}\n` : '• 打「這團的連結」看網站和設定頁\n') +
@@ -3417,12 +3468,14 @@ function bareTagFlex() {
 function helpAllCard() {
     const pages = helpPages();
     const tools = /^https:\/\//.test(String(helpSiteBase() || ''));
+    const dmh = dmChoice();
+    const toolsBubble = tools ? [helpToolsBubble(dmh && dmh.length === 1 ? `${dmh[0].name}的網站工具` : '網站工具')] : dmh ? [dmPickBubble(dmh)] : [];
     const text = `${cfg().botName}會做這些\n\n` + pages.map(p => `【${p.title}】\n` + helpLines(p.rows, p.notes)).join('\n\n') +
         '\n\n只看一個主題打「報名說明」「排名單說明」「改時間說明」「記點說明」「網站說明」' + askLine();
     const flex = { type: 'flex', altText: `${cfg().botName}會做這些：報名、排名單、改時間…，可以左右滑`, contents: { type: 'carousel', contents: [
-        helpOverviewBubble(pages, tools),
+        helpOverviewBubble(pages, tools || !!dmh),
         ...pages.map(p => helpBubble(p.title, p.rows, p.notes, null, '', p.key)),
-        ...(tools ? [helpToolsBubble('網站工具')] : []),
+        ...toolsBubble,
     ] } };
     return regHelpCard(text, flex);
 }
@@ -3433,14 +3486,20 @@ function helpTopicCard(key) {
     const extra = key === 'notice' ? ['改時間打「改時間說明」'] : [];
     const notes = [...p.notes, ...extra];
     const foot = [];
-    if (key === 'site') {
+    const dmh = key === 'site' ? dmChoice() : null;
+    if (dmh && !dmh.length) notes.push(DM_NO_SITE_TEXT);
+    if (dmh) {
+        // 私訊：給這個人在的那幾團的網站；認不出來不給（韋伶 12-28）
+        dmh.slice(0, 4).forEach((x, i) => foot.push(uriButton(dmh.length === 1 ? '打開網站' : dmGroupLabel(x.name), x.site, i ? 'secondary' : 'primary')));
+    } else if (key === 'site') {
         const club = scope().club;
         if (club) { const l = clubLinks(club.code); foot.push(uriButton(setupLabel(cfg().groupName || club.name), l.setup), uriButton('打開網站', l.site, 'secondary')); }
         else if (/^https:\/\//.test(String(cfg().siteUrl || ''))) foot.push(uriButton('打開網站', cfg().siteUrl));
     }
     foot.push(helpButton('看全部功能', '功能', foot.length ? 'link' : 'primary'));
     let text = `${p.title}\n` + helpLines(p.rows, notes) + '\n\n全部指令打「功能」';
-    if (key === 'site') text = (scope().club ? `網站：${clubLinks(scope().club.code).site}\n設定頁：${clubLinks(scope().club.code).setup}` : `網站：${cfg().siteUrl}\n改資料要先答對驗證題；跟我在群組說話不用`) + '\n\n' + text;
+    if (dmh) text = (dmh.length === 1 && dmh[0].key === 'main' ? `網站：${dmh[0].site}\n改資料要先答對驗證題；跟我在群組說話不用` : dmh.length ? dmh.map(x => `${x.name}的網站：${x.site}`).join('\n') : DM_NO_SITE_TEXT) + '\n\n' + text;
+    else if (key === 'site') text = (scope().club ? `網站：${clubLinks(scope().club.code).site}\n設定頁：${clubLinks(scope().club.code).setup}` : `網站：${cfg().siteUrl}\n改資料要先答對驗證題；跟我在群組說話不用`) + '\n\n' + text;
     const flex = { type: 'flex', altText: `${p.title}怎麼用`, contents: helpBubble(p.title, p.rows, notes, foot, '', key) };
     return regHelpCard(text, flex);
 }
@@ -3448,7 +3507,37 @@ function helpTopicCard(key) {
 const HELP_TOOLS = [['generator', '搶場通知', '產生搶場名單'], ['membership', '會員到期日', '查會員卡到期'], ['scoreboard', '計分板', '比賽記分'], ['tactical', '戰術板', '畫站位、跑位'], ['splitcalc', '分帳計算', '算球錢'], ['publicaccount', '公帳紀錄', '公費收支']];
 const TOOLS_RE = /^(?:工具|網站工具|小工具|網站的工具|網站小工具|工具連結)[?？!！~～。]*$/;
 function helpSiteBase() {
+    // 私訊：只在一團就給那一團的；好幾團先讓他選；認不出來不給（丹尼斯不再當預設，韋伶 12-28）
+    const h = dmChoice();
+    if (h) return h.length === 1 ? h[0].site : '';
     return scope().club ? clubLinks(scope().club.code).site : cfg().siteUrl;
+}
+const dmGroupLabel = name => { const g = [...String(name || '球團')]; return g.length > 20 ? g.slice(0, 19).join('') + '…' : g.join(''); };
+// 私訊、在好幾團：先選哪一團，點了再給那團的網站工具
+function dmPickBubble(homes) {
+    const [bg, ink] = helpTheme('tools');
+    const body = homes.length ? [fText('你在好幾個球團，先選一團', { size: 'sm', color: '#555555', wrap: true }),
+        ...homes.slice(0, 10).map(h => ({ type: 'button', style: 'primary', color: HELP_PINK, height: 'sm', adjustMode: 'shrink-to-fit', action: { type: 'postback', label: dmGroupLabel(h.name), data: `tools|${h.key}`, displayText: `${h.name}的網站工具` } }))]
+        : [fText(DM_NO_SITE_TEXT, { size: 'sm', color: '#555555', wrap: true })];
+    return {
+        type: 'bubble', size: 'kilo',
+        styles: { header: { backgroundColor: bg }, body: { backgroundColor: '#FFFFFF' } },
+        header: { type: 'box', layout: 'vertical', paddingAll: '12px', contents: [fText('網站工具', { size: 'lg', weight: 'bold', color: ink })] },
+        body: { type: 'box', layout: 'vertical', paddingAll: '12px', spacing: 'md', contents: body },
+    };
+}
+function dmPickText(homes) {
+    return homes.length ? '🧰 網站工具：你在好幾個球團，打「工具」再點要哪一團\n' + homes.map(h => `${h.name}：${h.site}`).join('\n') : DM_NO_SITE_TEXT;
+}
+// 私訊點了「選哪一團」：再確認一次他在那團，才給那團的網站工具
+async function dmToolsPostback(env, event) {
+    const key = String((event.postback || {}).data || '').split('|')[1] || '';
+    const h = (dmChoice() || []).find(x => x.key === key);
+    if (!h) return DM_NO_SITE_TEXT;
+    const sc = scopeStore.getStore();
+    const keep = sc.dmHomes;
+    sc.dmHomes = [h];
+    try { return helpToolsCard(`🧰 ${h.name}的網站工具`); } finally { sc.dmHomes = keep; }
 }
 function helpToolsBubble(title) {
     const base = String(helpSiteBase() || '').split('#')[0];
@@ -3466,11 +3555,14 @@ function helpToolsBubble(title) {
         body: { type: 'box', layout: 'vertical', paddingAll: '12px', spacing: 'md', contents: rows },
     };
 }
-function helpToolsCard() {
+function helpToolsCard(title) {
+    const h = dmChoice();
+    if (!title) title = h && h.length === 1 ? `🧰 ${h[0].name}的網站工具` : '🧰 網站工具';
+    if (h && h.length !== 1) return h.length ? regHelpCard(dmPickText(h), { type: 'flex', altText: '網站工具：先選哪一團', contents: dmPickBubble(h) }) : DM_NO_SITE_TEXT;
     const base = String(helpSiteBase() || '').split('#')[0];
     if (!/^https:\/\//.test(base)) return null;
-    const text = '🧰 網站工具\n' + HELP_TOOLS.map(([tab, label, what]) => `${label}（${what}）\n${base}#${tab}`).join('\n');
-    return regHelpCard(text, { type: 'flex', altText: '網站工具：搶場通知、會員到期日、計分板、戰術板、分帳計算、公帳紀錄', contents: helpToolsBubble('🧰 網站工具') });
+    const text = title + '\n' + HELP_TOOLS.map(([tab, label, what]) => `${label}（${what}）\n${base}#${tab}`).join('\n');
+    return regHelpCard(text, { type: 'flex', altText: '網站工具：搶場通知、會員到期日、計分板、戰術板、分帳計算、公帳紀錄', contents: helpToolsBubble(title) });
 }
 
 // === 卡片上點了的處理（postback「help|…」）===
@@ -4109,6 +4201,7 @@ async function grabShow(env, event, out, notices) {
 async function handleLineEvent(env, event) {
     if (event && event.type === 'postback' && /^help\|/.test(String((event.postback || {}).data || ''))) return await helpPostback(env, event); // 功能卡片上點的
     if (event && event.type === 'postback' && /^who\|/.test(String((event.postback || {}).data || ''))) return await whoPostback(env, event); // 「你是誰」卡片上點了名字
+    if (event && event.type === 'postback' && /^tools\|/.test(String((event.postback || {}).data || ''))) return dmChoice() ? await dmToolsPostback(env, event) : null; // 私訊選了哪一團的網站工具
     if (event && event.type === 'postback') return await grabPostback(env, event); // 卡片上的「搶到了」
     const msg = event && event.message;
     if (!msg || msg.type !== 'text') {
@@ -7330,7 +7423,7 @@ async function buildNotice(env, fresh = false) {
     const today = taipeiToday();
     const site = await loadSiteData();
     const players = site.players;
-    if (players.length === 0) return '讀不到網站的球員名單，等一下再試一次';
+    if (players.length === 0) return scope().sandbox ? DM_NO_LIST_TEXT : '讀不到網站的球員名單，等一下再試一次';
     const times = site.times.length ? site.times : cfg().times;
     const signups = await loadSignups(env, today);
     // 人頭卡本人自己 +1（不是別人幫他 +1）＝今天真的來打：照一般人排，不當 18:30 人頭卡、不記點
@@ -7744,6 +7837,7 @@ async function unbanTodayNotice(env, today, ids) {
 // 網站的球員名單（含 headCard）和時段
 async function loadSiteData() {
     if (scope().club) return { players: withExtraPlayers(clubRosterPlayers()), times: cfg().times };
+    if (scope().sandbox) return { players: [], times: cfg().times };
     const { players, times } = await loadMainRoster();
     return { players: withExtraPlayers(players), times };
 }
