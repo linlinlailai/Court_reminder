@@ -6632,7 +6632,8 @@ function signupConfirm(res, extra = null, proxy = false) {
     const line = tidy(pickOne(res.status === 'already' ? CUTE_ALREADY : CUTE_ADDED)(res.name, dayWord, res.pos));
     const out = extra && res.status !== 'already' ? `${line} ${extra}` : line;
     // 剛報名的：回覆下面一個「我要取消」（點了＝打 -1；幫別人報的＝打「小明-1」）
-    if (HELP_QUICK_UNDO && res.status === 'added') {
+    // 只在私訊給：群組裡快速回覆按鈕每個人都看得到，別人點了會變成取消他自己（韋伶 12-28「為什麼有人+1我這邊會跳出一個按鈕」）
+    if (HELP_QUICK_UNDO && res.status === 'added' && scope().dm) {
         const tmr = dayWord === '明天';
         regQuick(out, proxy ? [[`取消${res.name}${tmr ? '明天' : ''}`, `${res.name}${tmr ? '明天' : ''}-1`]] : [[tmr ? '我要取消明天的' : '我要取消（-1）', tmr ? '明天-1' : '-1']]);
     }
