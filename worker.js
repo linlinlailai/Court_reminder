@@ -738,6 +738,8 @@ async function noticePreview(rawEnv, env, tmr, fresh = false) {
     const dry = { ...env, BALL_KV: dryKV(env.BALL_KV) };
     const sc = await buildScope(rawEnv, dry);
     const cards = [];
+    // 今天有人借卡的話，預覽也照群組卡片一樣顯示借來的卡
+    if (!tmr) sc.swaps = await kvGetJson(dry, swapKey(realToday()), null).catch(() => null);
     const r = await inScope(tmr ? { ...sc, today: addDays(taipeiToday(), 1), tmr: true, noticeCards: cards } : { ...sc, noticeCards: cards }, () => buildNotice(dry, fresh));
     const [notice, rawNotes] = Array.isArray(r) ? r : [r, ''];
     let notes = String(rawNotes || '');
@@ -791,6 +793,7 @@ async function clubPeek(rawEnv, text) {
         if (what !== 'list') {
             const n = await kvGetJson(env, noticeKey(today), null);
             const noGame = !!(await kvGetJson(env, noGameKey(today), null));
+            refreshSwaps(await kvGetJson(env, swapKey(today), null).catch(() => null)); // 有人借卡的話照群組卡片一樣顯示
             const has = n && (Object.values(n.slots || {}).some(a => a && a.length) || (n.head || []).length);
             parts.push(has ? `今天排好的通知${n.manual ? '（有人在群組貼的名單）' : ''}：\n` + renderNotice(n.head || [], n.slots || {}, n.courts || {}) : '今天還沒有排好的通知（群組裡還沒人打「生通知」，或打了但今天沒人報名）');
             if (noGame) parts.push('今天標記成不成團');
@@ -1071,7 +1074,10 @@ const router = {
             }
             if (url.pathname === '/line-notice' && request.method === 'GET') {
                 const date = url.searchParams.get('date') || taipeiToday();
-                return jsonResp({ success: true, date, notice: await kvGetJson(env, noticeKey(date), null), noGame: !!(await kvGetJson(env, noGameKey(date), null)) }, origin);
+                // 借卡約場（群組打「韋伶 換卡 裕生」）：只有今天的才給，網站照群組卡片一樣顯示借來的卡
+                let swaps = {};
+                if (date === realToday()) for (const [c, x] of Object.entries((await kvGetJson(env, swapKey(date), null)) || {})) if (x && x.id) swaps[c] = { id: x.id, by: x.by || '' };
+                return jsonResp({ success: true, date, notice: await kvGetJson(env, noticeKey(date), null), noGame: !!(await kvGetJson(env, noGameKey(date), null)), swaps }, origin);
             }
             if (url.pathname === '/line-nogame' && request.method === 'POST') {
                 const body = await request.json();
@@ -7813,7 +7819,8 @@ function fixedFirst(list, playerSlots) {
 const swapKey = d => `line_swap:${d}`;
 function swapOf(id) {
     const sc = scopeStore.getStore();
-    if (!sc || !sc.swaps || sc.tmr) return null;
+    // 只有真的今天：明天的通知（生明天通知、「明天通知」把 today 換成明天）不換
+    if (!sc || !sc.swaps || sc.tmr || (sc.today && sc.today !== realToday())) return null;
     return sc.swaps[cardOf(id)] || null;
 }
 function showId(id) {

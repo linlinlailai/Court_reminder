@@ -569,6 +569,7 @@
             <section class="card output-section">
                 <h2><span class="day-word">今天</span>的通知</h2>
                 <textarea id="output" readonly placeholder="選好時段和人，訊息就會出現在這裡" aria-label="生成的訊息"></textarea>
+                <p class="hint" id="swapNote" hidden></p>
                 <div class="action-buttons">
                     <button class="btn go copy-btn" onclick="copyToClipboard()"><svg class="i" aria-hidden="true"><use href="#i-copy"/></svg>複製文字</button>
                     <button class="btn line-btn" onclick="shareToLine()"><svg class="i" aria-hidden="true"><use href="#i-chat"/></svg>分享到 LINE</button>
@@ -1347,12 +1348,47 @@
                     const court = slotCourts[time] || (GROUP.slotCourts || {})[time];
                     message += time + (court ? ' ' + court : '') + "\n";
                     assignments[time].forEach(playerId => {
-                        message += showId(playerId) + "\n";
+                        // 群組打了「佳佳 換卡 阿光」：照群組卡片一樣寫借來的卡，後面寫誰打（只有今天）
+                        const w = swapFor(playerId);
+                        message += (w ? showId(w.id) + '（' + w.by + '打）' : showId(playerId)) + "\n";
                     });
                 }
             });
             document.getElementById("output").value = message.trim();
+            paintSwapNote();
             saveGeneratorState();
+        }
+
+        // === 借卡約場（群組打「佳佳 換卡 阿光」）===
+        // 只換顯示：網站這裡不能換，名單、記點都還是佳佳的；只有今天，換回後跟著回來
+        let todaySwaps = {};
+        let swapsDate = '';
+        function swapFor(id) {
+            if (viewOffset !== 0 || swapsDate !== shownDate) return null;
+            const w = todaySwaps[String(id).slice(0, 7)];
+            return w && w.id ? w : null;
+        }
+        function takeSwaps(data, date) {
+            if (!data || date !== localDateStr(new Date()) || typeof data.swaps !== 'object' || !data.swaps) return;
+            const was = swapsDate + JSON.stringify(todaySwaps);
+            todaySwaps = data.swaps;
+            swapsDate = date;
+            if (was !== swapsDate + JSON.stringify(todaySwaps)) updateOutput();
+        }
+        function paintSwapNote() {
+            const el = document.getElementById('swapNote');
+            if (!el) return;
+            const lines = [];
+            Object.values(assignments).flat().forEach(id => {
+                const w = swapFor(id);
+                if (!w) return;
+                const p = players.find(x => x.id === id);
+                const b = players.find(x => x.id.slice(0, 7) === String(w.id).slice(0, 7));
+                const who = w.by || (p ? (p.label || '').split(' ')[0] : id.slice(0, 7));
+                lines.push(`${who} 用${b ? (b.label || '').split(' ')[0] : String(w.id).slice(0, 7)}的卡`);
+            });
+            el.hidden = !lines.length;
+            el.textContent = lines.length ? `今天群組換了卡：${lines.join('、')}。來打的還是本人，名單和記點都照本人；要換回在群組打「名字 換回」。` : '';
         }
 
         // === 禁用卡號管理 ===
@@ -1547,8 +1583,10 @@
         // 問 Worker 今天是不是不成團；Worker 還沒有這功能時按鈕不顯示，照舊記點
         async function refreshNoGame() {
             try {
-                const res = await fetch(`${WORKER_URL}/line-notice?date=${localDateStr(new Date())}`);
+                const day = localDateStr(new Date());
+                const res = await fetch(`${WORKER_URL}/line-notice?date=${day}`);
                 const data = await res.json();
+                takeSwaps(data, day);
                 if (data && typeof data.noGame === 'boolean') {
                     noGameToday = data.noGame;
                     noGameKnown = true;
@@ -1670,6 +1708,7 @@
                 const res = await fetch(`${WORKER_URL}/line-notice?date=${date}`);
                 const data = await res.json();
                 if (data && data.notice) notice = data.notice;
+                takeSwaps(data, date);
             } catch (e) { /* 沒有就自己排 */ }
             if (tok !== viewToken || date !== shownDate) return; // 等的時候換了另一天
             const findP = id => players.find(p => p.id === id || p.id.slice(0, 7) === String(id).slice(0, 7));
@@ -2080,6 +2119,7 @@
             todaySignups = [];
             document.querySelectorAll('.time-buttons button').forEach(b => b.classList.remove('active'));
             document.getElementById('output').value = '';
+            paintSwapNote();
         }
         function restoreGeneratorState() {
             try {
@@ -2107,6 +2147,7 @@
 
                 // 還原輸出文字
                 document.getElementById('output').value = state.output || '';
+                paintSwapNote();
             } catch (e) { /* 解析失敗就靜默跳過 */ }
         }
 
@@ -2218,6 +2259,7 @@
             updatePlayerButtons();
             document.querySelectorAll(".time-buttons button").forEach(b => b.classList.remove("active"));
             document.getElementById("output").value = "";
+            paintSwapNote();
             clearGeneratorState();
             showSuccessMessage("已清空所有選擇");
         }
@@ -4442,7 +4484,7 @@
             paintDaySeg();
             initBanBlock();
             loadExtraPlayers().finally(() => pickStartDay().then(() => renderSignups()));
-            document.addEventListener('visibilitychange', () => { if (!document.hidden && checkRollover()) renderSignups(); });
+            document.addEventListener('visibilitychange', () => { if (document.hidden) return; if (checkRollover()) renderSignups(); else refreshNoGame(); });
             refreshNoGame();
             initFullscreen();
             // 網址帶分頁就直接打開那一頁（球經「工具」卡片的按鈕，例如 #scoreboard）；沒帶照舊停在通知產生器

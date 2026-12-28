@@ -509,7 +509,7 @@ const VIEW = {
                 o += '<section class="g card"><div class="gh">' + ring(x.n / d.need, x.n, '人', { cut: d.need, color: x.noGame ? 'var(--s0)' : x.n >= d.need ? 'var(--s5)' : 'var(--s1)' }) + '<div><h2>' + h(g.name) + '</h2><span class="st ' + s[0] + '">' + ico(s[0] || 'nap') + s[1] + '</span></div></div>';
                 if (x.slots.length) {
                     o += '<div class="court"><div class="in">' + x.slots.map(sl => '<div class="sl"><time>' + h(sl.t) + (sl.court && !sl.g ? '<small>場地 ' + h(sl.court) + '</small>' : '') + (sl.g ? '<small class="g" aria-label="搶到 ' + h(sl.g.line) + '">' + ico('ok') + '<span>' + h(sl.g.line.split('，')[0]) + '</span></small>' + (sl.g.line.includes('，') ? '<small class="gm">' + h(sl.g.line.split('，').slice(1).join('，')) + '</small>' : '') : '') + '</time><div class="ps">' +
-                        sl.p.map(p => '<a href="#p-' + h(p.c) + '"' + (p.x ? ' class="x"' : '') + '>' + h(p.n) + (p.h ? '<small>' + (x.plan ? '人頭卡，還沒記點' : '人頭卡') + '</small>' : p.x ? '<small>已經取消</small>' : p.pin ? '<small>說好這個時間</small>' : '') + '</a>').join('') + '</div></div>').join('') + '</div></div>' +
+                        sl.p.map(p => '<a href="#p-' + h(p.c) + '"' + (p.x ? ' class="x"' : '') + '>' + h(p.n) + (p.h ? '<small>' + (x.plan ? '人頭卡，還沒記點' : '人頭卡') + '</small>' : p.x ? '<small>已經取消</small>' : p.pin ? '<small>說好這個時間</small>' : '') + (p.w ? '<small>用' + h(p.w.n) + '的卡 ' + h(p.w.c) + '</small>' : '') + '</a>').join('') + '</div></div>').join('') + '</div></div>' +
                         (x.plan ? '<p class="sub"><span class="st mid">' + ico('mid') + '預排，還沒生通知</span> 照現在報名的人排給你看，還沒存。群組打「生' + (st.day ? '明天' : '') + '通知」才會存下來' + (st.day ? '' : '，人頭卡也才會記點') + '。' + (x.slots.some(sl => sl.p.some(p => p.pin)) ? '標「說好這個時間」的人是還沒生通知就改過時間的，生通知時照這個時間排。' : '') + '</p>'
                             : '<p class="sub">' + (x.manual ? '有人貼的名單' : '生通知排的') + (x.noticeAt ? '，' + hm(x.noticeAt) + ' 更新' : '') + '，之後有人 +1 或取消，球經會直接排進來。</p>');
                 } else if (x.n) o += '<p class="empty">還沒有生通知，所以還沒排時段。</p>';
@@ -532,13 +532,13 @@ const VIEW = {
             const d = data, g = d.group;
             if (!g) { head('找不到這個球團', '', 'oops'); $('v').innerHTML = '<p class="empty">球經可能已經不在那個群組了。</p>'; return; }
             const day = st.day ? d.tmr : d.today, word = st.day ? '明天' : '今天', x = g.days[day];
-            const on = new Set(x.list.map(r => r.key)), heads = new Set(); x.slots.forEach(s => s.p.forEach(p => { if (p.h) heads.add(p.c); }));
+            const on = new Set(x.list.map(r => r.key)), heads = new Set(), lent = new Map(); x.slots.forEach(s => s.p.forEach(p => { if (p.h) heads.add(p.c); if (p.w) lent.set(p.c, p.w); }));
             const free = g.players.filter(p => !on.has(p.c));
             st.pick = st.pick.filter(c => free.some(p => p.c === c));
             head(g.name, word + ' ' + mdw(day) + '，' + x.n + ' 人報名', 'work', 'list');
             let o = seg('sd', ['今天 ' + md(d.today), '明天 ' + md(d.tmr)], st.day);
             if (x.noGame) o += '<p class="alert">' + word + '已經說不成團了，改名單不會恢復成團。</p>';
-            o += '<h2>已經報名的</h2>' + (x.list.length ? '<div>' + x.list.map((r, i) => '<div class="mr"><span class="m"><b>' + h(r.name) + '</b><small>' + (r.t ? h(r.t) + (x.plan ? (r.pin ? '（說好這個時間）' : '（預排）') : '') : x.slots.length ? h(r.out || '還沒排時段') : hm(r.at) + ' 報名') + (heads.has(r.key) ? '，人頭卡' : '') + '</small></span>' +
+            o += '<h2>已經報名的</h2>' + (x.list.length ? '<div>' + x.list.map((r, i) => '<div class="mr"><span class="m"><b>' + h(r.name) + '</b><small>' + (r.t ? h(r.t) + (x.plan ? (r.pin ? '（說好這個時間）' : '（預排）') : '') : x.slots.length ? h(r.out || '還沒排時段') : hm(r.at) + ' 報名') + (heads.has(r.key) ? '，人頭卡' : '') + (lent.has(r.key) ? '，用' + h(lent.get(r.key).n) + '的卡 ' + h(lent.get(r.key).c) : '') + '</small></span>' +
                 (x.slots.length && r.pair && !heads.has(r.key) ? '<button class="btn" type="button" data-mv="' + i + '">改時間</button>' : '') + '<button class="btn" type="button" data-off="' + i + '">取消</button></div>').join('') + '</div>' : nap(word + '還沒有人報名。'));
             o += '<p class="sub">' + (x.plan ? '還沒生通知：上面的時段是照現在報名預排的，還沒存。群組打「生' + (st.day ? '明天' : '') + '通知」才會存下來。現在改時間會先記住，生通知時照這個時間排，不記點、群組也看不到。' : x.slots.length ? '生過通知了：之後有人 +1 或取消（在群組、私訊或這裡），球經會直接排進這份名單，不用再打一次。' : '還沒生通知，所以還不能改時間。') + '</p>';
             o += '<button class="btn" type="button" id="mp" style="width:100%">預覽' + word + '的生通知</button>';

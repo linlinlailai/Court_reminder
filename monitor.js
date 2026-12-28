@@ -485,8 +485,10 @@ async function groupInfo(env, d, g, withTimes = false) {
         const c = sc.cfg;
         // 搶場打勾：今天誰搶到哪個時段（開關關掉後已經有的勾也照樣顯示）
         const grab = d.grabs ? await d.grabs(env, genv, g.gid, today) : {};
+        // 借卡約場：今天群組打了「韋伶 換卡 裕生」的（只有今天，名單那格寫用誰的卡）
+        const swap = await d.kvGetJson(genv, 'line_swap:' + today, {}).catch(() => ({}));
         const byCard = new Map(players.map(p => [d.cardOf(p.id), p]));
-        return { ...g, pre, grab, grabOn: c.grabTick === true, short: c.shortCall === true, dupSay: c.dupSay !== false, style: ['card', 'both'].includes(c.noticeStyle) ? c.noticeStyle : 'text', banDays: c.banDays, name: g.gid === 'main' ? g.name : c.groupName || g.name, players, byCard, members, bans, headSlot: c.headCardSlot, times: withTimes ? await d.loadTimes() : null,
+        return { ...g, pre, grab, swap: swap || {}, grabOn: c.grabTick === true, short: c.shortCall === true, dupSay: c.dupSay !== false, style: ['card', 'both'].includes(c.noticeStyle) ? c.noticeStyle : 'text', banDays: c.banDays, name: g.gid === 'main' ? g.name : c.groupName || g.name, players, byCard, members, bans, headSlot: c.headCardSlot, times: withTimes ? await d.loadTimes() : null,
             unknown: Object.keys(unknown).filter(u => !members[u] && !ignored[u] && !gone[u]).map(u => ({ key: uidKey(u), name: unknown[u] })) };
     });
 }
@@ -516,6 +518,9 @@ function dayView(gi, day, rows, d, cardDays = new Map(), plan = null) {
         const all = {};
         if (j.head.length) all[gi.headSlot] = j.head.map(([c, nm]) => ({ c, n: labelIn(gi, c, nm, d), h: 1 }));
         for (const [t, ps] of Object.entries(j.slots)) all[t] = [...(all[t] || []), ...ps.map(([c, nm]) => ({ c, n: labelIn(gi, c, nm, d), h: j.mh.includes(c) || isHead(c) ? 1 : 0, pin: pin.has(c) ? 1 : undefined }))];
+        // 今天群組借卡約場的：那格寫「用○○的卡」（卡號、名字，不給末三碼）
+        const sw = !isPlan && day === dayOf(Date.now()) ? gi.swap || {} : {};
+        for (const t of Object.keys(all)) for (const p of all[t]) { const w = sw[p.c]; if (w && w.id) { const bc = d.cardOf(w.id); p.w = { c: bc, n: labelIn(gi, bc, String(w.id).slice(7).replace(/\d+$/, ''), d) }; } }
         for (const t of Object.keys(all).sort()) {
             for (const p of all[t]) { placed.set(p.c, t); if (!p.h && !signed.has(p.c)) p.x = 1; if (!cardDays.has(day + p.c)) cardDays.set(day + p.c, new Set()); cardDays.get(day + p.c).add(gi.key); }
             // 搶場打勾：今天的名單才有；一個時段兩位一面，好幾面各自打勾
