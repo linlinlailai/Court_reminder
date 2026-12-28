@@ -2458,7 +2458,7 @@ function dmSignupShape(event) {
     const m = event && event.message;
     if (!m || m.type !== 'text') return false;
     const t = String(m.text || '').normalize('NFKC').replace(/@可愛球經/g, '').replace(/\s+/g, '');
-    return /[+＋][1-9]|\+\+|[-－]1(?!\d)/.test(t) || OPENER_RE.test(t) || NATURAL_PLUS_RE.test(t) || (NATURAL_MINUS_RE.test(t) && !NOT_OK_ONLY_RE.test(t) && !NOT_OK_CHAT_RE.test(t));
+    return /[+＋][1-9]|\+\+|[-－]1(?!\d)/.test(t) || OPENER_RE.test(t) || NATURAL_PLUS_RE.test(t) || (NATURAL_MINUS_RE.test(t) && !NOT_OK_ONLY_RE.test(t) && !NOT_OK_CHAT_RE.test(t) && !LEAVE_ONLY_RE.test(t));
 }
 const DM_NO_SIGNUP_TEXT = '私訊這裡報名、取消都不會算喔 🙈 請到你們球團的 LINE 群組打，大家才看得到～';
 // 丹尼斯球友私訊打不成團、記點、改時間：不改丹尼斯的資料，請他到群組打（韋伶 12-28「那些也改」）
@@ -3027,6 +3027,8 @@ const NATURAL_MINUS_RE = /^(我)?(今天|今晚|晚上)?(先|還是)?(不打|不
 // 群組裡只有本人按才算，本人接著打「對」或「-1」也算；沒回就不動、不追問。「我不行了」「我不行啦」這種口氣當聊天不出聲
 const NOT_OK_ONLY_RE = /^(我)?(今天|今晚|晚上)?(先|還是)?不行[,，]?(抱歉|sorry|不好意思|歹勢)?[!！~～。]*$/i;
 const NOT_OK_CHAT_RE = /^(我)?(今天|今晚|晚上)?(先|還是)?不行(了|啦|喔|囉)/;
+// 「今天請假」「我請假」「明天請假」也先問（韋伶 12-28「今天請假要問」：可能是工作請假）；「我今天請假在家」這種長句不出聲
+const LEAVE_ONLY_RE = /^(我)?(今天|今晚|晚上|明天)?(我)?(先|要)?請假(了|啦|喔|囉)?[,，]?(抱歉|sorry|不好意思|歹勢)?[!！~～。]*$/i;
 const MINUS_ASK_MS = 10 * 60 * 1000;
 const MINUS_YES_RE = /^(對|對啊|對阿|對的|對呀|是|是的|是啊|嗯|嗯嗯|沒錯|對取消|對,取消|對，取消)[!！~～。]*$/;
 async function askMinus(env, event, userId, groupId, day) {
@@ -5365,7 +5367,7 @@ function aiIntentBlocked(msg, text, intent) {
     if (!['plus', 'minus', 'proxy_plus', 'proxy_minus'].includes(act)) return false;
     const t = String(text || '');
     // 「我不行」「我不行了」：規則已經問過或當聊天，AI 不能自己當成 -1
-    { const c = t.normalize('NFKC').replace(/@\S+/g, '').replace(/\s+/g, ''); if (NOT_OK_ONLY_RE.test(c) || NOT_OK_CHAT_RE.test(c)) return true; }
+    { const c = t.normalize('NFKC').replace(/@\S+/g, '').replace(/\s+/g, ''); if (NOT_OK_ONLY_RE.test(c) || NOT_OK_CHAT_RE.test(c) || LEAVE_ONLY_RE.test(c)) return true; if (/請假/.test(c) && !/不打|不去|不來|-1|取消/.test(c)) return true; }
     const others = mentionsOthers(msg) || /@(?!可愛球經)\S/.test(t);
     const rest = t.replace(/@\S+/g, ' ');
     if (AI_NOT_SIGNUP_RE.test(t) && !AI_SIGNUP_WORD_RE.test(rest)) return true; // 叫人來聊天、看訊息
@@ -5730,6 +5732,7 @@ async function handleLineEventCore(env, event) {
     }
     // 「我今天不打了」「我不去了」「今天請假」：有報名才幫他取消，沒報名就當聊天不回
     // 只打「我不行」：問一句要不要取消；「我不行了」「我不行啦」不出聲
+    { const lv = compact.match(LEAVE_ONLY_RE); if (lv) return await askMinus(env, event, userId, groupId, lv[2] === '明天' ? tmrDay : day); }
     if (NOT_OK_CHAT_RE.test(sc)) return null;
     // 只回一句「不行」多半是在回別人的話：不出聲
     if (NOT_OK_ONLY_RE.test(sc)) return /^(我|今天|今晚|晚上)/.test(sc) ? await askMinus(env, event, userId, groupId, day) : null;
