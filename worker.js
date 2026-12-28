@@ -3350,7 +3350,7 @@ function helpPages() {
         R('復原名單', '清錯了 30 分鐘內放回去', 'do'), R('貼時段＋卡號', '照你貼的名單排'),
     ], notes: ['生過通知後有人 +1、-1，我直接排進去'] });
     pages.push({ key: 'resched', title: '改時間', say: '改時間說明', sum: '換時段、幫別人換', rows: [
-        R('改 20:00', '自己換時段', 'pick', 'today'), R('明天改 20:00', '換明天的時段', 'pick', 'tmr'), R('這時間我不行', '往後一個時段', 'do'),
+        R('改 20:00', '自己換時段', 'pick', 'today'), R('明天改 20:00', '換明天的時段', 'pick', 'tmr'), R('這時間我不行', '問你要改到幾點', 'do'),
         R('改 18:00', '設定頁沒有的時段也行', 'fill', 'anytime'), R('幫改 富翔 20:00', '幫別人換（富翔 改 20:00 也行）', 'fill', 'proxymove'),
         R('20:00 富翔', '時間寫前面也行'),
     ], notes: ['一個時段不限人數；還沒生通知我先記住', `${c.bookingTime} 後改時間，記得打給場館改`] });
@@ -3616,6 +3616,16 @@ async function helpPickTimes(env, tmr) {
     const all = new Set([...(cfg().times || []), ...Object.keys((n && n.slots) || {})]);
     return [...all].filter(t => /^\d{2}:\d{2}$/.test(t)).sort().slice(0, 13);
 }
+// 問「要改到幾點？」附時間按鈕（功能卡片點「改 20:00」那行，或有人說「我想改晚一點」沒說幾點時）
+// 群組裡這排時間大家都看得到：做成只有被問的本人按才算（韋伶 12-28「時間也改」）；私訊照舊
+async function askPickTime(env, uid, gid, tmr) {
+    const times = await helpPickTimes(env, tmr);
+    const who = gid ? await tapName(env, uid, gid) : '';
+    if (!times.length) return `${who ? who + '，' : ''}打「${tmr ? '明天改' : '改'} 20:00」這樣就好`;
+    const q = who ? `${who}要把${tmr ? '明天的' : ''}時間改到幾點？點下面的時間（改的是${who}自己）` : `要${tmr ? '把明天的' : ''}改到幾點？點下面的時間（改的是點的人自己）`;
+    const day0 = taipeiToday();
+    return regQuick(q, times.map(t => [t, `${tmr ? '明天改' : '改'} ${t}`, ...(gid && uid ? [`help|m|${uid}|${tmr ? 'tmr' : 'today'}|${t}|${day0}`] : [])]));
+}
 // 點了「好，排吧」：先在 webhook 一開始換成那個人打了那句話（跟打字一模一樣，權限、今天明天、鎖都照舊）
 // 只有點的那個人、而且同一天按才算；別人按、隔天才按的，交給 helpPostback 說明
 function helpTapRewrite(event) {
@@ -3689,16 +3699,7 @@ async function helpPostback(env, event) {
         }
         return `這排時間過期了，要改就打「${when} 20:00」`;
     }
-    if (kind === 't') {
-        const tmr = key === 'tmr';
-        const times = await helpPickTimes(env, tmr);
-        const who = gid ? await tapName(env, uid, gid) : '';
-        if (!times.length) return `${who ? who + '，' : ''}打「${tmr ? '明天改' : '改'} 20:00」這樣就好`;
-        const q = who ? `${who}要把${tmr ? '明天的' : ''}時間改到幾點？點下面的時間（改的是${who}自己）` : `要${tmr ? '把明天的' : ''}改到幾點？點下面的時間（改的是點的人自己）`;
-        // 群組裡這排時間大家都看得到：做成只有點卡片的本人按才算（韋伶 12-28「時間也改」）；私訊照舊
-        const day0 = taipeiToday();
-        return regQuick(q, times.map(t => [t, `${tmr ? '明天改' : '改'} ${t}`, ...(gid && uid ? [`help|m|${uid}|${tmr ? 'tmr' : 'today'}|${t}|${day0}`] : [])]));
-    }
+    if (kind === 't') return await askPickTime(env, uid, gid, key === 'tmr');
     if (kind === 'a') {
         const a = helpAsks()[key];
         if (!a) return null;
@@ -5321,6 +5322,8 @@ const AI_SIGNUP_WORD_RE = /打球|來打|要打|\+\s*\d|報名|取消|不打|不
 const AI_ASK_OTHER_RE = /[?？]|嗎|呢$|要不要|來不來|去不去|打不打|會不會|能不能|可不可以/;
 function aiIntentBlocked(msg, text, intent) {
     const act = intent && intent.action;
+    // 改時間：原句要講明幾點，AI 不能從「晚一點簽」「晚一點打電話」自己猜一個時間（韋伶 12-28）
+    if (act === 'move') return !/\d/.test(normalizeClock(String(text || ''))) && !/[一二三四五六七八九十兩]+\s*點/.test(String(text || ''));
     if (!['plus', 'minus', 'proxy_plus', 'proxy_minus'].includes(act)) return false;
     const t = String(text || '');
     const others = mentionsOthers(msg) || /@(?!可愛球經)\S/.test(t);
@@ -7108,8 +7111,9 @@ async function reschedOnDay(env, userId, text, day, dry) {
     return Array.isArray(r) ? [`${tag}\n${r[0]}`, ...r.slice(1)] : `${tag}\n${r}`;
 }
 async function maybeRescheduleAnyDay(env, userId, text, event = null) {
-    // 沒有時間、也沒有「晚一點」這類字的話不可能是改時間，不用往下讀
-    if (!/\d/.test(normalizeClock(text)) && !LATER_WORDS.test(text) && !PRE_LATER_RE.test(text)) return null;
+    // 沒講幾點（「晚一點」「早一點」「這時間我不行」）：不自己挪，整句很清楚要換自己的時段才問幾點，其他（「晚一點簽」「晚一點打電話」）不出聲
+    // （韋伶 12-28「晚一點簽和晚一點打電話都會不小心觸動排場」）
+    if (!/\d/.test(normalizeClock(text))) return wantsOtherSlot(text) ? await askOwnSlotTime(env, userId, text, event) : null;
     const today = taipeiToday();
     // 有寫「明天」「今天」就照寫的那天
     if (/明天/.test(text) && !/今天/.test(text)) return await reschedOnDay(env, userId, text.replace(/明天(?:的)?/g, ' ').trim(), 'tmr', false);
@@ -8532,6 +8536,48 @@ async function setNoGame(env, on, by = 'LINE') {
 //   19:30可以／改 7:30／我可能 7:00 可以   → 排到那個時段（那個時段滿了就不動，請團主調整）
 // 「730a」「6:30 b」這種後面接場地英文字母的是搶到場地的回報，不算。
 const LATER_WORDS = /(晚一點|晚點|更晚|晚到|來不及|趕不上|遲到|時間不行|時段不行|我不行|沒辦法那麼早|\d\s*不行)/;
+// 有講明時間的「8點不行」「19:30 不行」：往後一個時段（照舊）；沒講幾點的「晚一點」不再自己挪
+const TIME_NOT_OK_RE = /\d\s*(?:我|的)?\s*(?:不行|不可以|沒辦法|不方便)/;
+// 整句很清楚是要換自己的時段、但沒說幾點：問「要改到幾點？」（韋伶 12-28）。後面接別的事（簽、打電話、到…）或長句順口提到都不算
+const WANTS_OTHER_SLOT_RE = new RegExp('^(?:我|本人)?(?:今天|今晚|明天)?(?:的)?(?:可能|應該|也)?(?:想|要|需要|得|可以|能|可不可以|能不能|可否|想要)?(?:' + [
+    '(?:改|換|調|排)(?:到|成|去)?(?:晚|早)(?:一點|點|一些|些|一場|一個時段|一點的時段|一點的場|的時段|的場)',
+    '(?:改|換|調)(?:時間|時段)',
+    '(?:晚|早)(?:一點|點|一些|些)(?:再)?打球',
+    '(?:更晚|更早|晚一場|早一場|晚一點的時段|早一點的時段|晚一點的場|早一點的場)',
+].join('|') + ')(?:好了|好嗎|可以嗎|行嗎|嗎|好|可以|一點)?$');
+// 「我想晚一點」「我要晚一點打」：要有「想／要」才算（單打「晚點」「晚點打」可能是晚點打電話、晚點回）
+const WANTS_LATER_SELF_RE = /^(?:我|本人)?(?:今天|今晚|明天)?(?:的)?(?:可能|應該|也)?(?:想|要|想要|需要)(?:晚|早)(?:一點|點|一些|些)(?:再)?(?:打(?:球)?)?(?:好了)?$/;
+const WANTS_OTHER_SLOT_ALSO_RE = /^(?:這個?|那個?|我這個?|我)?(?:時間|時段|場)(?:我)?(?:不行|不可以|沒辦法|不方便|有點趕|太早了?)$/;
+function wantsOtherSlot(text) {
+    const t = String(text || '').normalize('NFKC').replace(/@可愛球經/g, '').replace(/^(?:可愛)?球經/, '').replace(/\s+/g, '')
+        .replace(/[!！~～。.，,…]+$/u, '').replace(/(?:啦|喔|哦|囉|欸|耶|呢|唷|呀)+$/, '').replace(/[\p{Extended_Pictographic}\u{FE0F}]+$/u, '');
+    if (!t || t.length > 16 || /[?？]$/.test(String(text || '').trim()) && !/(嗎|可以|行)[?？]$/.test(String(text || '').trim())) return false;
+    const u = t.replace(/[?？]+$/, '');
+    // 「我只是要晚一點」「晚一點到」「晚一點再說」這類就不是
+    if (/到$|來$|再說|再看|再講|才到|出門|出發|下班|回你|回覆|回妳/.test(u)) return false;
+    return WANTS_OTHER_SLOT_RE.test(u) || WANTS_LATER_SELF_RE.test(u) || WANTS_OTHER_SLOT_ALSO_RE.test(u);
+}
+// 想換時段沒說幾點：今天或明天有報名（或排在通知上）的人才問；寫了今天／明天就照寫的那天
+async function askOwnSlotTime(env, userId, text, event) {
+    if (!userId) return null;
+    const members = await kvGetJson(env, KV_MEMBERS, {});
+    const me = members[userId];
+    if (!me || !me.playerId) return null;
+    const card = cardOf(me.playerId);
+    const today = taipeiToday(), tmrDay = addDays(today, 1);
+    const onDay = async d => {
+        const n = await kvGetJson(env, noticeKey(d), null);
+        if (n && Object.values(n.slots || {}).flat().some(id => cardOf(id) === card)) return true;
+        return (await loadSignups(env, d, false)).some(s => s.playerId && cardOf(s.playerId) === card);
+    };
+    let tmr;
+    if (/明天/.test(text) && !/今天/.test(text)) tmr = true;
+    else if (/今天|今晚/.test(text)) tmr = false;
+    else tmr = !(await onDay(today)) && await onDay(tmrDay);
+    if (!(await onDay(tmr ? tmrDay : today))) return null; // 那天沒報名、也沒排：多半在聊天
+    const gid = (event && event.source && (event.source.groupId || event.source.roomId)) || '';
+    return await askPickTime(env, userId, gid, tmr);
+}
 const PICK_WORDS = /(可以|改|排|換|才)/;
 
 // open：有人指定的時間（韋伶 12-27「不管有沒有在設定頁設定該時段 有人指定就要過去」），設定頁沒有的整點、半點也算，只多那一天。
@@ -8770,7 +8816,7 @@ async function selfRemember(env, userId, raw) {
     const mentioned = parseSlotTimes(text, times), picked = parseSlotTimes(text, times, true);
     let target = null, later = false;
     if (picked.length && PRE_PICK_WORDS.test(text)) target = picked[picked.length - 1];
-    else if (PRE_LATER_RE.test(text)) later = true;
+    else if (TIME_NOT_OK_RE.test(text)) later = true;
     else return null;
     const members = await kvGetJson(env, KV_MEMBERS, {});
     const me = members[userId];
@@ -8821,7 +8867,7 @@ async function maybeReschedule(env, userId, raw) {
     let target = null, mode = null;
     // 設定頁沒有的時間要說得很清楚才算（問句、「我 6:00 到」這種不算），跟還沒生通知時一樣
     if (picked.length && PICK_WORDS.test(text) && (times.includes(picked[picked.length - 1]) || !PRE_NOT_RE.test(text))) { target = picked[picked.length - 1]; mode = 'exact'; }
-    else if (LATER_WORDS.test(text)) { target = times.find(t => t > (mentioned[0] || current)); mode = 'later'; }
+    else if (TIME_NOT_OK_RE.test(text)) { target = times.find(t => t > (mentioned[0] || current)); mode = 'later'; }
     else return null;
 
     const name = shortName(me.label);
