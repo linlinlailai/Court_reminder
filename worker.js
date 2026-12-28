@@ -3621,6 +3621,15 @@ async function helpPickTimes(env, tmr) {
 function helpTapRewrite(event) {
     if (!event || event.type !== 'postback' || !event.postback) return false;
     const p = String(event.postback.data || '').split('|');
+    // 群組裡選時間的按鈕：本人、當天按的＝自己打「改 19:30」
+    if (p[0] === 'help' && p[1] === 'm') {
+        const [, , owner, which, t, day] = p;
+        if (!owner || owner !== ((event.source || {}).userId || '') || day !== taipeiToday() || !/^\d{2}:\d{2}$/.test(t || '')) return false;
+        event.type = 'message';
+        event.message = { type: 'text', id: `tap${event.timestamp || Date.now()}`, text: `${which === 'tmr' ? '明天改' : '改'} ${t}` };
+        delete event.postback;
+        return true;
+    }
     if (p[0] !== 'help' || p[1] !== 'y') return false;
     const [, , key, day, uid, n] = p;
     if (!uid || uid !== ((event.source || {}).userId || '') || day !== taipeiToday()) return false;
@@ -3668,14 +3677,27 @@ async function helpPostback(env, event) {
         const f = HELP_FILLS[key];
         return f ? localizeExamples(f[1]) : null;
     }
-    if (gid && uid && kind !== 'c' && kind !== 'y' && kind !== 'x' && await helpTapRepeat(env, event, `${kind}|${key}`)) return null;
+    if (gid && uid && kind !== 'c' && kind !== 'y' && kind !== 'x' && kind !== 'm' && await helpTapRepeat(env, event, `${kind}|${key}`)) return null;
+    if (kind === 'm') {
+        // 走到這裡的是不能算的時間按鈕：別人的，或前一天的
+        const owner = p[2] || '', when = p[3] === 'tmr' ? '明天改' : '改';
+        if (owner && owner !== uid) {
+            if (gid && uid && await helpTapRepeat(env, event, `m|${owner}`, 10 * 60 * 1000)) return null;
+            const who = gid ? await tapName(env, uid, gid) : '';
+            const asked = gid ? await tapName(env, owner, gid) : '';
+            return `${who ? who + '，' : ''}這排時間是給${asked || '點卡片的人'}選的，你點了不算；要改自己的時間打「${when} 20:00」`;
+        }
+        return `這排時間過期了，要改就打「${when} 20:00」`;
+    }
     if (kind === 't') {
         const tmr = key === 'tmr';
         const times = await helpPickTimes(env, tmr);
         const who = gid ? await tapName(env, uid, gid) : '';
         if (!times.length) return `${who ? who + '，' : ''}打「${tmr ? '明天改' : '改'} 20:00」這樣就好`;
         const q = who ? `${who}要把${tmr ? '明天的' : ''}時間改到幾點？點下面的時間（改的是${who}自己）` : `要${tmr ? '把明天的' : ''}改到幾點？點下面的時間（改的是點的人自己）`;
-        return regQuick(q, times.map(t => [t, `${tmr ? '明天改' : '改'} ${t}`]));
+        // 群組裡這排時間大家都看得到：做成只有點卡片的本人按才算（韋伶 12-28「時間也改」）；私訊照舊
+        const day0 = taipeiToday();
+        return regQuick(q, times.map(t => [t, `${tmr ? '明天改' : '改'} ${t}`, ...(gid && uid ? [`help|m|${uid}|${tmr ? 'tmr' : 'today'}|${t}|${day0}`] : [])]));
     }
     if (kind === 'a') {
         const a = helpAsks()[key];
@@ -7472,7 +7494,7 @@ function lineMessages(list, notices) {
     if (out.length > 5) return { messages: texts, flex: false };
     if (quick.length && out.length) {
         const i = out.length - 1, last = typeof out[i] === 'string' ? { type: 'text', text: out[i].slice(0, 4900) } : { ...out[i] };
-        last.quickReply = { items: quick.map(([label, text]) => ({ type: 'action', action: { type: 'message', label: [...label].slice(0, 20).join(''), text } })) };
+        last.quickReply = { items: quick.map(([label, text, data]) => ({ type: 'action', action: data ? { type: 'postback', label: [...label].slice(0, 20).join(''), data, displayText: text } : { type: 'message', label: [...label].slice(0, 20).join(''), text } })) };
         out[i] = last;
         return { messages: out, flex, quick: true };
     }
