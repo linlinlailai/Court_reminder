@@ -4329,6 +4329,13 @@ async function grabPostback(env, event) {
     if (!src.groupId && !src.roomId) return '私訊裡不能打勾，請到群組的通知卡片上按';
     if (m[4] !== grabTag()) return `${grabName(await grabWho(env, event))}按的是別的群組的卡片，請按這個群組自己的通知`;
     if (cfg().grabTick !== true) return `${grabName(await grabWho(env, event))}按了，但這個群組沒有開「搶場打勾」，不會記`;
+    // 今天的卡片、還沒到打電話約場地的時間（cfg().bookingTime）：按 A/B/C/D（或「我搶到了」）只提醒，不打勾
+    //（韋伶 12-28「要，也只提醒」）。打字「730a」照舊直接打勾，真的提早約到的人還能回報；「取消」照舊能按
+    if (m[1] === '1' && m[2] === taipeiToday() && !pastBookingTime()) {
+        if (await helpTapRepeat(env, event, `grabearly|${(src.userId || '')}`, 60 * 1000)) return null;
+        const c = (m[5] || '').replace('-', '').toUpperCase();
+        return `${grabName(await grabWho(env, event))}，${cfg().bookingTime} 開始打電話，約到了再按。已經約到的話打「${c ? grabShort(m[3], c) : '搶到 ' + m[3]}」`;
+    }
     // 按鈕＝打「730c」：第一面帶名單上的場地
     return await grabDo(env, event, m[1] === '1', m[2], [{ t: m[3], court: (m[5] || '').replace('-', '').toUpperCase(), pk: m[6] || '' }], 'button');
 }
