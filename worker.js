@@ -1610,7 +1610,9 @@ async function handleLineWebhook(request, env, ctx) {
                 const pairEnv = scoped.CLUB ? scoped : env;
                 const list0 = await inScope(await buildScope(env, scoped), async () => {
                     // 這則訊息動到的報名（+1／-1）：先放好，換日、問今天明天這類包一層的也記得到同一份
-                    { const sc0 = scopeStore.getStore(); sc0.signupTouched = new Set(); sc0.signupChanges = []; sc0.flags = { tap: !!event._tap, mvok: !!event._mvok }; sc0.ev = event; }
+                    { const sc0 = scopeStore.getStore(); sc0.signupTouched = new Set(); sc0.signupChanges = []; sc0.flags = { tap: !!event._tap, mvok: !!event._mvok }; sc0.ev = event;
+                        // 今天借別人的卡約的（「韋伶 換卡 裕生」）：通知和卡片顯示用
+                        if (scoped.CLUB || (!scoped.SCOPE && (event.source || {}).groupId)) sc0.swaps = await kvGetJson(scoped, swapKey(taipeiToday()), null).catch(() => null); }
                     // 先認人：團主預先配好的 LINE 名字，第一次說話時自動綁定；對不到的記成「還不認得」
                     await autoBindOrRemember(pairEnv, event, scoped.SCOPE === 'group');
                     // 今天的名單有沒有被這則訊息改到（生通知、貼名單、改時間）：改到了就看有沒有卡在別團也排了
@@ -1677,14 +1679,14 @@ async function handleLineWebhook(request, env, ctx) {
 // 做完之後 auditFlush() 比對前後，整理成「誰、幾點、做了什麼」送進 Durable Object Monitor。
 // 不記訊息內容；不認得的人私訊（dm: 開頭的 key）不看。這一段任何地方出錯都只是少一筆紀錄，不影響原本的功能。
 const auditStore = new AsyncLocalStorage();
-const AUDIT_KEY_RE = /^(?:g:([^:]+):)?(line_signup:|line_signup_journal:|line_notice:|line_pretime:|line_nogame:|line_clear_undo$|ban_records$|line_extra_players$|roster$)/;
+const AUDIT_KEY_RE = /^(?:g:([^:]+):)?(line_swap:|line_signup:|line_signup_journal:|line_notice:|line_pretime:|line_nogame:|line_clear_undo$|ban_records$|line_extra_players$|roster$)/;
 function newAudit(event) {
     return { event, at: Date.now(), gid: null, act: null, kv: { r: 0, w: 0, d: 0, l: 0 }, first: new Map(), last: new Map(), meta: new Map(), ops: [], ai: [], err: [], admin: null, extra: [], wrote: new Set(), notices: [] };
 }
 // === 後台的「復原」 ===
 // 後台每改一次，就把動到的資料改之前、改之後的樣子放在 Monitor 10 分鐘。這些資料後來又被別人（群組、網站、後台自己）改過就不給復原，免得蓋掉。
 // 誰改過看 Monitor 記的（touch），不看 KV，因為 KV 在別的地方會慢一分鐘
-const UNDO_KEY_RE = /^(?:g:[^:]+:)?(?:line_signup:|line_notice:|line_pretime:|line_nogame:|line_ai_mem:|line_heads:|(?:ban_records|roster|group_config|line_members|line_unknown|line_ignored|line_pending_names|line_pair_manual|line_extra_players|line_ai_chats|line_stickers)$)/;
+const UNDO_KEY_RE = /^(?:g:[^:]+:)?(?:line_swap:|line_signup:|line_notice:|line_pretime:|line_nogame:|line_ai_mem:|line_heads:|(?:ban_records|roster|group_config|line_members|line_unknown|line_ignored|line_pending_names|line_pair_manual|line_extra_players|line_ai_chats|line_stickers)$)/;
 function undoKV(kv, rec) {
     const before = async k => {
         if (!UNDO_KEY_RE.test(k) || rec.before.has(k)) return;
@@ -2003,7 +2005,7 @@ async function adminGroup(raw, g) {
 // === 備份 ===
 // 要存的資料：只收認得的，以後多了新的一種會列在檔案的 unknown，不會不見也不會誤存。
 // 不存：聊天內容（line_msg、AI 最近訊息）、暫存（*_pending、清空的備份）、用量、陌生人的私訊（dm:）、球團密碼
-const BACKUP_KEY_RE = /^(?:g:[^:]+:)?(?:(?:group_config|roster|main_roster|club_info|ball_purchases|frequency_tiers|payment_status|public_account|ball_inventory|ban_records|line_members|line_names|line_pics|line_unknown|line_ignored|line_pending_names|line_pair_manual|line_who_asked|line_stickers|line_extra_players|line_eng_pending|line_ai_chats|line_main_group)$|line_ai_mem:|line_signup:|line_signup_journal:|line_notice:|line_pretime:|line_nogame:|line_heads:|club:|club_gid:)/;
+const BACKUP_KEY_RE = /^(?:g:[^:]+:)?(?:(?:group_config|roster|main_roster|club_info|ball_purchases|frequency_tiers|payment_status|public_account|ball_inventory|ban_records|line_members|line_names|line_pics|line_unknown|line_ignored|line_pending_names|line_pair_manual|line_who_asked|line_stickers|line_extra_players|line_eng_pending|line_ai_chats|line_main_group)$|line_ai_mem:|line_signup:|line_signup_journal:|line_notice:|line_pretime:|line_swap:|line_nogame:|line_heads:|club:|club_gid:)/;
 const BACKUP_SKIP_RE = /^(?:dm:|(?:g:[^:]+:)?(?:line_msg:|line_prof_seen:|line_[a-z_]+_pending(?::|$)|line_clear_|line_grab:|line_meta:|line_ai_recent:|line_ai_chime:|line_ai_usage:|line_dup_pushed:|line_elsewhere$|line_here$))/;
 async function backupKV(raw) {
     const kv = raw.BALL_KV, keys = [], unknown = [];
@@ -2376,7 +2378,7 @@ async function adminDo(raw, b, audit) {
 // 私訊：已經配對成球員的人照舊動主群組的資料（例如私訊幫自己 +1）；還不認得的人放在他自己的一份（dm:<userId>:），怎麼試都不會動到真的。
 // LINE 帳號↔球員的配對、名字、頭像、AI 開關和用量是全部共用的。
 const KV_MAIN_GROUP = 'line_main_group';
-const SCOPED_KEY_RE = /^(line_meta:|line_addp_pending:|line_resched_pending:|line_renotice_pending$|line_clear_|line_grab:|line_signup:|line_signup_journal:|line_notice:|line_pretime:|line_nogame:|line_plus_pending:|ban_records$|line_stickers$|line_extra_players$|line_eng_pending$)/;
+const SCOPED_KEY_RE = /^(line_swap:|line_meta:|line_addp_pending:|line_resched_pending:|line_renotice_pending$|line_clear_|line_grab:|line_signup:|line_signup_journal:|line_notice:|line_pretime:|line_nogame:|line_plus_pending:|ban_records$|line_stickers$|line_extra_players$|line_eng_pending$)/;
 // 預覽用：寫入只留在記憶體裡，不會真的存到 KV（不存通知、不記點）
 function dryKV(kv) {
     const mem = new Map();
@@ -2606,7 +2608,7 @@ function prefetchGroup(ra, scoped, event) {
     else if (!scoped.SCOPE && (src.groupId || src.roomId)) p = '';
     else return;
     const t = taipeiToday(), m = addDays(t, 1);
-    const keys = [KV_MEMBERS, noticeKey(t), noticeKey(m), CLEAR_PENDING_KEY, 'line_ignored', `line_signup_journal:${t}`, BAN_RECORDS_KV_KEY, noGameKey(t), pretimeKey(t)];
+    const keys = [KV_MEMBERS, noticeKey(t), noticeKey(m), CLEAR_PENDING_KEY, 'line_ignored', `line_signup_journal:${t}`, BAN_RECORDS_KV_KEY, noGameKey(t), pretimeKey(t), swapKey(t)];
     if (uid) keys.push(`line_addp_pending:${uid}`, `line_who_pending:${uid}`);
     if (scoped.CLUB) keys.push(headsKey(t));
     ra.prefetch(keys.map(k => p + k));
@@ -4156,12 +4158,13 @@ function grabUndoBox(t, day, l, need, court0, tag = grabTag(), pad = {}) {
 // 名單一人一行「CG88888　王小明　000」（韋伶 12-27「卡號姓名 末三碼超遠也對不到表頭」）：連在一起靠左，像文字通知，
 // 名字粗體；太長整行換行，末三碼不會被切掉
 function personLine(id) {
-    const [card, name, d3] = Array.isArray(id) ? id : idParts(id);
+    const w = Array.isArray(id) ? null : swapOf(id);
+    const [card, name, d3, note] = Array.isArray(id) ? id : w ? [...idParts(w.id), w.by + '打'] : idParts(id);
     const sp = (text, o = {}) => ({ type: 'span', text, ...o });
     // 字大一號（韋伶 12-27「卡號名字後三碼字好像太小可以大一點好閱讀嗎」）；scaling：跟著看的人 LINE 設定的字級放大，一人一行會換行不會切斷
-    return { type: 'text', size: 'md', scaling: true, color: '#222222', wrap: true, text: [card, name, d3].filter(Boolean).join(' '),
+    return { type: 'text', size: 'md', scaling: true, color: '#222222', wrap: true, text: [card, name, d3].filter(Boolean).join(' ') + (note ? `（${note}）` : ''),
         // 中間用半個字寬的空白（字放大後，一般手機一行還放得下卡號、名字、末三碼）
-        contents: [sp(card), ...(name ? [sp('\u2002'), sp(name, { weight: 'bold' })] : []), ...(d3 ? [sp('\u2002' + d3)] : [])] };
+        contents: [sp(card), ...(name ? [sp('\u2002'), sp(name, { weight: 'bold' })] : []), ...(d3 ? [sp('\u2002' + d3)] : []), ...(note ? [sp(`（${note}）`, { size: 'xs', color: '#8A8A8A' })] : [])] };
 }
 const grabPeople = ids => (ids || []).map(personLine);
 // 一個時段的方塊（生通知卡片和狀況卡共用）：
@@ -5856,6 +5859,10 @@ async function handleLineEventCore(env, event) {
         if (hr) return hr;
     }
 
+    // 借卡約場「韋伶 換卡 裕生」「韋伶 換回」
+    const swapReply = await maybeSwapCard(env, groupId, userId, text);
+    if (swapReply) return swapReply;
+
     // 已經排進通知的人說時間不行／要晚一點／改幾點 → 幫他重排（今天和明天都有通知時，看要改哪一天）
     const isLynnDm = !groupId && await isSuperAdmin(scope().raw || env, userId);
     let resched = null;
@@ -7496,6 +7503,54 @@ function lockGap(slots, ticks) {
     return orderedSlots(Object.keys(slots).sort()).find(t => t !== cfg().headCardSlot && slots[t] && (ticks[t] || []).length * 2 > slots[t].length) || null;
 }
 const lateNote = (late, players) => `晚來的（還沒排）：${late.map(id => shortName((players.find(x => cardOf(x.id) === cardOf(id)) || {}).label || id)).join('、')}；${cfg().bookingTime} 後的 +1 不插進排好的時段，${late.length >= 2 ? '湊滿兩位可以再約一場' : '再一位就可以再約一場'}`;
+const SWAP_STRICT_RE = /^(.{1,12}?)\s*換卡\s*(.{1,12}?)\s*(確定)?$/;
+const SWAP_BACK_RE = /^(?:(.{1,12}?)\s*換回(?:來|自己的卡)?|取消換卡\s*(.{1,12}))$/;
+async function maybeSwapCard(env, groupId, userId, raw) {
+    const text = String(raw || '').normalize('NFKC').replace(new RegExp('@' + BOT_NAME + '\\s*', 'g'), '').trim();
+    const m = text.match(SWAP_STRICT_RE), b = !m && text.match(SWAP_BACK_RE);
+    if (!m && !b) return null;
+    if (!groupId) return '「換卡」請到群組打，私訊這裡不會改到名單喔 🙈';
+    const today = taipeiToday();
+    const { players } = await loadSiteData();
+    const one = nm => { const r = findPlayersByName(String(nm).trim(), players).matches; return r.length === 1 ? r[0] : r.length ? 'many' : null; };
+    const aName = (m ? m[1] : (b[1] || b[2])).trim();
+    const a = one(aName);
+    if (a === 'many') return `「${aName}」名單上有好幾位，請打全名`;
+    if (!a) return m && /^[\u4e00-\u9fffA-Za-z][\u4e00-\u9fffA-Za-z0-9 ]{1,11}$/.test(aName) && one(m[2].trim()) ? `名單上找不到「${aName}」` : null; // 「我換回來了」這種聊天不出聲
+    const notice = await kvGetJson(env, noticeKey(today), null);
+    if (!notice) return '今天還沒生通知，生通知之後再打「' + shortName(a.label) + ' 換卡 名字」';
+    const where = Object.keys(notice.slots || {}).find(t => notice.slots[t].some(id => cardOf(id) === cardOf(a.id))) || ((notice.head || []).some(id => cardOf(id) === cardOf(a.id)) ? cfg().headCardSlot : null);
+    const swaps = (await kvGetJson(env, swapKey(today), null)) || {};
+    const sa = shortName(a.label);
+    if (b || (m && one(m[2]) && one(m[2]).id === a.id)) {
+        const cur = swaps[cardOf(a.id)];
+        if (!cur) return `${sa}今天本來就是用自己的卡`;
+        delete swaps[cardOf(a.id)];
+        await kvPutJson(env, swapKey(today), swaps, { expirationTtl: 3 * 86400 });
+        refreshSwaps(swaps);
+        return `好，${sa}${where ? ' ' + where : ''} 換回自己的卡：${showId(a.id)}`;
+    }
+    if (!where) return `${sa}今天沒有排在名單上，排進去之後再換卡`;
+    const bName = m[2].trim();
+    const bp = one(bName);
+    if (bp === 'many') return `「${bName}」名單上有好幾位，請打全名`;
+    if (!bp) return [...bName].length >= 2 && !/[了啦喔嗎吧呢]$/.test(bName) ? `名單上找不到「${bName}」，要借的卡要先在名單上（加入球員 卡號 全名 名字 末三碼）` : null;
+    const sb = shortName(bp.label);
+    // 這張卡今天已經在用（自己排了、或已經借給別人）：先提醒，不直接換
+    if (!m[3]) {
+        const used = Object.keys(notice.slots || {}).find(t => notice.slots[t].some(id => cardOf(id) === cardOf(bp.id)));
+        const lent = Object.entries(swaps).find(([c, x]) => c !== cardOf(a.id) && cardOf(x.id) === cardOf(bp.id));
+        const bans = await kvGetJson(env, BAN_RECORDS_KV_KEY, []);
+        const ban = bans.find(r => cardOf(r.playerId) === cardOf(bp.id) && r.banDate <= today && r.availDate > today);
+        const why = used ? `${sb}的卡今天已經排在 ${used}` : lent ? `${sb}的卡今天已經借給${lent[1].by}了` : ban ? `${sb}的卡禁用中（${fmtMD(ban.availDate)}起才能用）` : '';
+        if (why) return `${why}，同一張卡一天只能約一次。真的要換就打「${sa} 換卡 ${sb} 確定」`;
+    }
+    swaps[cardOf(a.id)] = { id: bp.id, by: sa, at: Date.now() };
+    await kvPutJson(env, swapKey(today), swaps, { expirationTtl: 3 * 86400 });
+    refreshSwaps(swaps);
+    return [`好，${sa}今天 ${where} 先用${sb}的卡約：`, `${showId(bp.id)}（${sa}打）`, `來打的還是${sa}，${sb}不算 +1、不記點。打錯了打「${sa} 換回」`, lockTail()].join('\n');
+}
+function refreshSwaps(swaps) { const sc = scopeStore.getStore(); if (sc) sc.swaps = swaps; }
 const lockTail = () => cfg().grabTick === true ? '最新名單打「搶場狀況」' : '要看整張名單打「生通知」';
 // 鎖住後一個時段一行：「19:30 小風（缺一位，✅ B）」「19:30 沒有人了（✅ B，記得跟場館說）」
 function lockTickWord(l) {
@@ -7736,6 +7791,16 @@ function fixedFirst(list, playerSlots) {
 
 // 通知裡英文名的人：卡號、名字、末三碼中間空一格比較好讀（韋伶 12-27）：XJ12A34TOM123 → XJ12A34 TOM 123。
 // 只改顯示，存的 id 不變；中文名照舊
+// === 借卡約場（韋伶 12-28「那如果約到一半發現有一個人卡號到期 先用別人卡號約怎辦」）===
+// 固定寫法「韋伶 換卡 裕生」：今天那一格改顯示裕生的卡號、全名、末三碼，後面小字「韋伶打」。
+// 只換顯示：報名、時段、記點、改時間、-1、搶場打勾都還是韋伶；裕生不算 +1、不記點、不禁用（韋伶 12-28「1. 不要 2. 不要」）。
+// 只有當天：存在 line_swap:<今天>（每團分開），隔天就沒了。「韋伶 換回」或「取消換卡 韋伶」換回來
+const swapKey = d => `line_swap:${d}`;
+function swapOf(id) {
+    const sc = scopeStore.getStore();
+    if (!sc || !sc.swaps || sc.tmr) return null;
+    return sc.swaps[cardOf(id)] || null;
+}
 function showId(id) {
     const s = String(id || '');
     const m = s.match(/^([A-Za-z]{2}[0-9A-Za-z]{5})([A-Za-z][A-Za-z .'-]*?)\s*(\d{3})?$/);
@@ -7748,7 +7813,7 @@ function renderNotice(head, slots, courts = {}, late = []) {
     const fixed = cfg().slotCourts || {};
     for (const t of orderedSlots(Object.keys(all).sort())) if (all[t].length) {
         const ct = courts[t] || fixed[t];
-        notice += `\n${t}${ct ? ' ' + ct : ''}\n` + all[t].map(showId).join('\n');
+        notice += `\n${t}${ct ? ' ' + ct : ''}\n` + all[t].map(id => { const w = swapOf(id); return w ? `${showId(w.id)}（${w.by}打）` : showId(id); }).join('\n');
     }
     regNotice(notice, head, slots, courts, late);
     return notice;
@@ -7783,7 +7848,7 @@ function noticeCardData(head, slots, courts = {}, late = []) {
     const all = { ...slots };
     if (head.length) all[c.headCardSlot] = [...head, ...(slots[c.headCardSlot] || [])];
     const fixed = c.slotCourts || {};
-    const rows = orderedSlots(Object.keys(all).sort()).filter(t => all[t].length).map(t => ({ t, court: courts[t] || fixed[t] || '', people: all[t].map(idParts), ids: all[t] }));
+    const rows = orderedSlots(Object.keys(all).sort()).filter(t => all[t].length).map(t => ({ t, court: courts[t] || fixed[t] || '', people: all[t].map(id => { const w = swapOf(id); return w ? [...idParts(w.id), w.by + '打', idParts(id)[1]] : idParts(id); }), ids: all[t] }));
     const word = day === today ? '今天' : day === addDays(today, 1) ? '明天' : '';
     const phone = c.venuePhone || '';
     return { day, word, title: `${word ? word + ' ' : ''}${fmtMD(day)}搶場地名單`, lines: noticeHeader().split('\n').map(x => x.trim()).filter(x => x && x !== phone), phone, rows, late: [...(late || [])], bt: c.bookingTime, ...(day === realToday() && !scope().tmr && pastBookingTime() ? { lock: true } : {}) };
@@ -7802,8 +7867,9 @@ function noticeFlex(data, extra = [], notes = []) {
     const slotBox = (r, i) => {
         const [bg, fg] = CARD_COLORS[i % CARD_COLORS.length];
         // 沒開搶場打勾的表格卡片照舊（韋伶 12-27「沒開搶場的還可以閱讀」）；開了的一人一行（personLine）
-        const people = data.grab ? r.people.map(personLine) : r.people.map(([card, name, d3]) => ({ type: 'box', layout: 'horizontal', spacing: 'sm', contents: [
-            fixed(W.card, card, { size: 'md' }), { type: 'text', text: name || ' ', size: 'md', weight: 'bold', wrap: true, flex: 1 }, fixed(W.d3, d3 || ' ', { size: 'md', align: 'end' })] }));
+        const people = data.grab ? r.people.map(personLine) : r.people.map(([card, name, d3, note]) => ({ type: 'box', layout: 'horizontal', spacing: 'sm', contents: [
+            fixed(W.card, card, { size: 'md' }), note ? { type: 'text', text: `${name}（${note}）`, size: 'md', wrap: true, flex: 1, contents: [{ type: 'span', text: name || ' ', weight: 'bold' }, { type: 'span', text: `（${note}）`, size: 'xs', color: '#8A8A8A' }] }
+                : { type: 'text', text: name || ' ', size: 'md', weight: 'bold', wrap: true, flex: 1 }, fixed(W.d3, d3 || ' ', { size: 'md', align: 'end' })] }));
         const lone = r.people.length === 1 ? [fText(data.lock ? '還差一位' : '還差一位，想打的 +1', { size: 'xs', color: fg })] : [];
         if (!data.grab) people.push(...lone);
         const g = data.grab;
@@ -7812,7 +7878,7 @@ function noticeFlex(data, extra = [], notes = []) {
             { type: 'box', layout: 'vertical', flex: 1, spacing: 'xs', contents: people }] };
         // 搶場打勾：時段和場地按鈕同一行，下面名單；搶完了縮成一行「✅ 19:00 D　名字　取消」
         const l = g.ticks[r.t] || [], need = grabNeed(r.people.length);
-        return grabSlotBox({ t: r.t, l, need, court0: r.court, people, extra: lone, names: r.people.map(p => p[1] || p[0]), ids: r.ids, bg, fg, day: g.day, tag: g.tag, level: g.level || 0, base: g.courts || [], move: g.day === realToday() });
+        return grabSlotBox({ t: r.t, l, need, court0: r.court, people, extra: lone, names: r.people.map(p => p[4] || p[1] || p[0]), ids: r.ids, bg, fg, day: g.day, tag: g.tag, level: g.level || 0, base: g.courts || [], move: g.day === realToday() });
     };
     const body = [];
     for (const x of extra) body.push(fText(x, { size: 'xs', color: '#666666' }));
@@ -8383,7 +8449,11 @@ function parseScheduleText(text, times, players) {
         // 卡號前面不能黏著英文或數字（XJ12A34ROBERT123 裡的 ROBERT1 不是第二張卡）
         const cards = [...line.normalize('NFKC').toUpperCase().matchAll(/(?:^|[^0-9A-Z])([A-Z]{2}[0-9A-Z]{5})/g)].map(m => m[1]);
         let id = null;
-        if (cards.length === 1) {
+        // 借卡約的那一行「CK…裕生…（韋伶打）」：算韋伶，裕生不算報名（換卡照舊留著）
+        const lent = line.match(/[（(]\s*([^（）()]{1,12}?)\s*打\s*[）)]\s*$/);
+        const lentP = lent && findPlayersByName(lent[1].trim(), players, null).matches;
+        if (lentP && lentP.length === 1) id = lentP[0].id;
+        else if (cards.length === 1) {
             const p = players.find(x => cardOf(x.id) === cards[0]);
             if (p) id = p.id; else { id = cards[0]; unknown.push(line); }
         } else if (cards.length === 0 && line.length <= 12) {
