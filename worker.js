@@ -2458,7 +2458,7 @@ function dmSignupShape(event) {
     const m = event && event.message;
     if (!m || m.type !== 'text') return false;
     const t = String(m.text || '').normalize('NFKC').replace(/@可愛球經/g, '').replace(/\s+/g, '');
-    return /[+＋][1-9]|\+\+|[-－]1(?!\d)/.test(t) || OPENER_RE.test(t) || NATURAL_PLUS_RE.test(t) || NATURAL_MINUS_RE.test(t);
+    return /[+＋][1-9]|\+\+|[-－]1(?!\d)/.test(t) || OPENER_RE.test(t) || NATURAL_PLUS_RE.test(t) || (NATURAL_MINUS_RE.test(t) && !NOT_OK_ONLY_RE.test(t) && !NOT_OK_CHAT_RE.test(t));
 }
 const DM_NO_SIGNUP_TEXT = '私訊這裡報名、取消都不會算喔 🙈 請到你們球團的 LINE 群組打，大家才看得到～';
 // 丹尼斯球友私訊打不成團、記點、改時間：不改丹尼斯的資料，請他到群組打（韋伶 12-28「那些也改」）
@@ -3023,6 +3023,34 @@ const SELF_MINUS_FILLER_RE = /^(我|今天|今晚|晚上|也|先|可能|應該|�
 // 看報名名單：報名名單、打球名單、名單、今天名單、誰報名、誰要打、誰+1
 // 「我今天不打了」「我先不去了」「今天請假」：自己取消（只有已經報名的人才會被取消）
 const NATURAL_MINUS_RE = /^(我)?(今天|今晚|晚上)?(先|還是)?(不打|不去|不來|不行|不能打|不能去|沒辦法打|沒辦法去|請假)(了|啦|喔|囉)?[,，]?(抱歉|sorry|不好意思|歹勢)?[!！~～。]*$/i;
+// 只打「我不行」：不直接取消（韋伶 12-28「我不行 不要反應或是問他是要減一嗎」）。那天有報名才問一句、附「對，取消」，
+// 群組裡只有本人按才算，本人接著打「對」或「-1」也算；沒回就不動、不追問。「我不行了」「我不行啦」這種口氣當聊天不出聲
+const NOT_OK_ONLY_RE = /^(我)?(今天|今晚|晚上)?(先|還是)?不行[,，]?(抱歉|sorry|不好意思|歹勢)?[!！~～。]*$/i;
+const NOT_OK_CHAT_RE = /^(我)?(今天|今晚|晚上)?(先|還是)?不行(了|啦|喔|囉)/;
+const MINUS_ASK_MS = 10 * 60 * 1000;
+const MINUS_YES_RE = /^(對|對啊|對阿|對的|對呀|是|是的|是啊|嗯|嗯嗯|沒錯|對取消|對,取消|對，取消)[!！~～。]*$/;
+async function askMinus(env, event, userId, groupId, day) {
+    const today = taipeiToday(), d = day || today, tmr = d !== today;
+    if (!(await userSignedOn(env, userId, d))) return null; // 沒報名：當聊天
+    await chatMetaSet(env, event, `minusask:${userId}`, { day: d, asked: today }, MINUS_ASK_MS).catch(() => {});
+    const who = (await tapName(env, userId, groupId || '')) || '你';
+    const q = `${who}是要取消${tmr ? '明天' : '今天'}的報名嗎？要取消就點「對，取消」或打「-1」${groupId && who !== '你' ? `（只有${who}按才算）` : ''}`;
+    const said = tmr ? '明天-1' : '今天-1';
+    return regQuick(q, [['對，取消', said, ...(groupId ? [`minus|${userId}|${tmr ? 'tmr' : 'today'}|${today}`] : [])]]);
+}
+// 「對，取消」按鈕：別人按的、前一天的
+async function minusAskPostback(env, event) {
+    const p = String((event.postback || {}).data || '').split('|');
+    const src = event.source || {}, uid = src.userId || '', gid = src.groupId || src.roomId || '';
+    const owner = p[1] || '';
+    if (owner && owner !== uid) {
+        if (gid && uid && await helpTapRepeat(env, event, `minus|${owner}`, 10 * 60 * 1000)) return null;
+        const who = gid ? await tapName(env, uid, gid) : '';
+        const asked = gid ? await tapName(env, owner, gid) : '';
+        return `${who ? who + '，' : ''}這是問${asked || '別人'}的，你點了不算；要取消自己的打「-1」`;
+    }
+    return '這個按鈕過期了，要取消就打「-1」';
+}
 // 「算我一個」「加我」「我要打」「我也要打」：自己報名
 const NATURAL_PLUS_RE = /^(那)?(也)?(算我(一個|一份)?|加我(一個)?|\+我|我(也)?((要|會|可以)(打|去|來)|打)(球)?)(～|~|!|！|喔|啦|吧)*$/;
 // 「晚到+1」「7點後+1」「晚點+1」「下班+1」：+1 前面講的是時間，不是人名
@@ -3637,6 +3665,15 @@ function helpTapRewrite(event) {
         if (!owner || owner !== ((event.source || {}).userId || '') || day !== taipeiToday() || !/^\d{2}:\d{2}$/.test(t || '')) return false;
         event.type = 'message';
         event.message = { type: 'text', id: `tap${event.timestamp || Date.now()}`, text: `${which === 'tmr' ? '明天改' : '改'} ${t}` };
+        delete event.postback;
+        return true;
+    }
+    // 「是要取消今天的報名嗎？」的「對，取消」：本人、當天按的＝自己打「今天-1」
+    if (p[0] === 'minus') {
+        const [, owner, which, day] = p;
+        if (!owner || owner !== ((event.source || {}).userId || '') || day !== taipeiToday()) return false;
+        event.type = 'message';
+        event.message = { type: 'text', id: `tap${event.timestamp || Date.now()}`, text: which === 'tmr' ? '明天-1' : '今天-1' };
         delete event.postback;
         return true;
     }
@@ -4277,6 +4314,7 @@ async function grabShow(env, event, out, notices) {
 
 async function handleLineEvent(env, event) {
     if (event && event.type === 'postback' && /^help\|/.test(String((event.postback || {}).data || ''))) return await helpPostback(env, event); // 功能卡片上點的
+    if (event && event.type === 'postback' && /^minus\|/.test(String((event.postback || {}).data || ''))) return await minusAskPostback(env, event); // 「對，取消」別人按的、過期的
     if (event && event.type === 'postback' && /^who\|/.test(String((event.postback || {}).data || ''))) return await whoPostback(env, event); // 「你是誰」卡片上點了名字
     if (event && event.type === 'postback' && /^tools\|/.test(String((event.postback || {}).data || ''))) return dmChoice() ? await dmToolsPostback(env, event) : null; // 私訊選了哪一團的網站工具
     if (event && event.type === 'postback') return await grabPostback(env, event); // 卡片上的「搶到了」
@@ -5326,6 +5364,8 @@ function aiIntentBlocked(msg, text, intent) {
     if (act === 'move') return !/\d/.test(normalizeClock(String(text || ''))) && !/[一二三四五六七八九十兩]+\s*點/.test(String(text || ''));
     if (!['plus', 'minus', 'proxy_plus', 'proxy_minus'].includes(act)) return false;
     const t = String(text || '');
+    // 「我不行」「我不行了」：規則已經問過或當聊天，AI 不能自己當成 -1
+    { const c = t.normalize('NFKC').replace(/@\S+/g, '').replace(/\s+/g, ''); if (NOT_OK_ONLY_RE.test(c) || NOT_OK_CHAT_RE.test(c)) return true; }
     const others = mentionsOthers(msg) || /@(?!可愛球經)\S/.test(t);
     const rest = t.replace(/@\S+/g, ' ');
     if (AI_NOT_SIGNUP_RE.test(t) && !AI_SIGNUP_WORD_RE.test(rest)) return true; // 叫人來聊天、看訊息
@@ -5643,6 +5683,19 @@ async function handleLineEventCore(env, event) {
     }
 
     if (!userId) return null;
+    // 剛問過「是要取消今天的報名嗎？」：本人下一句打「對」就取消；打了別的就不算了（之後的「對」不會誤取消）
+    {
+        const k = `minusask:${userId}`, pend = await chatMetaGet(env, event, k).catch(() => null);
+        if (pend) {
+            await chatMetaSet(env, event, k, null, 1).catch(() => {});
+            if (MINUS_YES_RE.test(compact) && pend.asked === taipeiToday()) {
+                const d = pend.day === taipeiToday() ? null : pend.day;
+                if (d && d !== addDays(taipeiToday(), 1)) return null;
+                const n = await removeSignup(env, userId, d);
+                return n ? await minusConfirm(env, n, await nameOfUser(env, userId, groupId), d) : null;
+            }
+        }
+    }
     // 剛剛喊 +2、+3 的人，下一則打的名字就是要幫報名的人
     if (!/[+-]/.test(compact)) {
         const plusReply = await handlePlusNames(env, userId, groupId, msg.id, text, compact);
@@ -5676,6 +5729,10 @@ async function handleLineEventCore(env, event) {
         return await minusConfirm(env, n, await nameOfUser(env, userId, groupId), day);
     }
     // 「我今天不打了」「我不去了」「今天請假」：有報名才幫他取消，沒報名就當聊天不回
+    // 只打「我不行」：問一句要不要取消；「我不行了」「我不行啦」不出聲
+    if (NOT_OK_CHAT_RE.test(sc)) return null;
+    // 只回一句「不行」多半是在回別人的話：不出聲
+    if (NOT_OK_ONLY_RE.test(sc)) return /^(我|今天|今晚|晚上)/.test(sc) ? await askMinus(env, event, userId, groupId, day) : null;
     if (NATURAL_MINUS_RE.test(sc)) {
         if (askDay) {
             const [t, m] = [await userSignedOn(env, userId, taipeiToday()), await userSignedOn(env, userId, tmrDay)];
