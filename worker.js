@@ -177,6 +177,8 @@ function normalizeGroupConfig(raw, base) {
 const scopeStore = new AsyncLocalStorage();
 const MAIN_SCOPE = { cfg: normalizeGroupConfig(null, DEFAULT_GROUP_CONFIG), club: null, roster: null, extras: null, raw: null };
 function scope() { return scopeStore.getStore() || MAIN_SCOPE; }
+// 會自動配、問「你是誰」的地方：球團，和丹尼斯（韋伶 12-28「怎麼沒給他選…改名的要怎辦」）
+const pairScope = () => !!(scope().club || scope().mainGroup);
 function cfg() { return scope().cfg; }
 function inScope(s, fn) { return scopeStore.run(s, fn); }
 
@@ -199,7 +201,8 @@ async function buildScope(rawEnv, env) {
     if (!env.CLUB) {
         const saved = await kvGetJson(rawEnv, GROUP_CONFIG_KV_KEY, null).catch(() => null);
         // sandbox＝不認得的人私訊球經：他可能是別團的人，回覆不寫韋伶的名字
-        return { ...MAIN_SCOPE, cfg: normalizeGroupConfig(saved, DEFAULT_GROUP_CONFIG), raw: rawEnv, sandbox: env.SCOPE === 'sandbox' };
+        // mainGroup＝丹尼斯（或網站、後台這些不分群組的）；別的群組（SCOPE group）、不認得的人私訊（sandbox）都不是
+        return { ...MAIN_SCOPE, cfg: normalizeGroupConfig(saved, DEFAULT_GROUP_CONFIG), raw: rawEnv, sandbox: env.SCOPE === 'sandbox', mainGroup: !env.SCOPE };
     }
     const [saved, roster, extras] = await Promise.all([
         kvGetJson(env, GROUP_CONFIG_KV_KEY, null), kvGetJson(env, ROSTER_KV_KEY, []), kvGetJson(env, KV_EXTRA_PLAYERS, []),
@@ -5679,6 +5682,10 @@ async function bindLineUser(env, userId, card, force = false, soundRaw = null, l
     if (owner && owner !== userId) delete members[owner];
     members[userId] = { playerId: player.id, label: player.label };
     await kvPutJson(env, KV_MEMBERS, members);
+    // 這張卡之前用 LINE 名字預先配好、等人說話的（line_pending_names）：已經綁好了就清掉，免得別人之後用那個舊名字被綁成同一個人
+    const pend = await kvGetJson(env, KV_PENDING, {});
+    const stale = Object.keys(pend).filter(k => pend[k] && pend[k].card && cardOf(pend[k].card) === card);
+    if (stale.length) { for (const k of stale) delete pend[k]; await kvPutJson(env, KV_PENDING, pend); }
     await relinkTodaySignups(env, userId, player);
     const note = soundRaw ? `（「${soundRaw}」照讀音對到${fullNameOf(player)}）` : '';
     return lineName ? `已綁定：${lineName} → ${player.label}${note}` : `已綁定：${player.label}，之後你 +1 我就認得你了${note}`;
@@ -5710,17 +5717,17 @@ async function autoBindOrRemember(env, event, other = false) {
     if (hit) {
         if (hit.ignore) { ignored[userId] = true; await kvPutJson(env, KV_IGNORED, ignored); }
         else await bindLineUser(env, userId, hit.card, true);
-        delete pending[name.toLowerCase()];
-        await kvPutJson(env, KV_PENDING, pending);
+        const left = await kvGetJson(env, KV_PENDING, {}); // 綁好時 bindLineUser 已經清掉這張卡的預先配對，重讀一次再刪這一筆
+        if (left[name.toLowerCase()]) { delete left[name.toLowerCase()]; await kvPutJson(env, KV_PENDING, left); }
         const unknown = await kvGetJson(env, KV_UNKNOWN, {});
         if (unknown[userId]) { delete unknown[userId]; await kvPutJson(env, KV_UNKNOWN, unknown); }
         return;
     }
     if (!groupId || other) return; // 私訊 bot 的陌生人、別的群組的人不列（不然會記進丹尼斯）
-    // 球團：LINE 名字剛好是名單上一個人的名字或綽號就直接配（網站上手動改過的人不再自動配）
-    if (scope().club && !(await kvGetJson(env, KV_PAIR_MANUAL, {}))[userId]) {
-        const card = autoMatchName(name, await loadSitePlayers());
-        if (card && await bindAuto(env, userId, card, 'name')) return;
+    // 球團和丹尼斯：LINE 名字對得到名單上剛好一個人就直接配（網站上手動改過的人不再自動配）
+    if (pairScope() && !(await kvGetJson(env, KV_PAIR_MANUAL, {}))[userId]) {
+        const card = autoMatchName(name, await loadSitePlayers(), !scope().club);
+        if (card && !adminCardSet().has(card) && await bindAuto(env, userId, card, 'name')) return;
     }
     if (!scope().club) { // 丹尼斯：之前查到不在、現在在群組說話了
         const gone = await kvGetJson(env, KV_ELSEWHERE, {});
@@ -5759,7 +5766,8 @@ function playerNameKeys(p) {
 // strong＝可以直接配：整個名字跟名單上的名字一模一樣（以前就這樣），或拆開後某一段一模一樣，
 //   或那一段是「姓＋綽號／名」而且姓跟那位的全名一樣（「鍾老闆」＝姓鍾的「老闆」）
 // weak＝只是包含（「老闆娘」包含老闆、「湘晴&晨瑋爸爸」包含晨瑋）或有點像：不直接配，選項排前面，數字越大越前面
-function nameMatches(name, players) {
+// strict（丹尼斯自動配）：只有 LINE 名字就是全名、或裡面有三個字以上的中文全名才算 strong，其他只排前面
+function nameMatches(name, players, strict = false) {
     const strong = new Set(), weak = new Map();
     const whole = nameKey(name);
     if (whole.length < 2 || !players || !players.length) return { strong, weak };
@@ -5768,10 +5776,13 @@ function nameMatches(name, players) {
     const words = String(name || '').toLowerCase().split(/[^a-z]+/).filter(w => w.length >= 3);
     for (const p of players) {
         const card = cardOf(p.id), keys = playerNameKeys(p);
-        if (keys.includes(whole)) { strong.add(card); continue; }
         const full = nameKey(fullNameOf(p));
+        if (strict ? whole === full : keys.includes(whole)) { strong.add(card); continue; }
         const sur = /^\p{Script=Han}/u.test(full) && full.length >= 2 ? full[0] : '';
-        const hit = parts.some(pk => keys.includes(pk) || (sur && pk.length >= 3 && pk[0] === sur && keys.includes(pk.slice(1))));
+        // 「劉德謙 will」這種：LINE 名字裡有名單上的中文全名（三個字以上）也算
+        const hasFull = full.length >= 3 && /^\p{Script=Han}+$/u.test(full) && whole.includes(full);
+        if (strict) { if (hasFull && !family) strong.add(card); else { const w = keys.includes(whole) || parts.some(pk => keys.includes(pk)) ? 3 : keys.some(k => whole.includes(k)) ? 2 : 0; if (w) weak.set(card, w); } continue; }
+        const hit = hasFull || parts.some(pk => keys.includes(pk) || (sur && pk.length >= 3 && pk[0] === sur && keys.includes(pk.slice(1))));
         if (hit && !family) { strong.add(card); continue; }
         let score = hit ? 3 : 0;
         if (!score && keys.some(k => whole.includes(k))) score = 2;
@@ -5781,8 +5792,8 @@ function nameMatches(name, players) {
     }
     return { strong, weak };
 }
-function autoMatchName(name, players) {
-    const { strong } = nameMatches(name, players);
+function autoMatchName(name, players, strict = false) {
+    const { strong } = nameMatches(name, players, strict);
     return strong.size === 1 ? [...strong][0] : null;
 }
 
@@ -5805,7 +5816,7 @@ async function bindAuto(env, userId, card, how) {
 // 第一次 +1 還不認得：問一次
 async function whoAskLine(env, userId, res, bare = false) {
     // 第一次報名時名單還空著、沒問到的人，之後再 +1（已經報過）也問一次
-    if (!scope().club || !userId || !res || (res.status !== 'added' && res.status !== 'already')) return null;
+    if (!pairScope() || !userId || !res || (res.status !== 'added' && res.status !== 'already')) return null;
     if ((await kvGetJson(env, KV_MEMBERS, {}))[userId] || (await kvGetJson(env, KV_IGNORED, {}))[userId]) return null;
     if ((await kvGetJson(env, KV_PAIR_MANUAL, {}))[userId]) return null;
     const asked = await kvGetJson(env, KV_WHO_ASKED, {});
@@ -5834,10 +5845,14 @@ const WHO_ASK_MAX = 3;
 // 只放名字（不放卡號、末三碼）；只有被問的本人點才算。打字回名字照樣可以
 const WHO_CARD_MAX = 24;
 const whoTag = card => { let h = 5381; for (const c of String(card)) h = ((h * 33) ^ c.charCodeAt(0)) >>> 0; return h.toString(36); };
+// 管理員的卡（韋伶）不給別人點、不自動配：配到誰誰就變管理員
+// （球團裡配到韋伶的卡不會變管理員，所以只有丹尼斯擋）
+const adminCardSet = () => new Set([...(cfg().adminCards || []), ...(scope().club ? [] : DEFAULT_GROUP_CONFIG.adminCards)].map(c => cardOf(c)));
 async function whoFreePlayers(env) {
     const members = await kvGetJson(env, KV_MEMBERS, {});
     const bound = new Set(Object.values(members).map(m => cardOf(m.playerId)));
-    return (await loadSitePlayers()).filter(p => !p.headCard && !bound.has(cardOf(p.id)));
+    const admins = adminCardSet();
+    return (await loadSitePlayers()).filter(p => !p.headCard && !bound.has(cardOf(p.id)) && !admins.has(cardOf(p.id)));
 }
 async function whoCard(env, userId, lineName, intro = WHO_ASK_LINE, sub = '點自己的名字，我就認得你，之後 +1 會直接排進名單') {
     if (!(await loadSitePlayers()).length) return intro; // 名單還空著（+2 那邊）：照舊一句話
@@ -5877,7 +5892,7 @@ async function whoCard(env, userId, lineName, intro = WHO_ASK_LINE, sub = '點�
 // 卡片上點了（postback「who|p|被問的人|名字代號」「who|n|被問的人」）
 async function whoPostback(env, event) {
     const p = String((event.postback || {}).data || '').split('|');
-    if (p[0] !== 'who' || !scope().club) return null;
+    if (p[0] !== 'who' || !pairScope()) return null;
     const src = event.source || {}, uid = src.userId || '', gid = src.groupId || src.roomId || '';
     const [, kind, owner, tag] = p;
     if (!uid || !owner) return null;
@@ -5904,6 +5919,7 @@ async function whoPostback(env, event) {
     if (kind !== 'p') return null;
     if (!pl) return `名單上已經沒有這個名字了，直接打自己的名字就好`;
     const card = cardOf(pl.id);
+    if (adminCardSet().has(card)) return null;
     if (mine) {
         if (cardOf(mine.playerId) === card) return null;
         // 剛剛點的、10 分鐘內點錯了可以改；其他的（自己打的、網站上配的）要請人在網站上改
@@ -5934,7 +5950,7 @@ const WHO_SUFFIX_RE = /(?:就好|就可以|就行|啦|喔|哦|唷|呦|囉|喲|�
 const WHO_NOT_NAME_RE = /^(好|好的|好喔|ok|okay|謝謝|謝啦|感謝|收到|了解|知道了|嗯+|哈+|讚|對|是|沒問題|不用|晚安|早安)$/i;
 const WHO_SKIP_RE = /^(跳過|略過|先跳過|不知道|不在名單上?|沒有在名單上?|我不在名單上?|不重要|不用管我)$/;
 async function maybeWhoAnswer(env, userId, text) {
-    if (!scope().club || !userId) return null;
+    if (!pairScope() || !userId) return null;
     if (!(await env.BALL_KV.get(whoPendingKey(userId)))) return null;
     if ((await kvGetJson(env, KV_MEMBERS, {}))[userId]) { await env.BALL_KV.delete(whoPendingKey(userId)); return null; }
     const raw = String(text || '').replace(/@可愛球經/g, '').trim();
@@ -6257,7 +6273,7 @@ async function startPlusN(env, userId, groupId, msgId, n, day, via) {
     // 球團裡還不認得的人：先只問「你是誰」，配好再問另外幾位（兩個一起問，回「Joe」分不出是在說自己還是朋友）
     let who = await whoAskLine(env, userId, res, true);
     // 之前問過「你是誰」還沒回：也先等他回自己是誰，免得朋友的名字被當成他自己
-    if (!who && scope().club && userId && (await env.BALL_KV.get(whoPendingKey(userId))) && !(await kvGetJson(env, KV_MEMBERS, {}))[userId]) who = true;
+    if (!who && pairScope() && userId && (await env.BALL_KV.get(whoPendingKey(userId))) && !(await kvGetJson(env, KV_MEMBERS, {}))[userId]) who = true;
     // 這次問的「你是誰」跟著 +2 一起過期：15 分鐘後才回的名字分不出是自己還是朋友，就不當成自己（「我是 名字」隨時都可以）
     if (who) await env.BALL_KV.put(whoPendingKey(userId), '1', { expirationTtl: PLUS_PENDING_TTL });
     await env.BALL_KV.put(plusPendingKey(userId), JSON.stringify({ need, date: day || taipeiToday(), at: Date.now(), ...(who ? { waitWho: true } : {}) }), { expirationTtl: PLUS_PENDING_TTL });
@@ -8225,8 +8241,8 @@ async function autoPlaceOne(env, day, isTmr) {
     const just = new Set(changes.filter(x => x.meta && x.meta.playerId).map(x => cardOf(x.meta.playerId)));
     const ban = (cap.banned || []).filter(id => just.has(cardOf(id)));
     if (ban.length) lines.push(`${ban.map(nameOf).join('、')} 卡還在禁用中，沒排進去`);
-    // 球團：這次 +1 但還不認得是誰的（沒配到名單上的名字）先沒排；配好（點卡片上的名字或打名字）就會排進去（韋伶 12-28）
-    if (scope().club) {
+    // 球團和丹尼斯：這次 +1 但還不認得是誰的（沒配到名單上的名字）先沒排；配好（點卡片上的名字或打名字）就會排進去（韋伶 12-28）
+    if (pairScope()) {
         const unk = [...new Set(changes.filter(x => x.meta && !x.meta.playerId && !x.meta.rawName && x.meta.via !== 'proxy').map(x => x.meta.displayName).filter(Boolean))];
         if (unk.length) lines.push(`${pre}${unk.join('、')} 還不認得是誰，先沒排；說了是誰就會排進去`);
     }
