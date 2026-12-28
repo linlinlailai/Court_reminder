@@ -3347,7 +3347,8 @@ function helpMascotBox() {
     if (!HELP_MASCOT) return null;
     return { type: 'image', url: HELP_MASCOT_URL, animated: true, size: '72px', aspectRatio: '6:7', aspectMode: 'fit', flex: 0 };
 }
-// 總覽：最上面小羽球，下面每個主題一塊（點了就回那一張），最後最常用的幾件事
+// 總覽：最上面小羽球，下面每個主題一塊（點了就回那一張）。
+// 以前最後還有「最常用」幾行，跟第一塊「報名」和右邊那張重複，手機矮一點會超出畫面，拿掉了（UC 坤哥、韋伶 12-28）
 function helpOverviewBubble(pages, tools) {
     const [bg, ink] = helpTheme('overview');
     const pic = helpMascotBox();
@@ -3369,10 +3370,7 @@ function helpOverviewBubble(pages, tools) {
     };
     const body = pages.map(p => topic(p.key, p.title, p.sum, p.say));
     if (tools) body.push(topic('tools', '網站工具', '計分板、戰術板、分帳…', '工具'));
-    const common = helpMenuRows();
-    body.push(fText('最常用', { size: 'xs', weight: 'bold', color: '#8A8A8A', margin: 'lg' }));
-    for (const r of common) body.push({ ...helpRowBox(r), margin: 'none', paddingStart: '0px', paddingEnd: '0px' });
-    body.push(fText('粉紅色的字可以直接點；「點」做了就算，「先問」會再問一次', { size: 'xxs', color: '#8A8A8A', margin: 'md' }));
+    body.push(fText('往左滑的每一行都可以點：「點」做了就算，「先問」會再問一次', { size: 'xxs', color: '#8A8A8A', margin: 'md' }));
     const ask = askLine().replace(/^\n/, '');
     if (ask) body.push(fText(ask, { size: 'xxs', color: '#8A8A8A' }));
     return {
@@ -3414,9 +3412,6 @@ function bareTagFlex() {
     } };
     const text = '叫我嗎？🏸 可以直接跟我說，或打：\n+1　我要報名\n名單　看誰報名\n改 20:00　換時段\n功能　看我會什麼';
     return regHelpCard(text, flex);
-}
-function helpMenuRows() {
-    return [R('+1', '我要打', 'do'), R('-1', '不打了', 'do'), R('名單', '看誰報名', 'do'), R('生通知', '排好搶場名單', 'ask', 'notice'), R('改 20:00', '換時段', 'pick', 'today')].map(r => ({ ...r, c: localizeExamples(r.c), d: localizeExamples(r.d) }));
 }
 // 「功能」「全部功能」：一整排可以左右滑的卡片，第一張是總覽（韋伶 12-27「可不可以以後就全部功能了但第一張是總覽」「不要寫1/7 2/7會以為是日期」）
 function helpAllCard() {
