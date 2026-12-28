@@ -9056,7 +9056,7 @@ async function maybeProxyReschedule(env, text, userId = null) {
         // 「我改 20:00」「這時間我不行」是自己改，交給 maybeReschedule
         if (!rawAll || /^(我|我要|我想|我可以|那我|這時間我|這個時間我|時間|時段)$/.test(rawAll) || rawAll.length > 30) return null;
         // 名單鎖住後「19:30 沒了 改 20:30」：名字那段有時間，是在講電話，不是幫人改
-        if (/\d{1,2}[:：]\d{2}|\d{3,4}/.test(rawAll) && await lockedToday(env)) return null;
+        if (/\d{1,2}[:：]\d{2}|\d{3,4}/.test(rawAll) && pastBookingTime() && await env.BALL_KV.get(noticeKey(realToday()))) return null; // 明天那份試排也一樣不理
         parsed.push({ rawAll, timeText: m[2] || m[4], strict });
     }
     const site = await loadSiteData();
