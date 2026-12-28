@@ -4086,10 +4086,17 @@ function grabPairs(ids, l) {
     for (const p of ps) p.h = 'p' + p.k + pairHash(p.ids);
     return ps;
 }
-// 「改時間」：淡色底線小字，整個字可以按（不擠到場地按鈕）
-function mvLink(day, t, tag, pk = '', label = '改時間') {
-    return { type: 'box', layout: 'vertical', flex: 0, paddingTop: '4px', paddingBottom: '4px', action: { type: 'postback', label: `${t === 'late' ? '晚來的' : t} ${label}`.slice(0, 20), data: `mv|1|${day}|${t}|${tag}${pk ? '|' + pk : ''}` },
-        contents: [{ type: 'text', text: label, size: 'xs', color: '#8A8A8A', decoration: 'underline' }] };
+// 「改時間」按鈕（韋伶 12-28「改時間做的太小又跟按鈕太近會誤按 請幫我做一個大家易理解的地方」「我覺得要by時段做按鈕」）：
+// 每個還沒搶到場的時段一顆，放在那個時段最上面一行的右邊（左邊是時間），中間隔著名字，A/B/C/D 在最下面，兩邊離最遠。
+// 做成真的按鈕：白底深紫框、深紫字，跟桃紅的場地按鈕一眼分得出來。三人以上也只有一顆，按了再問哪幾位要搬。
+// 按了只問，選完時間、場地之前名單都不動，每一步都有「不改了」；以前卡片上的小「改時間」（同一個 mv|1）照樣能按
+const MV_LABEL = '改時間';
+const mvTypeHint = () => fText('約不到要改時間，打「名字 改 20:30」', { size: 'xs', color: '#6B2D52', margin: 'md' });
+function mvBtn(day, t, tag) {
+    // 卡片大小有上限（時段多時每個字都算），設定盡量少
+    return { type: 'box', layout: 'vertical', flex: 0, borderWidth: '2px', borderColor: '#6B2D52', cornerRadius: '8px', paddingAll: '5px', paddingStart: '12px', paddingEnd: '12px',
+        action: { type: 'postback', label: `${t} ${MV_LABEL}`, data: `mv|1|${day}|${t}|${tag}` },
+        contents: [{ type: 'text', text: MV_LABEL, size: 'sm', weight: 'bold', color: '#6B2D52' }] };
 }
 // 最下面「晚來的」（有人才有）：打電話時間過了才 +1 的人；開了搶場打勾、湊滿兩位有「約到了」
 function lateBox(late, grab, bt) {
@@ -4171,11 +4178,17 @@ const grabPeople = ids => (ids || []).map(personLine);
 // 搶完了縮成一行「✅ 19:00 D　小明、小華　取消」；還沒搶完的左邊時段、右邊名單（一人一行），最下面一排場地按鈕
 function grabSlotBox(o) {
     const { t, l, need, court0, people, names, bg, fg, day, tag, level, base, extra = [], ids = null, move = false } = o;
-    const box = { type: 'box', layout: 'vertical', backgroundColor: bg, cornerRadius: '8px', paddingAll: '6px', margin: 'sm' };
-    // 三人以上還沒搶完：兩人一行，每行自己的場地按鈕和「改時間」
-    // 卡片太大（level 1 起）就照原本一個時段一排按鈕，只留「選人改時間」
+    // 有「改時間」按鈕的（今天的卡片、還沒搶完）時段之間多隔一點，上一個時段的 A/B/C/D 不會貼到下一個的「改時間」
+    // 時段和人非常多、卡片快到上限（level 2）時不放，卡片最下面改寫一行「要改時間打…」（mvTypeHint）
+    const mv = move && l.length < need && level < 2;
+    const box = { type: 'box', layout: 'vertical', backgroundColor: bg, cornerRadius: '8px', paddingAll: '6px', margin: mv ? 'lg' : 'sm' };
+    // 時段最上面一行：左邊時間（搶到一面的寫在時間下面），右邊「改時間」
+    const topRow = left => ({ type: 'box', layout: 'horizontal', alignItems: 'flex-start', contents: [left.length === 1 ? { ...left[0], flex: 1 } : { type: 'box', layout: 'vertical', flex: 1, contents: left }, mvBtn(day, t, tag)] });
+    // 三人以上還沒搶完：兩人一行，每行自己的場地按鈕
+    // 卡片太大（level 1 起）就照原本一個時段一排按鈕
     if (ids && ids.length >= 3 && l.length < need && level === 0) {
-        const blocks = [move ? { type: 'box', layout: 'horizontal', contents: [fText(t, { size: 'md', weight: 'bold', color: fg, flex: 1 }), mvLink(day, t, tag, '', '選人改時間')] } : fText(t, { size: 'md', weight: 'bold', color: fg })];
+        const tl = fText(t, { size: 'md', weight: 'bold', color: fg });
+        const blocks = [mv ? topRow([tl]) : tl];
         for (const p of grabPairs(ids, l)) {
             const nm = p.ids.map(id => names[ids.indexOf(id)] || '');
             if (p.e) {
@@ -4185,8 +4198,7 @@ function grabSlotBox(o) {
                 continue;
             }
             const press = grabSlotPress(t, day, l, need, court0, tag, level, base, p.h);
-            blocks.push({ type: 'box', layout: 'vertical', margin: 'md', spacing: 'xs', contents: [...p.ids.map(personLine), ...(p.ids.length === 1 ? [fText('還差一位', { size: 'xs', color: fg })] : []), ...(press ? [press] : []),
-                ...(move ? [{ type: 'box', layout: 'horizontal', contents: [{ type: 'filler' }, mvLink(day, t, tag, p.h)] }] : [])] });
+            blocks.push({ type: 'box', layout: 'vertical', margin: 'md', spacing: 'xs', contents: [...p.ids.map(personLine), ...(p.ids.length === 1 ? [fText('還差一位', { size: 'xs', color: fg })] : []), ...(press ? [press] : [])] });
         }
         return { ...box, contents: blocks };
     }
@@ -4194,14 +4206,14 @@ function grabSlotBox(o) {
         fText(grabLine(t, l, need, court0), { size: 'sm', weight: 'bold', color: '#1F6E3D', flex: 0, wrap: false }),
         fText(names.join('、'), { size: 'md', scaling: true, color: '#333333', flex: 1 }), grabUndoBox(t, day, l, need, court0, tag, { paddingStart: '8px', paddingEnd: '4px' })] }] };
     const leftCol = [fText(t, { size: 'md', weight: 'bold', color: fg })];
-    const many = !!(ids && ids.length >= 3);
-    if (move && level < 2 && l.length < need && (!l.length || many)) leftCol.push(mvLink(day, t, tag, '', many ? '選人改時間' : '改時間'));
     if (l.length) {
         const cs = [...new Set(l.map((x, i) => grabEntryCourt(x, i, court0)).filter(Boolean))].join('、');
         leftCol.push(fText(`✅ ${cs || courtWord(l.length) + '面'}，還差${courtWord(need - l.length)}面`, { size: 'xxs', weight: 'bold', color: '#1F6E3D' }),
             grabUndoBox(t, day, l, need, court0, tag, { paddingEnd: '8px' }));
     }
     const press = grabSlotPress(t, day, l, need, court0, tag, level, base);
+    // 今天的卡片：時間和「改時間」一行，名單在下面，場地按鈕最下面
+    if (mv) return { ...box, contents: [topRow(leftCol), { type: 'box', layout: 'vertical', margin: 'sm', spacing: 'xs', contents: [...people, ...extra] }, ...(press ? [press] : [])] };
     return { ...box, contents: [
         { type: 'box', layout: 'horizontal', spacing: 'sm', contents: [{ type: 'box', layout: 'vertical', flex: 3, contents: leftCol },
             { type: 'box', layout: 'vertical', flex: 9, spacing: 'xs', contents: [...people, ...extra] }] },
@@ -4221,6 +4233,7 @@ function grabFlex(rows, head, day, sub = '', level = 0) {
     });
     if ((rows.late || []).length) body.push(lateBox(rows.late, { day, tag: grabTag(), level }, cfg().bookingTime));
     body.push(fText(grabFoot(rows), { size: 'sm', weight: 'bold', color: '#6B2D52', margin: 'sm' }));
+    if (level >= 2 && day === realToday() && rows.some(r => !r.done)) body.push(mvTypeHint());
     const bubble = { type: 'bubble', size: 'giga', body: { type: 'box', layout: 'vertical', paddingAll: '10px', contents: body } };
     const m = { type: 'flex', altText: (head || '搶場狀況').slice(0, 400), contents: bubble };
     return level < 2 && flexBytes(m) > CARD_MAX_BYTES ? grabFlex(rows, head, day, sub, level + 1) : m;
@@ -4320,23 +4333,24 @@ async function mvState(env, event, uid) { const st = await chatMetaGet(env, even
 const mvSave = (env, event, uid, st) => chatMetaSet(env, event, mvKey(uid), st, MV_MS).catch(() => {});
 async function mvNames(ids) { const ps = (await loadSiteData()).players; return ids.map(id => shortName((ps.find(p => cardOf(p.id) === cardOf(id)) || {}).label || String(id).slice(7).replace(/\d+$/, ''))); }
 const mvFrom = st => st.from === 'late' ? '晚來的' : st.from;
+// 每一步都有「不改了」：選完場地之前名單都不動
+const MV_NO = uid => ['不改了', '不改了', `mv|x|${uid}`];
 async function mvAskWho(uid, st, who) {
     const nm = await mvNames(st.cands), q = [];
     for (let i = 0; i < st.cands.length; i += 2) { const n = nm.slice(i, i + 2).join('、'); q.push([n, n, `mv|w|${uid}|p${i / 2}`]); }
     q.push(['全部', '全部', `mv|w|${uid}|all`], ['自己選', '自己選', `mv|w|${uid}|pick`]);
-    return regQuick(`${who}，${mvFrom(st)} 有 ${st.cands.length} 位還沒搶到場，哪幾位要搬？（只有${who}點才算）`, q.slice(0, 13));
+    return regQuick(`${who}，${mvFrom(st)} 有 ${st.cands.length} 位還沒搶到場，哪幾位要搬？（只有${who}點才算）`, [...q.slice(0, 12), MV_NO(uid)]);
 }
 async function mvAskPick(uid, st, who) {
     const nm = await mvNames(st.cands), sel = st.sel || [];
     const q = st.cands.map((id, i) => [nm[i], nm[i], `mv|n|${uid}|${i}`]).filter((x, i) => !sel.includes(st.cands[i]));
-    q.push(['好了', '好了', `mv|d|${uid}`]);
     const chosen = sel.map(id => nm[st.cands.indexOf(id)]);
-    return regQuick(chosen.length ? `已選：${chosen.join('、')}。再點別人，或按「好了」` : `${who}，點要搬的人，一次一位，選好按「好了」`, q.slice(0, 13));
+    return regQuick(chosen.length ? `已選：${chosen.join('、')}。再點別人，或按「好了」` : `${who}，點要搬的人，一次一位，選好按「好了」`, [...q.slice(0, 11), ['好了', '好了', `mv|d|${uid}`], MV_NO(uid)]);
 }
 async function mvAskTime(env, uid, st, who) {
-    const times = (await helpPickTimes(env, false)).filter(t => t !== st.from).slice(0, 12);
+    const times = (await helpPickTimes(env, false)).filter(t => t !== st.from).slice(0, 11);
     const nm = await mvNames(st.cards);
-    return regQuick(`${who}要把 ${mvFrom(st)} 的${nm.join('、')}改到幾點？點下面的時間（只有${who}點才算）`, [...times.map(t => [t, t, `mv|t|${uid}|${t}`]), ['其他時間', '其他時間', `mv|o|${uid}`]]);
+    return regQuick(`${who}要把 ${mvFrom(st)} 的${nm.join('、')}改到幾點？點下面的時間（只有${who}點才算；按錯點「不改了」）`, [...times.map(t => [t, t, `mv|t|${uid}|${t}`]), ['其他時間', '其他時間', `mv|o|${uid}`], MV_NO(uid)]);
 }
 async function mvAskCourt(env, event, uid, st, who) {
     const base = grabCourtBase();
@@ -4345,7 +4359,7 @@ async function mvAskCourt(env, event, uid, st, who) {
     const taken = new Set((ticks[st.to] || []).map(x => x.court).filter(Boolean));
     const left = base.filter(c => !taken.has(c));
     if (!left.length) return `${st.to} 的 ${base.join('、')} 都已經有人打勾了，${who}約到的是哪一面？打「${grabShort(st.to)}e」這樣（e 換成約到的那一面）`;
-    return regQuick(`${st.to} 約到哪一面？（只有${who}點才算）`, left.map(c => [c, c, `mv|c|${uid}|${c}`]));
+    return regQuick(`${st.to} 約到哪一面？（只有${who}點才算）`, [...left.slice(0, 12).map(c => [c, c, `mv|c|${uid}|${c}`]), MV_NO(uid)]);
 }
 async function mvDo(env, event, uid, st, court, who) {
     return await withPlaceLock(env, async () => {
@@ -4356,7 +4370,7 @@ async function mvDo(env, event, uid, st, court, who) {
         const fromIds = st.from === 'late' ? (notice.late || []) : (notice.slots[st.from] || []);
         const set = new Set(st.cards.map(cardOf));
         const moved = fromIds.filter(id => set.has(cardOf(id)));
-        if (moved.length !== set.size) { await chatMetaSet(env, event, mvKey(uid), null, 1).catch(() => {}); return '名單剛剛改過了，打「搶場狀況」看最新的，再按一次「改時間」'; }
+        if (moved.length !== set.size) { await chatMetaSet(env, event, mvKey(uid), null, 1).catch(() => {}); return '名單剛剛改過了，打「搶場狀況」看最新的，再按一次那個時段的「改時間」'; }
         const space = grabSpace(env, event), ticks = await grabRead(env, space, today);
         const court0 = (notice.courts || {})[st.to] || (cfg().slotCourts || {})[st.to] || '';
         const hit = court && (ticks[st.to] || []).find((x, i) => grabEntryCourt(x, i, court0) === court);
@@ -4443,8 +4457,9 @@ async function mvPostback(env, event) {
         const asked = await tapName(env, owner, gid);
         return `${who ? who + '，' : ''}這排是給${asked || '按「改時間」的人'}選的，你點了不算`;
     }
+    if (p[1] === 'x') { await chatMetaSet(env, event, mvKey(uid), null, 1).catch(() => {}); return `好，${who ? who + '這次' : ''}不改，名單沒動`; }
     const st = await mvState(env, event, uid);
-    if (!st) return '這排按鈕過期了，要改就再按一次卡片上的「改時間」';
+    if (!st) return '這排按鈕過期了，要改就再按一次那個時段的「改時間」';
     const kind = p[1], v = p[3] || '', me = who || '你';
     if (kind === 'w') {
         if (v === 'pick') { st.step = 'pick'; st.sel = []; await mvSave(env, event, uid, st); return await mvAskPick(uid, st, me); }
@@ -7887,6 +7902,7 @@ function noticeFlex(data, extra = [], notes = []) {
     body.push(...(data.grab ? [] : [head]), ...data.rows.map(slotBox));
     if (!data.rows.length) body.push(fText('還沒有人排進時段', { size: 'sm', color: '#666666' }));
     if ((data.late || []).length) body.push(lateBox(data.late, data.grab, data.bt));
+    if (data.grab && (data.grab.level || 0) >= 2 && data.grab.day === realToday()) body.push(mvTypeHint());
     const ns = notes.filter(Boolean);
     if (ns.length) body.push({ type: 'separator', color: '#EEEEEE', margin: 'md' }, ...ns.map(x => fText(x, { size: 'xs', color: '#555555' })));
     const bubble = {
