@@ -5397,7 +5397,7 @@ async function handleLineEventCore(env, event) {
     }
     if (/^(誰還沒對應|還沒對應|沒對應)$/.test(compact)) {
         if (!(await isAdmin(env, userId))) return null;
-        return (await unknownList(env)) || '大家都對應好了👍';
+        return (await unknownList(env, !!(event.source && (event.source.groupId || event.source.roomId)))) || '大家都對應好了👍';
     }
 
     // 球團：剛被問「你是誰」的人回名字
@@ -6055,14 +6055,39 @@ async function adminPairLines(env, text) {
     return out.join('\n');
 }
 
-async function unknownList(env) {
+async function unknownList(env, inGroup = false) {
     const members = await kvGetJson(env, KV_MEMBERS, {});
     const unknown = await kvGetJson(env, KV_UNKNOWN, {});
     const ignored = await kvGetJson(env, KV_IGNORED, {});
     const gone = scope().club ? {} : await kvGetJson(env, KV_ELSEWHERE, {});
-    const left = Object.keys(unknown).filter(u => !members[u] && !ignored[u] && !gone[u]).map(u => unknown[u]);
+    const uids = Object.keys(unknown).filter(u => !members[u] && !ignored[u] && !gone[u]);
+    const left = uids.map(u => unknown[u]);
     if (!left.length) return null;
-    return localizeExamples(`還不認得這幾位：${left.join('、')}\n私訊我「LINE名字=網站上的名字」就能配好，例如「${left[0]}=裕生」`);
+    // 私訊（韋伶）：照舊教她私訊配對
+    if (!inGroup) return localizeExamples(`還不認得這幾位：${left.join('、')}\n私訊我「LINE名字=網站上的名字」就能配好，例如「${left[0]}=裕生」`);
+    // 群組裡不教私訊配對（韋伶 12-28「都改」）：之後 +1 會跳出名單卡片的人，說點自己的名字就好；
+    // 不會再跳卡片的人（網站上手動改過配對、問滿三次、按過「我不在名單上」、名單上沒有還沒配的人）只列名字
+    const card = await whoCardLater(env, uids);
+    const yes = uids.filter(u => card.has(u)).map(u => unknown[u]);
+    const lines = [`還不認得這幾位：${left.join('、')}`];
+    if (yes.length) lines.push(`${yes.length === left.length ? '他們' : yes.join('、') + ' '}之後 +1 會跳出名單卡片，點自己的名字就好`);
+    return lines.join('\n');
+}
+// 這些人之後 +1 會不會拿到「你是誰」的卡片（跟 whoAskLine() 同一套規則，只看不寫）
+async function whoCardLater(env, uids) {
+    const out = new Set();
+    if (!pairScope() || !(await loadSitePlayers()).length || !(await whoFreePlayers(env)).length) return out;
+    const manual = await kvGetJson(env, KV_PAIR_MANUAL, {});
+    const asked = await kvGetJson(env, KV_WHO_ASKED, {});
+    for (const u of uids) {
+        if (manual[u]) continue;
+        const prev = asked[u];
+        if (prev === 'skip') continue;
+        const n = prev && typeof prev === 'object' ? prev.n || 1 : 0;
+        if (n >= WHO_ASK_MAX) continue;
+        out.add(u);
+    }
+    return out;
 }
 
 async function unknownNoteForAdmin(env, event) {
@@ -6072,7 +6097,7 @@ async function unknownNoteForAdmin(env, event) {
     if (!isDm && !/^(重新)?(生通知|產生通知|排名單|排通知|生名單)$/.test(t) && !LIST_SIGNUPS_RE.test(t) && !TOMORROW_LIST_RE.test(t)) return null;
     if (/^(誰還沒對應|還沒對應|沒對應)$/.test(t)) return null; // 已經回過了
     if (!(await isAdmin(env, event.source.userId))) return null;
-    return await unknownList(env);
+    return await unknownList(env, !isDm);
 }
 
 // 綁定後，把今天這個人之前的報名補上名字
