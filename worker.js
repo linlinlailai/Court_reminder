@@ -4002,7 +4002,16 @@ const GRAB_KEEP_DAYS = 3;
 // 一個時段要租幾面：兩位一面（6 位三面），單數的最後一位還沒湊滿不算（跟「📣 T 有 6 位，要租三面」同一個算法）
 const grabNeed = n => Math.max(1, Math.floor(n / 2));
 // all = { 'HH:MM': [{ by, uid, court, at }] }；op = { add: 紀錄, need } 或 { del: uid }
+// 沒約到（韋伶 12-28「約不到還有一層意思是全部時段都滿了沒約到 這個又要硬選一個場地很怪」）：跟勾放同一份，
+// 鑰匙是「x:時段」，裡面一筆一筆 { by, uid, at, cards }（哪幾位沒約到）。op = { miss: 紀錄 } 或 { unmiss: true }（整個時段拿掉）
+const GRAB_MISS = t => 'x:' + t;
 function grabApply(all, t, op) {
+    if (op.miss || op.unmiss) {
+        const k = GRAB_MISS(t), cur = Array.isArray(all[k]) ? all[k] : [];
+        if (op.unmiss) { if (!cur.length) return 'none'; delete all[k]; return 'unmissed'; }
+        all[k] = [...cur, op.miss];
+        return 'missed';
+    }
     const list = Array.isArray(all[t]) ? [...all[t]] : [];
     let res;
     if (op.add) {
@@ -4059,18 +4068,27 @@ async function grabState(env, day) {
 function grabRows(s, ticks) {
     const rows = s.times.map(t => {
         const l = ticks[t] || [], need = grabNeed(s.all[t].length), cs = [...new Set(l.map((x, i) => x.court || (i ? '' : s.courts[t])).filter(Boolean))]; // 第一面沒說場地的算名單上寫的
-        return { t, l, need, done: l.length >= need, part: l.length > 0 && l.length < need, court: cs.length ? cs.join('、') : (s.courts[t] || ''), names: s.all[t].map(s.nameOf), ids: s.all[t], left: Math.max(0, need - l.length), court0: s.courts[t] || '' };
+        const mlist = ticks[GRAB_MISS(t)] || [], v = grabMissView(s.all[t], l, mlist), done = l.length >= need;
+        // 沒約到的不算在「還差」裡；整個時段都沒約到（missAll）另外寫
+        return { t, l, need, done, part: l.length > 0 && l.length < need, court: cs.length ? cs.join('、') : (s.courts[t] || ''), names: s.all[t].map(s.nameOf), ids: s.all[t],
+            left: Math.max(0, need - l.length - v.missedPairs), court0: s.courts[t] || '', mlist, miss: done ? [] : v.missed, open: done ? [] : v.open, missAll: !done && !v.open.length && v.missed.length > 0 };
     });
     rows.late = s.late || [];
     rows.lateNames = (s.late || []).map(s.nameOf);
     return rows;
 }
-const grabMissing = rows => rows.filter(r => !r.done).map(r => r.t + (r.part ? ` ${courtWord(r.left)}面` : ''));
-const grabFoot = rows => { const miss = grabMissing(rows); return miss.length ? `還差 ${miss.join('、')}，大家加油` : '全部時段都搶到了，辛苦大家 🎉'; };
+const grabMissing = rows => rows.filter(r => !r.done && !r.missAll && r.left > 0).map(r => r.t + (r.left < r.need ? ` ${courtWord(r.left)}面` : ''));
+function grabFoot(rows) {
+    const miss = grabMissing(rows), nos = rows.filter(r => r.missAll).map(r => r.t);
+    if (miss.length) return `還差 ${miss.join('、')}，大家加油` + (nos.length ? `（${nos.join('、')} 沒約到）` : '');
+    // 全部都沒約到、一個勾都沒有：只提醒，不自動標不成團
+    if (nos.length) return `${nos.join('、')} 沒約到` + (rows.some(r => r.l.length) ? '，其他時段都搶到了' : '。要取消今天的話打「今天不成團」');
+    return '全部時段都搶到了，辛苦大家 🎉';
+}
 function grabText(rows, head, hint) {
     const lines = head ? [head] : [];
     // 名單保留卡號、名字、末三碼（韋伶 12-27「下面名單保留卡號名字後三碼這樣繼續搶場的人可以繼續看著搶」）
-    for (const r of rows) lines.push(r.l.length ? grabLine(r.t, r.l, r.need, r.court0) : '⬜ ' + r.t, ...(r.ids || []).map(showId));
+    for (const r of rows) lines.push(r.missAll ? '❌ ' + r.t + ' 沒約到' : (r.l.length ? grabLine(r.t, r.l, r.need, r.court0) : '⬜ ' + r.t) + ((r.miss || []).length ? `（${r.miss.map(id => r.names[r.ids.indexOf(id)]).join('、')} 沒約到）` : ''), ...(r.ids || []).map(showId));
     if ((rows.late || []).length) lines.push('晚來的：' + (rows.lateNames || []).join('、'));
     lines.push(grabFoot(rows));
     if (hint) lines.push(hint);
@@ -4082,16 +4100,37 @@ const grabData = (on, day, t, court = '', tag = grabTag(), pk = '') => `grab|${o
 // 三人以上的時段兩人一行（韋伶 12-28「如果一個時段有四個 按了改時間 應該不能四個一起搬時間 有可能只有某兩個」）：
 // 照名單順序兩人一組；按哪一組的場地＝那兩位搶到了（記在那一面的 cards）。沒說是誰的（打「800a」、舊的勾）照順序算給還沒搶到的組
 const pairHash = ids => { let h = 7; for (const ch of ids.map(cardOf).join()) h = (h * 31 + ch.charCodeAt(0)) >>> 0; return h.toString(36).slice(0, 5); };
-function grabPairs(ids, l) {
+// mc：沒約到的卡號（Set）。沒說是誰的勾先給還沒標沒約到的那組
+function grabPairs(ids, l, mc = null) {
     const ps = [];
     for (let i = 0; i < ids.length; i += 2) ps.push({ k: ps.length, ids: ids.slice(i, i + 2), e: null });
     const key = a => a.map(cardOf).sort().join();
     const free = [];
     l.forEach((x, i) => { const c = Array.isArray(x.cards) ? key(x.cards) : ''; const p = c && ps.find(q => !q.e && key(q.ids) === c); if (p) p.e = { x, i }; else free.push({ x, i }); });
-    for (const f of free) { const p = ps.find(q => !q.e); if (p) p.e = f; }
+    const missed = q => !!(mc && mc.size && q.ids.every(id => mc.has(cardOf(id))));
+    for (const f of free) { const p = ps.find(q => !q.e && !missed(q)) || ps.find(q => !q.e); if (p) p.e = f; }
     for (const p of ps) p.h = 'p' + p.k + pairHash(p.ids);
     return ps;
 }
+// 哪幾位沒約到（有勾的那組算搶到，蓋過沒約到）、哪幾位還沒搶
+function grabMissSet(ids, mlist) {
+    const mc = new Set();
+    for (const e of mlist || []) for (const id of (Array.isArray(e.cards) ? e.cards : ids)) mc.add(cardOf(id));
+    return mc;
+}
+function grabMissView(ids, l, mlist) {
+    const mc = grabMissSet(ids, mlist), pairs = grabPairs(ids, l, mc);
+    const ticked = new Set(pairs.filter(p => p.e).flatMap(p => p.ids.map(cardOf)));
+    const missed = ids.filter(id => !ticked.has(cardOf(id)) && mc.has(cardOf(id)));
+    const open = ids.filter(id => !ticked.has(cardOf(id)) && !mc.has(cardOf(id)));
+    return { mc, pairs, missed, open, missedPairs: pairs.filter(p => !p.e && p.ids.every(id => mc.has(cardOf(id)))).length };
+}
+// 「取消」沒約到：整個時段的沒約到拿掉，改回還沒搶到
+function grabMissUndo(t, day, tag = grabTag(), pad = {}) {
+    return { type: 'box', layout: 'vertical', flex: 0, paddingTop: '4px', paddingBottom: '4px', ...pad, action: { type: 'postback', label: `取消 ${t} 沒約到`, data: `grab|u|${day}|${t}|${tag}` },
+        contents: [{ type: 'text', text: '取消', size: 'xs', color: '#8A8A8A', decoration: 'underline' }] };
+}
+const GRAB_MISS_FG = '#9B2C2C';
 // 「改時間」按鈕（韋伶 12-28「改時間做的太小又跟按鈕太近會誤按 請幫我做一個大家易理解的地方」「我覺得要by時段做按鈕」）：
 // 每個還沒搶到場的時段一顆，放在那個時段最上面一行的右邊（左邊是時間），中間隔著名字，A/B/C/D 在最下面，兩邊離最遠。
 // 做成真的按鈕：白底深紫框、深紫字，跟桃紅的場地按鈕一眼分得出來。三人以上也只有一顆，按了再問哪幾位要搬。
@@ -4185,10 +4224,11 @@ const grabPeople = ids => (ids || []).map(personLine);
 // 一個時段的方塊（生通知卡片和狀況卡共用）：
 // 搶完了縮成一行「✅ 19:00 D　小明、小華　取消」；還沒搶完的左邊時段、右邊名單（一人一行），最下面一排場地按鈕
 function grabSlotBox(o) {
-    const { t, l, need, court0, people, names, bg, fg, day, tag, level, base, extra = [], ids = null, move = false } = o;
+    const { t, l, need, court0, people, names, bg, fg, day, tag, level, base, extra = [], ids = null, move = false, miss = [] } = o;
+    const view = grabMissView(ids || [], l, miss), mset = new Set(view.missed.map(cardOf));
     // 有「改時間」按鈕的（今天的卡片、還沒搶完）時段之間多隔一點，上一個時段的 A/B/C/D 不會貼到下一個的「改時間」
     // 時段和人非常多、卡片快到上限（level 2）時不放，卡片最下面改寫一行「要改時間打…」（mvTypeHint）
-    const mv = move && l.length < need && level < 2;
+    const mv = move && l.length < need && level < 2 && (!ids || view.open.length > 0);
     const box = { type: 'box', layout: 'vertical', backgroundColor: bg, cornerRadius: '8px', paddingAll: '6px', margin: mv ? 'lg' : 'sm' };
     // 時段最上面一行：左邊時間（搶到一面的寫在時間下面），右邊「改時間」
     const topRow = left => ({ type: 'box', layout: 'horizontal', alignItems: 'flex-start', contents: [left.length === 1 ? { ...left[0], flex: 1 } : { type: 'box', layout: 'vertical', flex: 1, contents: left }, mvBtn(day, t, tag)] });
@@ -4197,7 +4237,7 @@ function grabSlotBox(o) {
     if (ids && ids.length >= 3 && l.length < need && level === 0) {
         const tl = fText(t, { size: 'md', weight: 'bold', color: fg });
         const blocks = [mv ? topRow([tl]) : tl];
-        for (const p of grabPairs(ids, l)) {
+        for (const p of view.pairs) {
             const nm = p.ids.map(id => names[ids.indexOf(id)] || '');
             if (p.e) {
                 const c = grabEntryCourt(p.e.x, p.e.i, court0);
@@ -4206,7 +4246,9 @@ function grabSlotBox(o) {
                 continue;
             }
             const press = grabSlotPress(t, day, l, need, court0, tag, level, base, p.h);
-            blocks.push({ type: 'box', layout: 'vertical', margin: 'md', spacing: 'xs', contents: [...p.ids.map(personLine), ...(p.ids.length === 1 ? [fText('還差一位', { size: 'xs', color: fg })] : []), ...(press ? [press] : [])] });
+            // 這兩位沒約到：名單留著，寫「❌ 沒約到」和「取消」；之後約到了照樣按場地蓋過去
+            const no = p.ids.every(id => mset.has(cardOf(id))) ? [{ type: 'box', layout: 'horizontal', spacing: 'sm', contents: [fText('❌ 沒約到', { size: 'sm', weight: 'bold', color: GRAB_MISS_FG, flex: 1 }), grabMissUndo(t, day, tag, { paddingStart: '8px', paddingEnd: '4px' })] }] : [];
+            blocks.push({ type: 'box', layout: 'vertical', margin: 'md', spacing: 'xs', contents: [...p.ids.map(personLine), ...(p.ids.length === 1 && !no.length ? [fText('還差一位', { size: 'xs', color: fg })] : []), ...no, ...(press ? [press] : [])] });
         }
         return { ...box, contents: blocks };
     }
@@ -4218,6 +4260,10 @@ function grabSlotBox(o) {
         const cs = [...new Set(l.map((x, i) => grabEntryCourt(x, i, court0)).filter(Boolean))].join('、');
         leftCol.push(fText(`✅ ${cs || courtWord(l.length) + '面'}，還差${courtWord(need - l.length)}面`, { size: 'xxs', weight: 'bold', color: '#1F6E3D' }),
             grabUndoBox(t, day, l, need, court0, tag, { paddingEnd: '8px' }));
+    }
+    if (view.missed.length) {
+        const all = !view.open.length;
+        leftCol.push(fText(all ? '❌ 沒約到' : `❌ ${view.missed.map(id => names[ids.indexOf(id)] || '').join('、')} 沒約到`, { size: 'xxs', weight: 'bold', color: GRAB_MISS_FG }), grabMissUndo(t, day, tag, { paddingEnd: '8px' }));
     }
     const press = grabSlotPress(t, day, l, need, court0, tag, level, base);
     // 今天的卡片：時間和「改時間」一行，名單在下面，場地按鈕最下面
@@ -4237,7 +4283,7 @@ function grabFlex(rows, head, day, sub = '', level = 0) {
     if (rows.some(r => !r.done)) body.push(fText(grabHint(rows.find(r => !r.done)), { size: 'xs', weight: 'bold', color: GRAB_BTN }));
     rows.forEach((r, i) => {
         const [bg, fg] = CARD_COLORS[i % CARD_COLORS.length];
-        body.push(grabSlotBox({ t: r.t, l: r.l, need: r.need, court0: r.court0 || '', people: grabPeople(r.ids), names: r.names, ids: r.ids, bg, fg, day, tag: grabTag(), level, base: grabCourtBase(), move: day === realToday() }));
+        body.push(grabSlotBox({ t: r.t, l: r.l, need: r.need, court0: r.court0 || '', people: grabPeople(r.ids), names: r.names, ids: r.ids, bg, fg, day, tag: grabTag(), level, base: grabCourtBase(), move: day === realToday(), miss: r.mlist || [] }));
     });
     if ((rows.late || []).length) body.push(lateBox(rows.late, { day, tag: grabTag(), level }, cfg().bookingTime));
     body.push(fText(grabFoot(rows), { size: 'sm', weight: 'bold', color: '#6B2D52', margin: 'sm' }));
@@ -4283,7 +4329,7 @@ async function grabDo(env, event, on, day, items, from) {
     // 兩人一行的按鈕：那兩位還在那個時段才算
     for (const x of ok.filter(y => y.pk)) {
         const cur = await grabRead(env, grabSpace(env, event), today);
-        const pr = grabPairs(s.all[x.t], cur[x.t] || []).find(q => q.h === x.pk);
+        const pr = grabPairs(s.all[x.t], cur[x.t] || [], grabMissSet(s.all[x.t], cur[GRAB_MISS(x.t)])).find(q => q.h === x.pk);
         if (!pr) return `${grabName(await grabWho(env, event))}按的 ${x.t} 那一行名單後來改過了，打「搶場狀況」看最新的`;
         if (on && pr.e) { const cs = s.courts[x.t] || ''; return `${grabName(await grabWho(env, event))}，${x.t} ${(await mvNames(pr.ids)).join('、')}已經搶到 ${grabEntryCourt(pr.e.x, pr.e.i, cs) || '一面'} 了 👍`; }
         x.cards = pr.ids;
@@ -4323,6 +4369,8 @@ async function grabDo(env, event, on, day, items, from) {
 }
 // 卡片上的按鈕：grab|1|日期|時段|團（1 搶到、0 取消）
 async function grabPostback(env, event) {
+    const u = String((event.postback && event.postback.data) || '').match(/^grab\|u\|(\d{4}-\d{2}-\d{2})\|(\d{2}:\d{2})\|([\w-]{1,40})$/);
+    if (u) return await grabUnmiss(env, event, u[1], u[2], u[3]);
     const m = String((event.postback && event.postback.data) || '').match(/^grab\|([01])\|(\d{4}-\d{2}-\d{2})\|(\d{2}:\d{2})\|([\w-]{1,40})(?:\|([A-Za-z-]))?(?:\|(p\d+[0-9a-z]*))?$/);
     if (!m) return null;
     const src = event.source || {};
@@ -4338,6 +4386,22 @@ async function grabPostback(env, event) {
     }
     // 按鈕＝打「730c」：第一面帶名單上的場地
     return await grabDo(env, event, m[1] === '1', m[2], [{ t: m[3], court: (m[5] || '').replace('-', '').toUpperCase(), pk: m[6] || '' }], 'button');
+}
+// 「❌ 沒約到」旁邊的「取消」：整個時段改回還沒搶到（誰按都可以，回覆寫誰按的）
+async function grabUnmiss(env, event, day, t, tag) {
+    const src = event.source || {};
+    if (!src.groupId && !src.roomId) return '私訊裡不能改，請到群組的卡片上按';
+    const w = await grabWho(env, event), wn = grabName(w);
+    if (tag !== grabTag()) return `${wn}按的是別的群組的卡片，請按這個群組自己的通知`;
+    if (cfg().grabTick !== true) return `${wn}按了，但這個群組沒有開「搶場打勾」，不會記`;
+    const today = taipeiToday();
+    if (day !== today) return `${wn}按到 ${fmtMD(day)}的卡片，請按今天的通知`;
+    const s = await grabState(env, today);
+    if (!s) return '今天還沒生通知';
+    const r = await grabEdit(env, grabSpace(env, event), today, t, { unmiss: true });
+    if (r.res === 'none') return `${wn}，${t} 本來就沒有標沒約到`;
+    grabLog(event, w, 'ungrab', t + ' 沒約到');
+    return grabReply(grabRows(s, r.all || {}), `${wn}取消了 ${t} 的「沒約到」，改回還沒搶到`, today);
 }
 // === 卡片上的「改時間」「約到了」（韋伶 12-28「14:00 打電話會發生很多事 可能球場會說19:30滿了 他自己會改約其他時間」「都照建議」）===
 // 打電話的人按那一場的「改時間」：選人（三位以上才問）→ 選時間 → 選場地，那幾位一起搬過去並打勾，別場不動。
@@ -4362,10 +4426,50 @@ async function mvAskPick(uid, st, who) {
     const chosen = sel.map(id => nm[st.cands.indexOf(id)]);
     return regQuick(chosen.length ? `已選：${chosen.join('、')}。再點別人，或按「好了」` : `${who}，點要搬的人，一次一位，選好按「好了」`, [...q.slice(0, 11), ['好了', '好了', `mv|d|${uid}`], MV_NO(uid)]);
 }
-async function mvAskTime(env, uid, st, who) {
-    const times = (await helpPickTimes(env, false)).filter(t => t !== st.from).slice(0, 11);
-    const nm = await mvNames(st.cards);
-    return regQuick(`${who}要把 ${mvFrom(st)} 的${nm.join('、')}改到幾點？點下面的時間（只有${who}點才算；按錯點「不改了」）`, [...times.map(t => [t, t, `mv|t|${uid}|${t}`]), ['其他時間', '其他時間', `mv|o|${uid}`], MV_NO(uid)]);
+// 選時間這一步也可以直接說沒約到（韋伶 12-28「約不到還有一層意思是全部時段都滿了沒約到 這個又要硬選一個場地很怪」）：
+// 「這場沒約到」只標這幾位；今天還有別的時段沒搶到時多一顆「全部都沒約到」。兩顆都不問場地。一排最多 13 顆
+async function mvAskTime(env, event, uid, st, who) {
+    const nm = await mvNames(st.cards), from = mvFrom(st), no = [];
+    if (st.from !== 'late') {
+        no.push(['這場沒約到', '這場沒約到', `mv|z|${uid}|one`]);
+        if (await mvOtherOpen(env, event, st.from)) no.push(['全部都沒約到', '全部都沒約到', `mv|z|${uid}|all`]);
+    }
+    const times = (await helpPickTimes(env, false)).filter(t => t !== st.from).slice(0, 11 - no.length);
+    const ask = no.length ? [`${who}，${from} 的${nm.join('、')}：`, '・約到別的時間 → 點時間', '・這場約不到、也不換時間 → 點「這場沒約到」',
+        ...(no.length > 1 ? ['・每個時段都滿了 → 點「全部都沒約到」'] : []), `（只有${who}點才算；按錯點「不改了」）`].join('\n')
+        : `${who}要把 ${from} 的${nm.join('、')}改到幾點？點下面的時間（只有${who}點才算；按錯點「不改了」）`;
+    return regQuick(ask, [...times.map(t => [t, t, `mv|t|${uid}|${t}`]), ['其他時間', '其他時間', `mv|o|${uid}`], ...no, MV_NO(uid)]);
+}
+// 今天除了這個時段，還有沒搶到、也還沒標沒約到的時段
+async function mvOtherOpen(env, event, from) {
+    const today = taipeiToday(), s = await grabState(env, today);
+    if (!s) return false;
+    return grabRows(s, await grabRead(env, grabSpace(env, event), today)).some(r => r.t !== from && !r.done && !r.missAll && r.open.length);
+}
+// 標沒約到：名單的人留著，不 -1、不記點；之後按場地或打「730a」就蓋過去
+async function mvMiss(env, event, uid, st, all, who) {
+    const today = taipeiToday(), s = await grabState(env, today);
+    await chatMetaSet(env, event, mvKey(uid), null, 1).catch(() => {});
+    if (!s) return '今天還沒生通知';
+    const space = grabSpace(env, event), w = await grabWho(env, event);
+    let ticks = await grabRead(env, space, today);
+    const rows = grabRows(s, ticks), marks = [];
+    if (all) { for (const r of rows) if (!r.done && !r.missAll && r.open.length) marks.push({ t: r.t, cards: r.open }); }
+    else {
+        const r = rows.find(x => x.t === st.from), set = new Set(st.cards.map(cardOf));
+        const cards = r ? r.open.filter(id => set.has(cardOf(id))) : [];
+        if (!cards.length) return `${st.from} 名單剛剛改過了，打「搶場狀況」看最新的`;
+        marks.push({ t: r.t, cards });
+    }
+    if (!marks.length) return '今天的時段都已經搶到或標沒約到了，打「搶場狀況」看最新的';
+    for (const m of marks) {
+        const r = await grabEdit(env, space, today, m.t, { miss: { by: w.by, uid: w.uid, at: Date.now(), cards: m.cards } });
+        ticks = r.all || ticks;
+        grabLog(event, w, 'grab', m.t + ' 沒約到');
+    }
+    const nm = all ? '' : (await mvNames(marks[0].cards)).join('、');
+    const head = all ? `${who || w.by}：${marks.map(m => m.t).join('、')} 都沒約到` : `${who || w.by}：${marks[0].t} ${nm} 沒約到`;
+    return grabReply(grabRows(s, ticks), head, today);
 }
 async function mvAskCourt(env, event, uid, st, who) {
     const base = grabCourtBase();
@@ -4454,7 +4558,7 @@ async function mvPostback(env, event) {
             const l = ticks[t] || [];
             if (ids.length <= 2) { if (l.length) return `${t} 已經搶到了，要搬人打「名字 改 20:30」`; cands = [...ids]; }
             else {
-                const ps = grabPairs(ids, l);
+                const ps = grabPairs(ids, l, grabMissSet(ids, ticks[GRAB_MISS(t)]));
                 if (pk) {
                     const pr = ps.find(q => q.h === pk);
                     if (!pr) return `${t} 那一行名單後來改過了，打「搶場狀況」看最新的`;
@@ -4468,7 +4572,7 @@ async function mvPostback(env, event) {
         if (cands.length >= 3) { st.step = 'who'; await mvSave(env, event, uid, st); return await mvAskWho(uid, st, who || '你'); }
         st.cards = cands; st.step = 'time';
         await mvSave(env, event, uid, st);
-        return await mvAskTime(env, uid, st, who || '你');
+        return await mvAskTime(env, event, uid, st, who || '你');
     }
     // 後面每一步：只有按「約不到」的那個人點才算
     const owner = p[2] || '';
@@ -4486,7 +4590,7 @@ async function mvPostback(env, event) {
         st.cards = v === 'all' ? st.cands : st.cands.slice(Number(v.slice(1)) * 2, Number(v.slice(1)) * 2 + 2);
         if (!st.cards.length) return null;
         st.step = 'time'; await mvSave(env, event, uid, st);
-        return await mvAskTime(env, uid, st, me);
+        return await mvAskTime(env, event, uid, st, me);
     }
     if (kind === 'n') {
         const id = st.cands[Number(v)];
@@ -4498,9 +4602,10 @@ async function mvPostback(env, event) {
     if (kind === 'd') {
         if (!(st.sel || []).length) return '還沒選人，點名字再按「好了」';
         st.cards = st.sel; st.step = 'time'; await mvSave(env, event, uid, st);
-        return await mvAskTime(env, uid, st, me);
+        return await mvAskTime(env, event, uid, st, me);
     }
     if (kind === 'o') { st.step = 'typed'; await mvSave(env, event, uid, st); return `${me}直接打「830b」這樣：約到幾點、哪一面（10 分鐘內${me}打的才算）`; }
+    if (kind === 'z' && st.cards && st.from !== 'late') return await mvMiss(env, event, uid, st, v === 'all', me);
     if (kind === 't' && /^\d{2}:\d{2}$/.test(v)) { st.to = v; st.step = 'court'; await mvSave(env, event, uid, st); return await mvAskCourt(env, event, uid, st, me); }
     if (kind === 'c' && st.to) return await mvDo(env, event, uid, st, /^[A-Z]$/.test(v) ? v : '', me);
     return null;
@@ -7914,7 +8019,7 @@ function noticeFlex(data, extra = [], notes = []) {
             { type: 'box', layout: 'vertical', flex: 1, spacing: 'xs', contents: people }] };
         // 搶場打勾：時段和場地按鈕同一行，下面名單；搶完了縮成一行「✅ 19:00 D　名字　取消」
         const l = g.ticks[r.t] || [], need = grabNeed(r.people.length);
-        return grabSlotBox({ t: r.t, l, need, court0: r.court, people, extra: lone, names: r.people.map(p => p[4] || p[1] || p[0]), ids: r.ids, bg, fg, day: g.day, tag: g.tag, level: g.level || 0, base: g.courts || [], move: g.day === realToday() });
+        return grabSlotBox({ t: r.t, l, need, court0: r.court, people, extra: lone, names: r.people.map(p => p[4] || p[1] || p[0]), ids: r.ids, bg, fg, day: g.day, tag: g.tag, level: g.level || 0, base: g.courts || [], move: g.day === realToday(), miss: g.ticks[GRAB_MISS(r.t)] || [] });
     };
     const body = [];
     for (const x of extra) body.push(fText(x, { size: 'xs', color: '#666666' }));
