@@ -3321,9 +3321,16 @@ function helpPages() {
         R('+2', '帶一位朋友，我問名字', 'do'), R('名單', '看今天誰報名', 'do'), R('明天名單', '看明天誰報名', 'do'),
     ], notes: ['晚到+1、算我一個、開團問「打球嗎」都算報名', '我今天不打了、今天請假 也算 -1'] });
     pages.push({ key: 'notice', title: '排名單', say: '排名單說明', sum: '生通知、明天的名單、不成團', rows: [
-        R('生通知', '排好搶場名單', 'ask', 'notice'), R('重新生通知', club ? '全部重排' : `全部重排（${admin}）`, 'ask', 'renotice'),
-        R('生明天通知', '先排明天的', 'ask', 'tnotice'), R('明天通知', '看明天排好的', 'do'),
-        R('重新生明天通知', club ? '明天全部重排' : `明天全部重排（${admin}）`, 'ask', 'rtnotice'),
+        ...(scope().dm ? [
+            // 私訊裡點：跟打字一樣只給預覽，不用先問
+            R('生通知', '看今天的預覽（不會存）', 'do'), R('重新生通知', '看全部重排的預覽', 'do'),
+            R('生明天通知', '看明天的預覽（不會存）', 'do'), R('明天通知', '看明天排好的', 'do'),
+            R('重新生明天通知', '看明天全部重排的預覽', 'do'),
+        ] : [
+            R('生通知', '排好搶場名單', 'ask', 'notice'), R('重新生通知', club ? '全部重排' : `全部重排（${admin}）`, 'ask', 'renotice'),
+            R('生明天通知', '先排明天的', 'ask', 'tnotice'), R('明天通知', '看明天排好的', 'do'),
+            R('重新生明天通知', club ? '明天全部重排' : `明天全部重排（${admin}）`, 'ask', 'rtnotice'),
+        ]),
         R('今天不成團', '人頭卡不記點', 'ask', 'nogame'), R('今天全部取消', '清掉一整天，會問「確定」', 'do'),
         R('復原名單', '清錯了 30 分鐘內放回去', 'do'), R('貼時段＋卡號', '照你貼的名單排'),
     ], notes: ['生過通知後有人 +1、-1，我直接排進去'] });
@@ -3652,6 +3659,11 @@ async function helpPostback(env, event) {
     if (kind === 'a') {
         const a = helpAsks()[key];
         if (!a) return null;
+        if (!gid && /^(?:re|rt|t)?notice$/.test(key)) {
+            // 私訊裡點生通知那幾行：跟打字一樣只給預覽（韋伶的私訊照她打「生通知」的預覽）
+            if (await isSuperAdmin(env, uid)) return await clubPeek(env, '丹尼斯 ' + a[0]);
+            return await dmNoticePreview(env, /tnotice$/.test(key), /^r/.test(key));
+        }
         if (!gid && key !== 'forgetall') return `要在群組裡點才算（私訊裡打「${a[0]}」只是預覽）`;
         if (!scope().club && (key === 'renotice' || key === 'rtnotice') && !(await isAdmin(env, uid))) return `只有${await adminName()}可以${a[0]}`;
         const who = (await nameOfUser(env, uid, gid)) || '你';
@@ -5410,6 +5422,11 @@ async function handleLineEventCore(env, event) {
             return await buildNotice(env, true);
         }
     }
+    // 私訊打生通知、生明天通知、重新生通知：只給預覽，不存、不排人頭卡、不記點（韋伶 12-28「要，改成預覽」）
+    if (!groupId) {
+        const dn = dmNoticeKind(compact);
+        if (dn) return await dmNoticePreview(env, dn.tmr, dn.fresh);
+    }
     // 「今天全部取消」「明天全部取消」：先問確定、清掉後 30 分鐘內可以「復原名單」
     const clearReply = await maybeClearList(env, groupId, compact);
     if (clearReply) return clearReply;
@@ -6971,6 +6988,25 @@ function tomorrowNoticeAsk(compact) {
     let m = c.match(/^(重新)?(?:生|產生|排)明天(?:的)?(?:通知|名單)$/) || c.match(/^明天(?:的)?(重新)?(?:生通知|產生通知|排名單|排通知|生名單)$/) || c.match(/^(重新)?(?:生通知|排名單|排通知|產生通知)明天(?:的)?$/);
     if (!m) return null;
     return m[1] ? 'fresh' : 'make';
+}
+// 私訊裡的生通知類：{ tmr, fresh }；「明天通知」（看存好的）不算
+function dmNoticeKind(compact) {
+    const c = String(compact || '').replace(/^(?:可愛)?(?:球經)?/, '');
+    const t = tomorrowNoticeAsk(c);
+    if (t === 'make' || t === 'fresh') return { tmr: true, fresh: t === 'fresh' };
+    if (/^(生通知|產生通知|排名單|排通知|生名單)$/.test(c)) return { tmr: false, fresh: false };
+    if (/^重新生通知$/.test(c)) return { tmr: false, fresh: true };
+    return null;
+}
+// 丹尼斯球友私訊生通知：照現在的報名排一次給他看，什麼都不存（跟韋伶私訊「團名 生通知」一樣）
+async function dmNoticePreview(env, tmr, fresh) {
+    if (scope().sandbox) return DM_NO_LIST_TEXT;
+    const { notice, notes } = await noticePreview(env, env, tmr, fresh);
+    const day = tmr ? '明天' : '今天';
+    const cmd = (fresh ? '重新' : '') + (tmr ? '生明天通知' : '生通知');
+    const head = `👀 ${day}${fresh ? '全部重排' : ''}的預覽（照現在報名${tmr ? '明天' : ''}的人排；只是給你看，沒存、沒記點，群組裡看不到）`;
+    const tail = fresh && !scope().club ? `真的要全部重排，要請${await adminName()}在群組打「${cmd}」` : `真的要排，請在群組打「${cmd}」`;
+    return [`${head}\n\n${notice}`, ...(notes ? [notes] : []), tail];
 }
 // 在「今天＝明天」的範圍裡跑：taipeiToday() 回明天，不提醒打電話改場地
 function inTomorrow(fn) {
