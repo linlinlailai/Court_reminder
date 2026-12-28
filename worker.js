@@ -2461,6 +2461,20 @@ function dmSignupShape(event) {
     return /[+＋][1-9]|\+\+|[-－]1(?!\d)/.test(t) || OPENER_RE.test(t) || NATURAL_PLUS_RE.test(t) || NATURAL_MINUS_RE.test(t);
 }
 const DM_NO_SIGNUP_TEXT = '私訊這裡報名、取消都不會算喔 🙈 請到你們球團的 LINE 群組打，大家才看得到～';
+// 丹尼斯球友私訊打不成團、記點、改時間：不改丹尼斯的資料，請他到群組打（韋伶 12-28「那些也改」）
+const DM_NO_CHANGE_TEXT = what => `私訊這裡不會改到名單喔 🙈「${what}」請到群組打，大家才看得到～`;
+// 這則是丹尼斯球友的私訊嗎（不是韋伶、不是不認得的人）
+async function memberDmOf(env, event) {
+    const src = (event && event.source) || {};
+    if (src.groupId || src.roomId || scope().sandbox || !scope().dm) return false;
+    return !(await isSuperAdmin(scope().raw || env, src.userId));
+}
+// 「記點 小明」「取消記點 小明」「禁用 小明」：會改記點的那種（單打「記點」、「禁用名單」不算）
+function dmBanWord(text) {
+    const t = String(text || '').trim().replace(/^取消禁用(?=\s*\S)/, '取消記點').replace(/^禁用(?!\s*(名單|中|的|了|嗎|[?？]|$))(?=\s*\S)/, '記點');
+    const m = t.match(/^(取消)?記點\s*\S/);
+    return m ? (m[1] ? '取消記點' : '記點') : null;
+}
 
 // === 私訊的人真的在哪些群組（韋伶 12-28「私訊球經的功能 網站竟然給丹尼斯的」）===
 // 丹尼斯和每個還在的球團都問 LINE 這個人在不在群組；LINE 回不了時才看配對、說過話的紀錄（丹尼斯另外看「LINE 說不在」的紀錄）。
@@ -3642,6 +3656,12 @@ async function helpPostback(env, event) {
     const kind = p[1], key = p[2] || '';
     // 群組裡人多（韋伶 12-28「如果群組人很多是不是別人不知道誰點了什麼球經會一直跳出」）：
     // 填字只填進點的人自己的輸入框，球經不出聲；其他會回話的，同一個人短時間內連點只回第一次
+    // 丹尼斯球友在私訊點選時間、記點、幫改、不成團：跟打字一樣，請他到群組打
+    if (!gid && await memberDmOf(env, event)) {
+        if (kind === 't' || (kind === 'f' && (key === 'anytime' || key === 'proxymove'))) return DM_NO_CHANGE_TEXT('改時間');
+        if (kind === 'f' && (key === 'ban' || key === 'unban')) return DM_NO_CHANGE_TEXT(key === 'ban' ? '記點' : '取消記點');
+        if (kind === 'a' && (key === 'nogame' || key === 'regame')) return DM_NO_CHANGE_TEXT(key === 'nogame' ? '今天不成團' : '恢復成團');
+    }
     if (kind === 'f') {
         if (gid) return null;
         const f = HELP_FILLS[key];
@@ -5467,6 +5487,11 @@ async function handleLineEventCore(env, event) {
     if (engReply) return engReply;
 
     // 記點類指令（原本的功能）
+    // 丹尼斯球友私訊記點、取消記點：照算一次但不存，真的會改的話請他到群組打
+    if (!groupId && dmBanWord(text) && await memberDmOf(env, event)) {
+        const r = await handleLineCommand({ ...env, BALL_KV: dryKV(env.BALL_KV) }, text);
+        if (r !== null) return DM_NO_CHANGE_TEXT(dmBanWord(text));
+    }
     const banReply = await handleLineCommand(env, text);
     if (banReply !== null) return banReply;
 
@@ -5493,6 +5518,7 @@ async function handleLineEventCore(env, event) {
     if (howto) return howto;
     if (THANKS_RE.test(compact) && !/^(可愛)?球經$/.test(compact)) return cuteThanks(compact);
     // 今天不成團：當天人頭卡不記點（已經記的取消）；「恢復成團」再記回去
+    if (!groupId && (RESTORE_GAME_RE.test(compact) || isNoGameMessage(compact)) && await memberDmOf(env, event)) return DM_NO_CHANGE_TEXT(RESTORE_GAME_RE.test(compact) ? '恢復成團' : '今天不成團');
     if (RESTORE_GAME_RE.test(compact)) return (await setNoGame(env, false)).reply;
     if (isNoGameMessage(compact)) return (await setNoGame(env, true)).reply;
     // 生通知：大家都可以；重新生通知（全部重排）只有團主可以
@@ -5518,7 +5544,13 @@ async function handleLineEventCore(env, event) {
 
     // 已經排進通知的人說時間不行／要晚一點／改幾點 → 幫他重排（今天和明天都有通知時，看要改哪一天）
     const isLynnDm = !groupId && await isSuperAdmin(scope().raw || env, userId);
-    const resched = isLynnDm ? null : await maybeRescheduleAnyDay(env, userId, text, event);
+    let resched = null;
+    if (!isLynnDm && !groupId && await memberDmOf(env, event)) {
+        // 丹尼斯球友私訊改時間：照算一次但不存，會改到的話請他到群組打
+        const dry = { ...env, BALL_KV: dryKV(env.BALL_KV) };
+        const r = await inScope({ ...scope(), preview: true }, () => maybeRescheduleAnyDay(dry, userId, text, event));
+        if (r) resched = DM_NO_CHANGE_TEXT('改時間');
+    } else if (!isLynnDm) resched = await maybeRescheduleAnyDay(env, userId, text, event);
     if (resched) return resched;
 
     // 團主配對：私訊 bot 打「Anders€n=冠勳」，可以一次很多行（左邊 LINE 名字，右邊網站上的名字）
