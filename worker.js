@@ -2462,6 +2462,7 @@ function dmSignupShape(event) {
 }
 const DM_NO_SIGNUP_TEXT = '私訊這裡報名、取消都不會算喔 🙈 請到你們球團的 LINE 群組打，大家才看得到～';
 // 丹尼斯球友私訊打不成團、記點、改時間：不改丹尼斯的資料，請他到群組打（韋伶 12-28「那些也改」）
+const DM_NO_PASTE_TEXT = '私訊這裡不會改到名單喔 🙈 名單請貼到群組，大家才看得到～';
 const DM_NO_CHANGE_TEXT = what => `私訊這裡不會改到名單喔 🙈「${what}」請到群組打，大家才看得到～`;
 // 這則是丹尼斯球友的私訊嗎（不是韋伶、不是不認得的人）
 async function memberDmOf(env, event) {
@@ -5499,6 +5500,8 @@ async function handleLineEventCore(env, event) {
     if (/\n/.test(text) && /\d{1,2}[:：]\d{2}/.test(text)) {
         const site = await loadSiteData();
         const parsed = site.players.length ? parseScheduleText(text, site.times.length ? site.times : cfg().times, site.players) : null;
+        // 丹尼斯球友私訊貼名單：不換掉丹尼斯的名單、不加新球員，請他貼到群組（韋伶 12-28「要，也改」）
+        if (parsed && !groupId && await memberDmOf(env, event)) return DM_NO_PASTE_TEXT;
         if (parsed && pastedListDay(text) === 'tmr') {
             // 名單最上面寫明天（網站「明天」那份複製來的）：算明天的名單，人頭卡明天打「生通知」才記點
             const e = { ...env, BALL_KV: noBanKV(env.BALL_KV) };
