@@ -4096,7 +4096,9 @@ function grabPairs(ids, l) {
 // 每個還沒搶到場的時段一顆，放在那個時段最上面一行的右邊（左邊是時間），中間隔著名字，A/B/C/D 在最下面，兩邊離最遠。
 // 做成真的按鈕：白底深紫框、深紫字，跟桃紅的場地按鈕一眼分得出來。三人以上也只有一顆，按了再問哪幾位要搬。
 // 按了只問，選完時間、場地之前名單都不動，每一步都有「不改了」；以前卡片上的小「改時間」（同一個 mv|1）照樣能按
-const MV_LABEL = '改時間';
+// 字是「約不到」（韋伶 12-28「生通知時還沒14:00但是生通知那邊出現改時間 會不會被以為是重新安排時間」「好，這樣改」）：
+// 一看就知道是打電話約不到時才按；還沒到打電話的時間（cfg().bookingTime）按了只提醒，名單、打勾都不動
+const MV_LABEL = '約不到';
 const mvTypeHint = () => fText('約不到要改時間，打「名字 改 20:30」', { size: 'xs', color: '#6B2D52', margin: 'md' });
 function mvBtn(day, t, tag) {
     // 卡片大小有上限（時段多時每個字都算），設定盡量少
@@ -4376,7 +4378,7 @@ async function mvDo(env, event, uid, st, court, who) {
         const fromIds = st.from === 'late' ? (notice.late || []) : (notice.slots[st.from] || []);
         const set = new Set(st.cards.map(cardOf));
         const moved = fromIds.filter(id => set.has(cardOf(id)));
-        if (moved.length !== set.size) { await chatMetaSet(env, event, mvKey(uid), null, 1).catch(() => {}); return '名單剛剛改過了，打「搶場狀況」看最新的，再按一次那個時段的「改時間」'; }
+        if (moved.length !== set.size) { await chatMetaSet(env, event, mvKey(uid), null, 1).catch(() => {}); return `名單剛剛改過了，打「搶場狀況」看最新的，再按一次那個時段的「${MV_LABEL}」`; }
         const space = grabSpace(env, event), ticks = await grabRead(env, space, today);
         const court0 = (notice.courts || {})[st.to] || (cfg().slotCourts || {})[st.to] || '';
         const hit = court && (ticks[st.to] || []).find((x, i) => grabEntryCourt(x, i, court0) === court);
@@ -4422,6 +4424,11 @@ async function mvPostback(env, event) {
         return '這個按鈕過期了，要改就再打一次';
     }
     if (cfg().grabTick !== true) return `${who || '有人'}按了，但這個群組沒有開「搶場打勾」，要改打「名字 改 20:30」`;
+    // 還沒到打電話約場地的時間：按這顆（新舊卡片、後面每一步都算）只提醒，名單、打勾、選到一半的都不動
+    if (p[1] !== 'x' && !pastBookingTime()) {
+        if (await helpTapRepeat(env, event, `mvearly|${uid}`, 60 * 1000)) return null;
+        return `${who ? who + '，' : ''}${cfg().bookingTime} 打電話約不到再按這顆。想先換時段，打「改 20:30」`;
+    }
     const today = taipeiToday();
     if (p[1] === '1') {
         const [, , day, t, tag, pk] = p;
@@ -4456,16 +4463,16 @@ async function mvPostback(env, event) {
         await mvSave(env, event, uid, st);
         return await mvAskTime(env, uid, st, who || '你');
     }
-    // 後面每一步：只有按「改時間」的那個人點才算
+    // 後面每一步：只有按「約不到」的那個人點才算
     const owner = p[2] || '';
     if (owner !== uid) {
         if (await helpTapRepeat(env, event, `mv|${owner}`, 10 * 60 * 1000)) return null;
         const asked = await tapName(env, owner, gid);
-        return `${who ? who + '，' : ''}這排是給${asked || '按「改時間」的人'}選的，你點了不算`;
+        return `${who ? who + '，' : ''}這排是給${asked || `按「${MV_LABEL}」的人`}選的，你點了不算`;
     }
     if (p[1] === 'x') { await chatMetaSet(env, event, mvKey(uid), null, 1).catch(() => {}); return `好，${who ? who + '這次' : ''}不改，名單沒動`; }
     const st = await mvState(env, event, uid);
-    if (!st) return '這排按鈕過期了，要改就再按一次那個時段的「改時間」';
+    if (!st) return `這排按鈕過期了，要改就再按一次那個時段的「${MV_LABEL}」`;
     const kind = p[1], v = p[3] || '', me = who || '你';
     if (kind === 'w') {
         if (v === 'pick') { st.step = 'pick'; st.sel = []; await mvSave(env, event, uid, st); return await mvAskPick(uid, st, me); }
@@ -4494,7 +4501,7 @@ async function mvPostback(env, event) {
 // 正在「改時間」的人打「830b」：照打的時間和場地搬（10 分鐘內）
 async function mvTyped(env, event, items) {
     const uid = ((event && event.source) || {}).userId || '';
-    if (!uid || items.length !== 1) return null;
+    if (!uid || items.length !== 1 || !pastBookingTime()) return null;
     const st = await mvState(env, event, uid);
     if (!st || !st.cards || !['time', 'court', 'typed'].includes(st.step)) return null;
     st.to = items[0].t;
