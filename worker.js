@@ -6082,6 +6082,14 @@ async function handleLineEventCore(env, event) {
             return r ? '📅 收到明天的名單。' + String(r).replace(/^收到新名單。/, '').replace(/今天/g, '明天') : null;
         }
         if (parsed) return await adoptSchedule(env, parsed, site.players, userId);
+        // 明明是名單（兩個以上時段、兩行以上卡號）卻有一行看不懂：說是哪一行、名單沒換，免得大家以為收了
+        if (!parsed && groupId && site.players.length && looksLikeList(text)) {
+            const why = {};
+            parseScheduleText(text, site.times.length ? site.times : cfg().times, site.players, why);
+            // 時段那行本身讀不懂（例如場地寫了五面）：整行被當成說明略過，也要說
+            if (!why.line) why.line = String(text).split(/\r?\n/).map(l => l.trim()).find(l => /^\d{1,2}[:：]\d{2}(?!\d)/.test(l) && !SLOT_HEADER_RE.test(l));
+            if (why.line) return `這份名單有一行我看不懂：「${why.line.slice(0, 30)}」，所以名單沒有換。改好再貼一次就好`;
+        }
     }
 
     if (GAME_ON_Q_RE.test(compact)) return await gameOnAnswer(env);
@@ -8692,7 +8700,12 @@ async function unbanSelfHead(env, userId) {
 // 時段後面可以寫好幾面場地（韋伶 12-29：群組貼「19:00  A   B」整份沒收）：「A B」「A、B」「AB」「A/B」「A,B」，全形也算，最多四面
 const SLOT_HEADER_RE = /^(\d{1,2})[:：](\d{2})\s*([A-Ha-hＡ-Ｈａ-ｈ](?:\s*[、,，/／&＆+＋]?\s*[A-Ha-hＡ-Ｈａ-ｈ]){0,3})?\s*$/;
 
-function parseScheduleText(text, times, players) {
+// 看起來就是名單：兩行以上「時間開頭」、兩行以上卡號
+function looksLikeList(text) {
+    const ls = String(text).split(/\r?\n/).map(l => l.trim().normalize('NFKC').toUpperCase());
+    return ls.filter(l => /^\d{1,2}[:：]\d{2}(?!\d)/.test(l)).length >= 2 && ls.filter(l => /(?:^|[^0-9A-Z])[A-Z]{2}[0-9A-Z]{5}/.test(l)).length >= 2;
+}
+function parseScheduleText(text, times, players, why = {}) {
     const lines = String(text).split(/\r?\n/).map(l => l.trim()).filter(Boolean);
     const slots = {}, courts = {}, unknown = [];
     let cur = null, headers = 0, entries = 0;
@@ -8702,7 +8715,7 @@ function parseScheduleText(text, times, players) {
             let hh = Number(h[1]);
             if (hh >= 1 && hh <= 11) hh += 12; // 7:30 → 19:30
             const t = `${String(hh).padStart(2, '0')}:${h[2]}`;
-            if (!times.includes(t) && !OPEN_SLOT_OK(t)) return null; // 設定頁沒有的整點、半點也照貼的排（韋伶 12-27）
+            if (!times.includes(t) && !OPEN_SLOT_OK(t)) { why.line = line; return null; } // 設定頁沒有的整點、半點也照貼的排（韋伶 12-27）
             cur = t; headers++;
             slots[t] = slots[t] || [];
             if (h[3]) courts[t] = courtList(h[3]).join(' ');
@@ -8723,7 +8736,7 @@ function parseScheduleText(text, times, players) {
             const { matches, bySound } = findPlayersByName(line, players, null);
             if (matches.length === 1 && !bySound) id = matches[0].id;
         }
-        if (!id) return null; // 名單中間夾一般聊天：不是名單
+        if (!id) { why.line = line; return null; } // 名單中間夾一般聊天：不是名單
         if (!slots[cur].includes(id)) slots[cur].push(id);
         entries++;
     }
