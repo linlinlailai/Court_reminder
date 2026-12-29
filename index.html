@@ -1430,7 +1430,7 @@
                 const g = grabFor(t);
                 if (!g) return;
                 if (g.miss) lines.push(`❌ ${t} 沒約到`);
-                else if (g.c && g.c.length) lines.push(`✅ ${t} ${g.c.join('、')}${g.part ? '，還差一面' : ''}${g.missSome ? '（有人沒約到）' : ''}`);
+                else if ((g.c && g.c.length) || g.n) lines.push(`✅ ${t}${g.c && g.c.length ? ' ' + g.c.join('、') : ''}${g.part ? '，還差一面' : ''}${g.missSome ? '（有人沒約到）' : ''}`); // 沒說哪一面的勾只寫時間
                 else if (g.missSome) lines.push(`❌ ${t} 有人沒約到`);
             });
             el.hidden = !lines.length;

@@ -7961,8 +7961,8 @@ async function siteGrab(env, date) {
         const out = {};
         for (const r of grabRows(st, await grabRead(env, env.CLUB ? env.CLUB.gid : 'main', date))) {
             const cs = r.l.length ? [...new Set(r.l.map((x, i) => grabEntryCourt(x, i, r.court0)).filter(Boolean))] : [];
-            if (!cs.length && !r.missAll && !(r.miss || []).length) continue;
-            out[r.t] = { c: cs, text: cs.length && cs.length >= courtList(r.court0).length ? cs.join('、') : null, done: r.done, part: r.part, miss: !!r.missAll, missSome: !r.missAll && (r.miss || []).length > 0 };
+            if (!r.l.length && !r.missAll && !(r.miss || []).length) continue; // 有勾就列，沒說哪一面（「搶到 20:00」「我搶到了」）也算
+            out[r.t] = { c: cs, n: r.l.length, text: cs.length && cs.length >= courtList(r.court0).length ? cs.join('、') : null, done: r.done, part: r.part, miss: !!r.missAll, missSome: !r.missAll && (r.miss || []).length > 0 };
         }
         return out;
     } catch (e) { return {}; }
