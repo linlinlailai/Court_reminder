@@ -74,6 +74,13 @@
         .diff-box .hint { margin-top: 8px; font-size: 13.5px; }
         .diff-box .action-buttons { margin-top: 12px; }
         .diff-box .btn { flex: 1 1 160px; }
+        .diff-box li .tag { margin-left: 4px; font-size: 12px; }
+        /* 點名字的地方也看得到：釘在畫面下面的一條，按了跳到提醒（不蓋住按鈕：小小一條、可以捲過去）*/
+        .diff-pill { position: sticky; bottom: 10px; z-index: 5; display: flex; align-items: center; gap: 6px; margin: 12px auto 0; max-width: min(92%, 420px);
+            border: 2px solid var(--butter2); background: var(--warnb); color: var(--warn); font: inherit; font-weight: 800; font-size: 15px;
+            border-radius: 22px; padding: 9px 16px; box-shadow: 0 4px 14px rgba(0,0,0,.14); cursor: pointer; text-align: left; line-height: 1.35; }
+        .diff-pill[hidden] { display: none; }
+        .diff-pill .i { flex: none; width: 18px; height: 18px; }
         h2 + .hint { margin: -6px 0 14px; }
         .card { background: var(--card); border-radius: 26px; padding: 18px 16px; margin: 14px 0; }
         .card > :last-child { margin-bottom: 0; }
@@ -587,6 +594,7 @@
                 </div>
             </section>
             <div id="successMessage" class="success-message" role="status"></div>
+            <button type="button" class="diff-pill" id="diffPill" hidden onclick="goDiff()"></button>
 
         </div>
 
@@ -1478,22 +1486,24 @@
             Object.keys(assignments).forEach(t => (assignments[t] || []).forEach(id => { if (!site[c7(id)]) site[c7(id)] = t; }));
             const findC = c => players.find(p => c7(p.id) === c);
             const rows = [];
-            let headDiff = false;
             for (const c of new Set([...Object.keys(site), ...Object.keys(want)])) {
                 if (site[c] === want[c]) continue;
                 const p = findC(c);
                 if (!p) continue;
-                if (isHead(p)) { headDiff = true; continue; }
-                rows.push({ p, from: want[c] || null, to: site[c] || null });
+                const from = want[c] || null, to = site[c] || null;
+                // 人頭卡是球經排的：只有貼的名單上、從一個時段搬到另一個時段（不是人頭卡那格）球經才會照「名字 改」搬；加、拿掉、換一張都不行
+                const head = isHead(p);
+                const can = !head || !!(n.manual && from && to && to !== AUTO_HEAD_SLOT && from !== AUTO_HEAD_SLOT);
+                rows.push({ p, from, to, head, can });
             }
             rows.sort((a, b) => String(a.to || a.from).localeCompare(String(b.to || b.from)));
-            return { rows, headDiff };
+            return { rows, headDiff: rows.some(r => !r.can) };
         }
         function diffText(rows) {
             const tmr = viewOffset !== 0;
             const minus = [], moves = [];
             rows.forEach(r => {
-                const nm = msgName(r.p);
+                const nm = r.can ? msgName(r.p) : null;
                 if (!nm) return;
                 if (r.to) moves.push(`${nm} ${tmr ? '明天改' : '改'} ${r.to}`);
                 else minus.push(`${nm}${tmr ? '明天' : ''}-1`);
@@ -1504,14 +1514,20 @@
             const box = document.getElementById('diffBox');
             if (!box) return;
             const d = groupDiff();
-            if (!d || !d.rows.length) { box.hidden = true; box.innerHTML = ''; return; }
+            const pill = document.getElementById('diffPill');
+            if (!d || !d.rows.length) { box.hidden = true; box.innerHTML = ''; if (pill) pill.hidden = true; return; }
+            if (pill) {
+                pill.innerHTML = `<svg class="i" aria-hidden="true"><use href="#i-swap"/></svg><span>${d.rows.length} 位跟群組不同，看怎麼一起換</span>`;
+                pill.hidden = diffBoxSeen;
+            }
             const esc = s => String(s).replace(/[&<>"]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
             const li = d.rows.map(r => {
                 const nm = esc(shortOf(r.p));
                 const what = !r.from ? `群組沒有，你排 ${r.to}` : !r.to ? `群組 ${r.from}，你拿掉了` : `群組 ${r.from}，你排 ${r.to}`;
-                return `<li><b>${nm}</b>：${what}${msgName(r.p) ? '' : '（跟別人同名，要自己在群組打全名）'}</li>`;
+                const tail = r.head ? '<span class="tag mid">人頭卡</span>' + (r.can ? '' : '（不會貼過去）') : msgName(r.p) ? '' : '（跟別人同名，要自己在群組打全名）';
+                return `<li><b>${nm}</b>：${what}${tail}</li>`;
             }).join('');
-            const moves = d.rows.filter(r => r.to && msgName(r.p)).length;
+            const moves = d.rows.filter(r => r.to && r.can && msgName(r.p)).length;
             const grabbed = grabOn && viewOffset === 0 && d.rows.some(r => [r.from, r.to].some(t => t && grabFor(t) && (grabFor(t).n || (grabFor(t).c || []).length)));
             const can = diffText(d.rows);
             box.innerHTML = `<h3>這份有你自己排的，跟群組的名單不一樣</h3>`
@@ -1521,9 +1537,24 @@
                 + (can ? `<button class="btn go sm" onclick="pasteDiff()"><svg class="i" aria-hidden="true"><use href="#i-chat"/></svg>貼到群組，大家一起換</button>` : '')
                 + `<button class="btn sm" onclick="revertDiff()">換回群組的</button></div>`
                 + (can ? `<p class="hint">「貼到群組」只貼這幾個人怎麼換，球經改好後切回這裡，這個提醒就會消失。${moves > 8 ? '一次最多改 8 個人，其他的請再貼一次。' : ''}${grabbed ? '已經搶到場的時段，球經會先問一句，按了「確定改」才會換。' : ''}</p>` : '')
-                + (d.headDiff ? `<p class="hint">人頭卡由球經自己排，你換的人頭卡不會貼過去。</p>` : '')
+                + (d.headDiff ? `<p class="hint">人頭卡是球經自己排的，加、拿掉或換一張人頭卡沒辦法用上面的按鈕貼過去；要讓群組也這樣排，就用下面的「分享到 LINE」把整份名單貼到群組（人頭卡會記點），或「換回群組的」。</p>` : '')
                 + `<p class="hint">下面的「複製文字」「分享到 LINE」會貼出你這整份，貼到群組的話群組的名單會整份換成你這份。</p>`;
             box.hidden = false;
+        }
+        // 提醒在畫面上看得到時，下面那條就收起來
+        let diffBoxSeen = false;
+        function watchDiffBox() {
+            const box = document.getElementById('diffBox'), sc = document.getElementById('sc');
+            if (!box || !('IntersectionObserver' in window)) return;
+            new IntersectionObserver(es => {
+                diffBoxSeen = es.some(e => e.isIntersecting);
+                const pill = document.getElementById('diffPill');
+                if (pill && box.innerHTML) pill.hidden = diffBoxSeen;
+            }, { root: sc, threshold: 0.15 }).observe(box);
+        }
+        function goDiff() {
+            const box = document.getElementById('diffBox');
+            if (box && !box.hidden) box.scrollIntoView({ behavior: 'smooth', block: 'center' });
         }
         function pasteDiff() {
             const d = groupDiff();
@@ -4696,6 +4727,30 @@
 
         drawMascot('generator');
 
+        // 網站有新版就自己換（韋伶 12-29：LINE 裡的瀏覽器會留著舊版）：打開時、從別的 App 切回來時問一次 GitHub Pages
+        // 這一頁的 Last-Modified 比手上這份新就重新載入；正在打字、開著對話框、全螢幕、在計分板或戰術板就先不換，下次切回來再問
+        function siteBusy() {
+            const a = document.activeElement;
+            if (a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) && !a.readOnly) return true;
+            if (document.body.classList.contains('fs-open')) return true;
+            if (document.querySelector('#sayOverlay.open, #askOverlay.open')) return true;
+            const tab = document.body.dataset.tab || 'generator';
+            return tab === 'scoreboard' || tab === 'tactical';
+        }
+        async function checkNewVersion() {
+            try {
+                const mine = Date.parse(document.lastModified);
+                if (!mine || !/^https?:$/.test(location.protocol)) return;
+                const res = await fetch(location.pathname, { method: 'HEAD', cache: 'no-store' });
+                const lm = Date.parse(res.headers.get('last-modified') || '');
+                if (!res.ok || !lm || lm <= mine + 2000 || siteBusy()) return;
+                const last = +sessionStorage.getItem('siteReloadAt') || 0;
+                if (Date.now() - last < 120000) return; // 一直換不成新版（快取還沒更新）就不要一直重整
+                sessionStorage.setItem('siteReloadAt', String(Date.now()));
+                location.reload();
+            } catch (e) { /* 問不到就算了 */ }
+        }
+
         // 頁面載入完成後初始化
         window.addEventListener('load', async () => {
             await loadGroupSetup();
@@ -4711,8 +4766,10 @@
             initBanBlock();
             loadExtraPlayers().finally(() => pickStartDay().then(() => renderSignups()));
             // 從別的 App 切回來：重新讀群組的報名和通知（群組改了時段、搶到場地，網站跟著換）
-            document.addEventListener('visibilitychange', () => { if (document.hidden) return; if (checkRollover()) renderSignups(); else { refreshNoGame(); renderSignups(); } });
+            document.addEventListener('visibilitychange', () => { if (document.hidden) return; if (checkRollover()) renderSignups(); else { refreshNoGame(); renderSignups(); } checkNewVersion(); });
             refreshNoGame();
+            watchDiffBox();
+            checkNewVersion();
             initFullscreen();
             // 網址帶分頁就直接打開那一頁（球經「工具」卡片的按鈕，例如 #scoreboard）；沒帶照舊停在通知產生器
             const OPEN_TABS = ['membership', 'tactical', 'scoreboard', 'splitcalc', 'publicaccount'];
