@@ -4820,6 +4820,7 @@ async function handleLineEvent(env, event) {
         const text = String(msg.text || '').trim();
         const core = await handleLineEventCore(env, event);
         if (core) return core;
+        if (handledQuiet()) return null; // 名單收下了、只是不用回話：AI 不接話
         // 「回覆」球經說的話又有內容（問題、要求、糾正、吐槽、道謝）：當成在叫球經，一定回（韋伶 12-27）
         // 不受插話的 1 分鐘、一天 20 次限制，也不佔插話次數；只有「哈哈」「好」、表情這種不用回的就安靜
         if (await quotesBot(env, event)) {
@@ -4840,6 +4841,7 @@ async function handleLineEvent(env, event) {
     if (bare) return bare;
     if (THANKS_WORDS_RE.test(stripped.replace(/\s+/g, ''))) return cuteThanks(stripped);
     const reply = stripped ? (await handleLineEventCore(env, { ...event, message: { ...msg, text: stripped, toBot: true } })) : null;
+    if (!reply && handledQuiet()) return null;
     // 只是 @ 我、或講的話我聽不懂：開了 AI 的群組讓 AI 用可愛的個性回一句；沒開就回固定的可愛句子
     return reply || (stripped ? await aiIntentOrChat(env, event, stripped, stripped) : await aiChat(env, event, '（只叫了你的名字）'))
         || (aiTimedOut() ? AI_STUCK_TEXT : null)
@@ -6078,10 +6080,13 @@ async function handleLineEventCore(env, event) {
         if (parsed && pastedListDay(text) === 'tmr') {
             // 名單最上面寫明天（網站「明天」那份複製來的）：算明天的名單，人頭卡明天打「生通知」才記點
             const e = { ...env, BALL_KV: noBanKV(env.BALL_KV) };
-            const r = await inTomorrow(() => adoptSchedule(e, parsed, site.players, userId, { banLater: true }));
-            return r ? '📅 收到明天的名單。' + String(r).replace(/^收到新名單。/, '').replace(/今天/g, '明天') : null;
+            listHandled();
+            const r = await inTomorrow(() => adoptSchedule(e, parsed, site.players, userId, { banLater: true, say: listSay(msg, groupId), tmr: true }));
+            if (!r) return null;
+            const s = String(r).replace(/今天/g, '明天');
+            return /^明天的名單換好了/.test(s) ? '📅 ' + s : '📅 收到明天的名單。' + s.replace(/^收到新名單。/, '');
         }
-        if (parsed) return await adoptSchedule(env, parsed, site.players, userId);
+        if (parsed) { listHandled(); return await adoptSchedule(env, parsed, site.players, userId, { say: listSay(msg, groupId) }); }
         // 明明是名單（兩個以上時段、兩行以上卡號）卻有一行看不懂：說是哪一行、名單沒換，免得大家以為收了
         if (!parsed && groupId && site.players.length && looksLikeList(text)) {
             const why = {};
@@ -8905,8 +8910,23 @@ async function adoptSchedule(env, parsed, players, posterId = null, opts = {}) {
         if (!missing.includes(p)) missing.push(p);
     }
     if (missing.length) notes.push(`${missing.map(p => shortName(p.label)).join('、')}有報名，但貼的名單上沒有；要排進去打「${slotHintCmd(parsed.slots, shortName(missing[0].label), today)}」`);
-    if (!notes.length) return null; // 都對得到就不回話
+    // 私訊貼的、或叫了球經貼的：說一聲換好了，附時段和名字（不列卡號），有備註就接在後面（韋伶 12-29「應該要可以吧」）
+    if (opts.say) return (opts.tmr ? '明天' : '今天') + '的名單換好了：\n' + listSummary(parsed, players).join('\n') + (notes.length ? '\n' + notes.join('\n') : '');
+    if (!notes.length) return null; // 群組裡沒叫球經、都對得到：不回話
     return '收到新名單。' + notes.join('\n');
+}
+// 貼的名單收下了：這則就算處理完，後面的 AI（聽指令、聊天、插話）都不接話（韋伶 12-29：私訊貼名單 AI 回了「沒法幫你預約場地」）
+function listHandled() { const sc = scopeStore.getStore(); if (sc && sc.flags) sc.flags.handled = true; }
+function handledQuiet() { const sc = scopeStore.getStore(); return !!(sc && sc.flags && sc.flags.handled); }
+// 要不要回「名單換好了」：私訊、或在群組叫了球經（@ 或開頭叫球經）
+const listSay = (msg, groupId) => !groupId || !!(msg && msg.toBot);
+// 「19:00（A B）韋伶、友志」：照叫號順序，只有短名字
+function listSummary(parsed, players) {
+    const nameOf = id => { const p = players.find(x => cardOf(x.id) === cardOf(id)); return p ? shortName(p.label) : cardOf(id); };
+    return orderedSlots(Object.keys(parsed.slots || {}).sort()).filter(t => (parsed.slots[t] || []).length).map(t => {
+        const ids = parsed.slots[t], c = courtList((parsed.courts || {})[t]);
+        return `${t}${c.length ? '（' + c.join(' ') + '）' : ''} ${ids.map(nameOf).join('、')}${ids.length === 1 ? '（差一位）' : ''}`;
+    });
 }
 
 // 貼的名單上有排到的人＝今天 +1（人頭卡不算，因為那是借卡、不是本人來打）。
