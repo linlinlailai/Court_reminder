@@ -2484,9 +2484,11 @@ async function memberDmOf(env, event) {
 }
 // 「記點 小明」「取消記點 小明」「禁用 小明」：會改記點的那種（單打「記點」、「禁用名單」不算）
 function dmBanWord(text) {
-    const t = String(text || '').trim().replace(/^取消禁用(?=\s*\S)/, '取消記點').replace(/^禁用(?!\s*(名單|中|的|了|嗎|[?？]|$))(?=\s*\S)/, '記點');
+    const t = banAlias(text);
     const m = t.match(/^(取消)?記點\s*\S/);
-    return m ? (m[1] ? '取消記點' : '記點') : null;
+    if (m) return m[1] ? '取消記點' : '記點';
+    const p = banNameFirstShape(t);
+    return p ? (p.cancel ? '取消記點' : '記點') : null;
 }
 
 // === 私訊的人真的在哪些群組（韋伶 12-28「私訊球經的功能 網站竟然給丹尼斯的」）===
@@ -2666,16 +2668,22 @@ async function lineReply(env, replyToken, textOrList) {
 // 回傳要回覆的文字；不是指令就回 null（bot 不出聲）。
 async function handleLineCommand(env, rawText) {
     // 「禁用 裕生」＝「記點 裕生」，「取消禁用 裕生」＝「取消記點 裕生」（單打「禁用」還是看禁用名單）
-    const text = String(rawText || '').trim()
-        .replace(/^取消禁用(?=\s*\S)/, '取消記點')
-        .replace(/^禁用(?!\s*(名單|中|的|了|嗎|[?？]|$))(?=\s*\S)/, '記點');
+    // 「設禁用 裕生」「解除禁用 裕生」也一樣（韋伶 12-29）
+    let text = banAlias(rawText);
+    // 「禁用要怎麼設」「記點怎麼用」是在問用法：交給後面的教學回答，不要當成名字去找
+    if (/(怎麼|怎樣|如何)/.test(text)) return null;
     // 別的球團：「記點說明」「禁用要幾天」是在問用法，不是要記點
     { const ch = clubHelpReply(String(rawText || '').replace(/\s+/g, '')); if (ch) return ch; }
     { const aw = adminWhoReply(String(rawText || '').replace(/\s+/g, '')); if (aw) return aw; }
     if (/^(看)?(禁用|禁用名單|禁用中|記點名單|誰被禁用|誰禁用|誰在禁用)[?？]?$/.test(text.replace(/\s+/g, ''))) return await lineListBans(env);
 
+    // 名字在前面：「富翔 設禁用 昨天」「富翔 記點」「昨天記點 富翔」（整句只有名字、動作、日期才算，韋伶 12-29）
+    if (!/^(取消)?記點/.test(text)) {
+        const nf = await banNameFirst(text);
+        if (!nf) return null;
+        text = nf;
+    }
     const cancel = /^取消記點/.test(text);
-    if (!cancel && !/^記點/.test(text)) return null;
     // 只有單打「記點」才提示格式
     if (/^(取消)?記點$/.test(text)) {
         return cancel
@@ -2684,7 +2692,11 @@ async function handleLineCommand(env, rawText) {
     }
 
     const players = await loadSitePlayers();
-    const rest = text.replace(/^(取消)?記點/, '');
+    // 日期另外拿出來（「昨天」「前天」「12/28」「12月28日」），不要當成名字
+    const toks = banSplit(text.replace(/^(取消)?記點/, '')).split(/[\s,，、]+/).filter(Boolean);
+    const dateToks = toks.filter(t => BAN_DATEISH_RE.test(t));
+    const rest = toks.filter(t => !BAN_DATEISH_RE.test(t)).join(' ');
+    if (!rest) return cancel ? '要取消誰？請打「取消記點 名字」，例如「取消記點 裕生」' : '要記誰？請打「記點 名字 日期」，例如「記點 裕生 昨天」或「記點 裕生 12/21」';
     const { cards, lines: problems, any, sound } = resolveTargets(rest, players, await loadPinyin());
     const soundNote = card => sound[card] ? `（「${sound[card]}」照讀音對到${fullNameOf(players.find(p => cardOf(p.id) === card))}）` : '';
     // 「記點了嗎」這種聊天：什麼都對不到就不出聲
@@ -2706,7 +2718,13 @@ async function handleLineCommand(env, rawText) {
         return lines.join('\n');
     }
 
-    const banDate = parseMonthDay(text, today) || today;
+    // 日期看不懂（「明天」「上週五」）或寫了兩個：先問，不記（以前會照記成今天，韋伶 12-29）
+    const banDate = dateToks.length === 1 ? banDateOf(dateToks[0], today) : dateToks.length ? null : today;
+    if (!banDate) {
+        const who = shortName((players.find(p => cardOf(p.id) === cards[0]) || {}).label || cards[0]);
+        const y = addDays(today, -1), md = `${Number(y.slice(5, 7))}/${Number(y.slice(8))}`;
+        return `${dateToks.length > 1 ? '日期寫了兩個' : `「${dateToks[0]}」我看不懂是哪一天`}，這次沒有記點。請打「記點 ${who} 昨天」或「記點 ${who} ${md}」`;
+    }
     const availDate = addDays(banDate, cfg().banDays);
     let changed = false;
     for (const card of cards) {
@@ -2755,6 +2773,51 @@ function resolveTargets(rest, players, py = null) {
         if (raw.length <= 4 && !/[了嗎呢吧啊喔耶哦啦嘛囉]/.test(raw)) { any = true; lines.push(`找不到「${raw}」，請確認名字`); }
     }
     return { cards: [...new Set(cards)], lines, any, sound };
+}
+
+// === 記點的講法（韋伶 12-29：「富翔 設禁用 昨天」沒反應、「記點 富翔 昨天」記成今天）===
+// 開頭的別名：「禁用 X」「設禁用 X」「設定禁用 X」「加入禁用名單 X」＝記點；「取消禁用 X」「解除禁用 X」「解禁 X」＝取消記點
+function banAlias(raw) {
+    return String(raw || '').trim()
+        .replace(/^(取消禁用|解除禁用|解禁)(?=\s*\S)/, '取消記點')
+        .replace(/^(設定?[成為]?禁用|加[入進]禁用)(名單)?(?=\s*\S)/, '記點')
+        .replace(/^禁用(?!\s*(名單|中|的|了|嗎|[?？]|$))(?=\s*\S)/, '記點');
+}
+const BAN_VERB_RE = /(取消記點|取消禁用|解除禁用|解禁|設定?[成為]?禁用(?:名單)?|加[入進]禁用(?:名單)?|記點|禁用)/g;
+const BAN_DAY_WORDS = { 今天: 0, 今日: 0, 昨天: 1, 昨日: 1, 前天: 2 };
+// 看起來是日期的字：看得懂的（今天、昨天、前天、12/28、12月28日）和看不懂的（明天、大前天、上週五）都算，不會被當成名字
+const BAN_DATEISH_RE = /^(大前天|大後天|今天|今日|昨天|昨日|前天|明天|明日|後天|[上這下]?個?(週|星期|禮拜)[一二三四五六日天]|\d{1,2}[\/／.\-月]\d{1,2}[日號]?|\d{1,2}[日號])$/;
+function banSplit(s) {
+    return String(s || '').replace(/(大前天|大後天|今天|今日|昨天|昨日|前天|明天|明日|後天|[上這下]?個?(?:週|星期|禮拜)[一二三四五六日天])/g, ' $1 ')
+        .replace(/(\d{1,2}[\/／]\d{1,2}|\d{1,2}月\d{1,2}[日號]?)/g, ' $1 ');
+}
+function banDateOf(tok, today) {
+    if (tok in BAN_DAY_WORDS) return addDays(today, -BAN_DAY_WORDS[tok]);
+    const m = String(tok).match(/^(\d{1,2})[\/／.\-月](\d{1,2})[日號]?$/);
+    return m ? parseMonthDay(`${m[1]}/${m[2]}`, today) : null;
+}
+// 名字在前面的講法：拆成動作、日期、其他字；問句、「被」、聊天都不算
+function banNameFirstShape(text) {
+    const t = String(text || '').trim().replace(/[。!！~～]+$/, '');
+    if (!t || t.length > 30 || /[?？嗎呢吧]|被|為什麼|是不是|有沒有|誰|怎麼|如何|要不要|會不會|了$/.test(t)) return null;
+    const toks = banSplit(t.replace(BAN_VERB_RE, ' $1 ')).split(/[\s,，、]+/).filter(Boolean);
+    const verbs = toks.filter(x => new RegExp('^' + BAN_VERB_RE.source + '$').test(x));
+    if (verbs.length !== 1 || new RegExp('^' + BAN_VERB_RE.source + '$').test(toks[0])) return null;
+    const dates = toks.filter(x => BAN_DATEISH_RE.test(x));
+    const names = toks.filter(x => x !== verbs[0] && !BAN_DATEISH_RE.test(x));
+    if (!names.length) return null;
+    return { cancel: /^(取消|解除|解禁)/.test(verbs[0]), dates, names };
+}
+// 每個名字都要剛好對到一位（只比字，不比讀音）才當成記點；有一個對不到就當聊天，不出聲
+async function banNameFirst(text) {
+    const p = banNameFirstShape(text);
+    if (!p) return null;
+    const players = await loadSitePlayers();
+    for (const n of p.names) {
+        if (/^[A-Za-z]{2}[0-9A-Za-z]{5}$/.test(n)) continue;
+        if (findPlayersByName(n, players, null).matches.length !== 1) return null;
+    }
+    return (p.cancel ? '取消記點 ' : '記點 ') + p.names.join(' ') + (p.dates.length ? ' ' + p.dates.join(' ') : '');
 }
 
 async function lineListBans(env) {
@@ -3242,19 +3305,22 @@ const HELP_RE = /^(功能|說明|功能說明|使用說明|指令|怎麼用|help
 
 // 有人問「怎麼報名」「要怎麼取消」「怎麼改時間」：簡單回一句怎麼做（不用開 AI 也會回）
 const HOWTO_Q_RE = /(怎麼|怎樣|如何|要打什麼|要說什麼|要講什麼|該怎麼|能不能|可以怎麼)/;
+const BAN_HOWTO_TEXT = '打「記點 名字」或「禁用 名字」就設成禁用；記昨天的加日期，例如「記點 富翔 昨天」或「記點 富翔 12/28」。取消打「取消記點 名字」，看禁用中的打「禁用名單」🚫';
 const HOWTO_FAQ = [
     [/(報名|\+1|參加|加入|報到|要打球)/, '想打球就在群組打「+1」就報名囉 🏸\n幫別人報打「名字+1」，例如「冠勳+1」；明天的打「明天+1」'],
     [/(取消|不去|不打|請假|-1|退出)/, '不能來打「-1」就取消了 🥲\n幫別人取消打「名字-1」，例如「富翔-1」'],
     [/(改時間|換時間|改時段|換時段|改到|換到|晚一點|調時間)/, '自己打「改 20:00」或「這時間我不行」；幫別人打「名字 改 20:00」，例如「Roger 改 8點」。還沒生通知也可以，我先記住，生通知時照這個時間排⏰'],
     [/(名單|誰報名|幾個人|看報名)/, '打「名單」就能看今天誰報名，「明天名單」看明天的 📋'],
     [/(生通知|排名單|通知|排時間|排場)/, '打「生通知」我就幫大家排好搶場地的名單 📝'],
-    [/(記點|禁用)/, '打「記點 名字」或「禁用 名字」，取消打「取消記點 名字」；看禁用中的打「禁用名單」🚫'],
+    [/(記點|禁用)/, BAN_HOWTO_TEXT],
     [/(貼圖|表情貼)/, '長按那張貼圖或表情貼按「回覆」，打「算+1」，之後傳它就算 +1 ✨（表情貼要整則只有它才算）'],
     [/(不成團|流團|滅團)/, '人不夠就打「今天不成團」，人頭卡今天就不記點；弄錯打「恢復成團」'],
 ];
 // 要像在問用法：「(請問)(要)怎麼報名(呢)？」「報名要怎麼弄」「貼圖怎麼設定」；「怎麼報名的人這麼少」這種不算
 const HOWTO_SHAPE_RE = /^(請問|想問|問一下|那)?(我|我們|大家|明天|今天)?(要|該|可以)?(怎麼|怎樣|如何)(才能|才可以|要|可以|來)?(.{1,6}?)(呢|啊|啦|嗎|勒)?[?？!！~～。]*$|^(請問|想問|問一下|那)?(.{1,6}?)(要|該|可以)?(怎麼|怎樣|如何)(弄|用|設定|設|做|打|講|說|報|處理|操作|看|查)?(呢|啊|啦|勒)?[?？!！~～。]*$/;
 function howToAnswer(compact) {
+    // 「怎麼把人設成禁用名單」「要怎麼加進禁用名單」「禁用要怎麼設」：直接教記點（韋伶 12-29，AI 回了「沒辦法」）
+    if (compact.length <= 20 && /(怎麼|怎樣|如何)/.test(compact) && /(禁用|記點)/.test(compact) && !/(被|為什麼|為何|誰|幾天|多久)/.test(compact)) return localizeExamples(BAN_HOWTO_TEXT) + '\n（全部功能打「功能」）';
     if (compact.length > 16 || !HOWTO_Q_RE.test(compact)) return null;
     const m = compact.match(HOWTO_SHAPE_RE);
     if (!m) return null;
@@ -3358,7 +3424,7 @@ function clubTopicText(key) {
             '• 人頭卡本人自己 +1，就照一般人排、不記點\n' +
             '• 今天不成團：今天人頭卡的記點都取消'),
         ban: '🚫 記點說明\n' +
-            `• 記點 名字：今天起禁用，第 ${c.banDays} 天可以再用（可加日期，例如「記點 裕生 12/21」）\n` +
+            `• 記點 名字：今天起禁用，第 ${c.banDays} 天可以再用（可加日期，例如「記點 裕生 昨天」「記點 裕生 12/21」）\n` +
             '• 取消記點 名字：記錯時刪掉\n' +
             '• 禁用名單：看誰還在禁用、幾號可用\n' +
             '• 生通知排到的人頭卡我會自動記點，但這些時候不記：\n' +
@@ -3429,7 +3495,7 @@ const HELP_FILLS = {
     proxyminus: ['幫取消 ', '打名字送出，例如「幫取消 小明」（也可以打「小明-1」）'],
     proxymove: ['幫改 ', '打名字和時間送出，例如「幫改 小明 20:00」（也可以打「小明 改 20:00」）'],
     anytime: ['改 ', '打時間送出，例如「改 18:00」'],
-    ban: ['記點 ', '打名字送出，例如「記點 小明」，可以加日期「記點 小明 12/21」'],
+    ban: ['記點 ', '打名字送出，例如「記點 小明」，可以加日期「記點 小明 昨天」或「12/21」'],
     unban: ['取消記點 ', '打名字送出，例如「取消記點 小明」'],
     heads: ['排8個人頭 從19:00', '改成要的張數和時間送出，例如「排6個人頭 從19:30 一個時段排3個」'],
     ungrab: ['取消搶到 ', '打時間和場地送出，例如「取消搶到 700d」'],
@@ -3483,9 +3549,9 @@ function helpPages() {
             : [R('生通知', `${c.headCardSlot} 排兩張人頭卡`, 'ask', 'notice')];
         rows.push(R('記點 富翔', `禁用 ${c.banDays} 天`, 'fill', 'ban'), R('取消記點 富翔', '記錯了刪掉', 'fill', 'unban'), R('禁用名單', '看誰還在禁用', 'do'),
             R('今天不成團', '取消今天記點', 'ask', 'nogame'), R('恢復成團', '記回去', 'ask', 'regame'));
-        pages.push({ key: 'ban', title: '人頭卡和記點', say: '人頭卡說明', sum: club ? '排幾個人頭、記點、禁用' : '人頭卡、記點、禁用', rows, notes: ['人頭卡本人自己 +1，照一般人排、不記點', '記點可以加日期，例如「記點 富翔 12/21」'] });
+        pages.push({ key: 'ban', title: '人頭卡和記點', say: '人頭卡說明', sum: club ? '排幾個人頭、記點、禁用' : '人頭卡、記點、禁用', rows, notes: ['人頭卡本人自己 +1，照一般人排、不記點', '記點可以加日期，例如「記點 富翔 昨天」或「12/21」'] });
     } else {
-        pages.push({ key: 'ban', title: '記點', say: '記點說明', sum: '記點、禁用名單', rows: [R('記點 富翔', `禁用 ${c.banDays} 天`, 'fill', 'ban'), R('取消記點 富翔', '記錯了刪掉', 'fill', 'unban'), R('禁用名單', '看誰還在禁用', 'do'), R('恢復成團', '取消不成團', 'ask', 'regame')], notes: ['可以加日期，例如「記點 富翔 12/21」'] });
+        pages.push({ key: 'ban', title: '記點', say: '記點說明', sum: '記點、禁用名單', rows: [R('記點 富翔', `禁用 ${c.banDays} 天`, 'fill', 'ban'), R('取消記點 富翔', '記錯了刪掉', 'fill', 'unban'), R('禁用名單', '看誰還在禁用', 'do'), R('恢復成團', '取消不成團', 'ask', 'regame')], notes: ['可以加日期，例如「記點 富翔 昨天」或「12/21」'] });
     }
     if (c.grabTick === true) pages.push({ key: 'grab', title: '搶場打勾', say: '搶場說明', sum: '搶到哪面按哪面', rows: [
         R('按 A B C D', '搶到哪面按哪面'), R('700d', '跟按按鈕一樣'), R('取消搶到 700d', '按錯了取消', 'fill', 'ungrab'), R('搶場狀況', '看還差哪些', 'do'),
@@ -4045,7 +4111,7 @@ const HELP_TEXT = '我是可愛球經 🏸 我會這些：\n' +
     '• 名單上沒有的新球員：「加入球員 CK55677 朋佳佳 佳佳 193」（卡號 全名 要叫的名字 身分證末三碼），少了什麼我會問，誰都可以加\n' +
     '• 生明天通知：先排明天的通知，過了半夜就照這份排（人頭卡明天有人打「生通知」才記點）；「明天通知」看明天排好的；今天和明天都排到的人改時間，我會問改哪天，也可以直接打「明天 Roger 改 20:00」\n' +
     '\n【記點】\n' +
-    '• 記點 名字（或禁用 名字）：今天起禁用，第 8 天可再用（可加日期，例如「記點 裕生 12/21」）\n' +
+    '• 記點 名字（或禁用 名字）：今天起禁用，第 8 天可再用（可加日期，例如「記點 裕生 昨天」「記點 裕生 12/21」）\n' +
     '• 取消記點 名字（或取消禁用 名字）：記錯時刪掉\n' +
     '• 禁用名單：看誰還在禁用、幾號可用\n' +
     '\n【不成團】\n' +
