@@ -66,6 +66,7 @@
         h3 { font-size: 17px; line-height: 1.35; margin: 0 0 12px; font-weight: 800; }
         p { margin: 0 0 10px; }
         .hint { color: var(--dim); font-size: 14px; line-height: 1.55; margin: 10px 0 0; }
+        .grab-note { white-space: pre-line; }
         h2 + .hint { margin: -6px 0 14px; }
         .card { background: var(--card); border-radius: 26px; padding: 18px 16px; margin: 14px 0; }
         .card > :last-child { margin-bottom: 0; }
@@ -1433,7 +1434,7 @@
                 else if (g.missSome) lines.push(`❌ ${t} 有人沒約到`);
             });
             el.hidden = !lines.length;
-            el.textContent = lines.length ? '群組搶場：' + lines.join('　') : '';
+            el.textContent = lines.length ? '群組搶場：\n' + lines.join('\n') : '';
         }
         // 照群組最新的通知換時段：群組換過的人跟著換、群組拿掉的人拿掉；群組沒動的照網站上的（你點過的不會被蓋掉）
         function syncWithNotice(notice, findP) {
