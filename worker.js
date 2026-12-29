@@ -6,7 +6,7 @@ export { Monitor };
 /**
  * Cloudflare Worker - 台元健身中心會員查詢代理
  * 部署：main 有新的 worker.js，Cloudflare Workers Builds 會自動部署（設定在 wrangler.toml；這個檔會載入 monitor.js、monitor_page.js）
- * 後台版本：2026-12-27 搶場打勾格子只寫打勾和場地、分頁列固定在最下面、記點和不成團、設定頁不蓋掉新名單、小學妹會動、管名單、球團名字跟著 LINE、刪時間軸紀錄、貼圖頁、復原、配對頁標出不在群組的人、取消配對按鈕、丹尼斯配對清單只列群組裡的人、備份、球團連結、可愛風、返回上一頁、直接操作、AI 記憶、各種開關、預覽、LINE 配對（Cloudflare 可能只看這個檔有沒有動，改 monitor*.js 時這行也要改）
+ * 後台版本：2026-12-29 貼圖頁也能設表情貼；2026-12-27 搶場打勾格子只寫打勾和場地、分頁列固定在最下面、記點和不成團、設定頁不蓋掉新名單、小學妹會動、管名單、球團名字跟著 LINE、刪時間軸紀錄、貼圖頁、復原、配對頁標出不在群組的人、取消配對按鈕、丹尼斯配對清單只列群組裡的人、備份、球團連結、可愛風、返回上一頁、直接操作、AI 記憶、各種開關、預覽、LINE 配對（Cloudflare 可能只看這個檔有沒有動，改 monitor*.js 時這行也要改）
  * 
  * 部署：Cloudflare Worker → Edit code → 貼上 → Deploy
  */
@@ -1602,6 +1602,7 @@ async function handleLineWebhook(request, env, ctx) {
             // 不影響回覆的寫入（訊息紀錄、名字快取、用量、插話次數）存不了就略過，照樣回話
             const env = { ...plainEnv, BALL_KV: watchKV(softKV(ra), audit) };
             await auditStore.run(audit, async () => { try {
+                takeLineEmojis(event); // 表情貼的替代字（「(love)」）先拿掉，才不會被當成名字或指令
                 normalizeBotMention(event);
                 // 卡片上點了「好」：換成那個人打了那句話；「幫報名 小明」這種換成「小明+1」（韋伶 12-27「我覺得都可以做成按的欸」）
                 helpTapRewrite(event);
@@ -2277,17 +2278,20 @@ async function adminDo(raw, b, audit) {
     // 哪張貼圖在這團算 +幾（0 = 不算）。跟在群組回覆「算+1」「取消貼圖」存在同一個地方，各團分開
     if (b.act === 'sticker') {
         const n = Number(b.n), id = { packageId: String(b.p || ''), stickerId: String(b.s || '') };
-        if (!/^\d{1,20}$/.test(id.stickerId) || !/^\d{0,20}$/.test(id.packageId) || ![0, 1, 2, 3, 4, 5].includes(n)) return no('沒有選到貼圖，按「更新」再試一次');
+        // 表情貼也在這裡設：packageId 是 'emoji:<productId>'（或只有替代字的 'emoji-text'）
+        const okId = /^\d{1,20}$/.test(id.stickerId) && /^\d{0,20}$/.test(id.packageId) || /^emoji:[0-9A-Za-z]{1,40}$/.test(id.packageId) && /^\d{1,6}$/.test(id.stickerId) || id.packageId === EMOJI_TEXT_PKG && /^\([^()\n]{1,24}\)$/.test(id.stickerId);
+        if (!okId || ![0, 1, 2, 3, 4, 5].includes(n)) return no('沒有選到貼圖，按「更新」再試一次');
         // KV 最慢一分鐘才看得到別的地方剛改的：群組剛有人設過貼圖就等一下，免得把那一張蓋掉
         const stub = monitorStub(raw), key = (gid === 'main' ? '' : `g:${gid}:`) + KV_STICKERS;
         if (stub && await stub.touchedOut(key, Date.now() - 65e3)) return no('群組剛剛有人設過貼圖，等一分鐘再改，免得蓋掉');
         const list = await kvGetJson(env, KV_STICKERS, []), same = s => String(s.packageId || '') === id.packageId && String(s.stickerId) === id.stickerId;
-        const old = list.find(same), was = old ? old.count || 1 : 0;
-        if (was === n) return no(n ? `這張貼圖在這團本來就算 +${n}` : '這張貼圖在這團本來就不算');
-        await kvPutJson(env, KV_STICKERS, n ? (old ? list : [...list, id]).map(s => same(s) ? { packageId: s.packageId, stickerId: s.stickerId, ...(n > 1 ? { count: n } : {}) } : s) : list.filter(s => !same(s)));
+        const old = list.find(same), was = old ? old.count || 1 : 0, what = /^emoji/.test(id.packageId) ? '這個表情貼' : '這張貼圖';
+        if (was === n) return no(n ? `${what}在這團本來就算 +${n}` : `${what}在這團本來就不算`);
+        await kvPutJson(env, KV_STICKERS, n ? (old ? list : [...list, id]).map(s => same(s) ? { packageId: s.packageId, stickerId: s.stickerId, ...(s.text ? { text: s.text } : {}), ...(n > 1 ? { count: n } : {}) } : s) : list.filter(s => !same(s)));
         if (!n) audit.stk = { p: id.packageId, s: id.stickerId }; // 關掉的還留在「最近傳過」，想開再開
-        audit.extra.push({ gid, act: 'set', d: { t: n ? `把一張貼圖設成算 +${n}` : '把一張貼圖設成不算報名' } });
-        return { ok: true, text: `${n ? `設好了，這張貼圖在這團算 +${n}` : '設好了，這張貼圖在這團不算報名'}，最慢一分鐘後生效` };
+        const one = /^emoji/.test(id.packageId) ? '一個表情貼' : '一張貼圖';
+        audit.extra.push({ gid, act: 'set', d: { t: n ? `把${one}設成算 +${n}` : `把${one}設成不算報名` } });
+        return { ok: true, text: `${n ? `設好了，${what}在這團算 +${n}` : `設好了，${what}在這團不算報名`}，最慢一分鐘後生效` };
     }
     if (b.act === 'pair') {
         return await inScope(await buildScope(raw, env), async () => {
@@ -3125,6 +3129,87 @@ const askLine = () => {
 
 // LINE 上球經的名字是「可愛球經 💛」，@ 它時訊息裡是「@可愛球經 💛 給我連結」：
 // 先把整個 @（照 LINE 給的位置，再加上名字後面的表情符號）換成「@可愛球經 」，後面的規則才認得
+// LINE 表情貼（韋伶 12-29「目前只有貼圖可以算+1 表情貼不行」）：LINE 把表情貼當文字送來，文字裡是「(love)」這種替代字，
+// emojis 欄位有位置和編號（productId、emojiId）。先把替代字拿掉（標人的位置跟著往前移），整則只有表情貼就記成 _emoOnly：
+// 登記過的才算報名，沒登記的不出聲，也不會被當成名字、指令或交給 AI。
+// Android 內建的表情貼 LINE 不給編號（官方文件），只有替代字：整則只有「(xxx)」也當表情貼。
+// 登記存在貼圖同一份 line_stickers：packageId 寫 'emoji:<productId>'、stickerId 寫 emojiId、text 是替代字；只有替代字的寫 'emoji-text'
+const EMOJI_PKG = 'emoji:', EMOJI_TEXT_PKG = 'emoji-text';
+const EMOJI_TOKEN_RE = /\([^()\n]{1,24}\)/g;
+const EMOJI_ONLY_TEXT_RE = /^\s*(?:\([^()\n]{1,24}\)\s*)+$/;
+function takeLineEmojis(event) {
+    const msg = event && event.message;
+    if (!msg || msg.type !== 'text' || typeof msg.text !== 'string' || msg._emoDone) return;
+    msg._emoDone = true;
+    const raw = msg.text, spans = [];
+    let end = 0;
+    for (const x of (Array.isArray(msg.emojis) ? msg.emojis : []).filter(x => x && Number.isInteger(x.index) && Number.isInteger(x.length) && x.length > 0 && x.index >= 0 && x.index + x.length <= raw.length).sort((a, b) => a.index - b.index)) {
+        if (x.index < end) continue;
+        spans.push(x); end = x.index + x.length;
+    }
+    if (spans.length) {
+        let text = raw;
+        for (const x of [...spans].reverse()) text = text.slice(0, x.index) + text.slice(x.index + x.length);
+        const cut = i => spans.filter(x => x.index + x.length <= i).reduce((s, x) => s + x.length, 0);
+        if (msg.mention && Array.isArray(msg.mention.mentionees)) for (const m of msg.mention.mentionees) if (m && Number.isInteger(m.index)) m.index -= cut(m.index);
+        msg._emo = spans.map(x => {
+            const t = raw.substr(x.index, x.length), p = String(x.productId || ''), e = String(x.emojiId || '');
+            return p && e ? { p, e, t } : { t };
+        });
+        msg.text = text;
+        if (!text.trim()) { msg._emoOnly = true; msg.text = ''; }
+        return;
+    }
+    if (EMOJI_ONLY_TEXT_RE.test(raw)) { msg._emo = raw.match(EMOJI_TOKEN_RE).map(t => ({ t })); msg._emoOnly = true; msg.text = ''; }
+}
+function emojiKey(tk) { return tk.p && tk.e ? tk.p + '/' + tk.e : 't:' + tk.t; }
+function emojiSame(s, tk) { return tk.p && tk.e ? s.packageId === EMOJI_PKG + tk.p && String(s.stickerId) === tk.e : s.packageId === EMOJI_TEXT_PKG && s.stickerId === tk.t; }
+function emojiEntry(list, tk) {
+    if (tk.p && tk.e) return list.find(s => emojiSame(s, tk)) || null;
+    // 沒有編號的（Android 內建）：對替代字，登記時記下的也算
+    return list.find(s => emojiSame(s, tk) || (String(s.packageId || '').startsWith(EMOJI_PKG) && s.text === tk.t)) || null;
+}
+// 一則裡好幾個表情貼：每一個都要登記過、算的數一樣才算，而且只算一次（三個愛心不會變 +3）；有一個沒登記就不算
+function emojiCount(list, toks) {
+    if (!Array.isArray(toks) || !toks.length) return 0;
+    const ns = new Set();
+    for (const tk of toks) { const s = emojiEntry(list, tk); if (!s) return 0; ns.add(s.count || 1); }
+    return ns.size === 1 ? [...ns][0] : 0;
+}
+function emojiPicked(toks) { // 登記用：只有一種表情貼才知道要登記哪一個
+    const m = new Map();
+    for (const tk of toks || []) if (!m.has(emojiKey(tk))) m.set(emojiKey(tk), tk);
+    return [...m.values()];
+}
+// 回覆一則表情貼打「算+1」「算+2」「算開團」「取消貼圖」：跟貼圖一樣登記，大家都可以
+async function registerEmoji(env, quoted, compact, groupId) {
+    // 球經更新前收到的那則沒有記編號：請他再傳一次
+    if (!quoted.ev) return '這則是我學會表情貼之前收到的，請再傳一次那個表情貼，再回覆新的那則';
+    const picked = emojiPicked(quoted.em);
+    if (picked.length > 1) return '這則有好幾種表情貼，我不知道要登記哪一個；請傳一則只有那個表情貼的，再回覆它';
+    const tk = picked[0], stickers = await kvGetJson(env, KV_STICKERS, []), same = s => emojiSame(s, tk);
+    if (/^取消/.test(compact)) {
+        if (!stickers.some(same)) return '這個表情貼本來就沒有登記';
+        await kvPutJson(env, KV_STICKERS, stickers.filter(s => !same(s)));
+        return '已取消，這個表情貼不再算 +1';
+    }
+    const count = compact === '算開團' ? 1 : Number(compact.slice(-1));
+    const old = stickers.find(same);
+    if (old && (old.count || 1) === count) return `這個表情貼已經登記過了（算 +${count}）`;
+    if (old) {
+        if (count > 1) old.count = count; else delete old.count;
+        await kvPutJson(env, KV_STICKERS, stickers);
+        return `改好了，以後這個表情貼算 +${count} ✨`;
+    }
+    const entry = tk.p ? { packageId: EMOJI_PKG + tk.p, stickerId: tk.e, text: String(tk.t || '').slice(0, 30) } : { packageId: EMOJI_TEXT_PKG, stickerId: tk.t };
+    stickers.push(count > 1 ? { ...entry, count } : entry);
+    await kvPutJson(env, KV_STICKERS, stickers);
+    const undo = '（登記錯了就回覆它打「取消貼圖」；要整則只有表情貼才算）';
+    if (count > 1) return `已登記，以後傳這個表情貼算 +${count}，我會問另外 ${count - 1} 位是誰 ✨${undo}`;
+    // 被回覆的那則整則只有表情貼的話，本身也算報名
+    if (quoted.eo && quoted.userId) await addSignup(env, { userId: quoted.userId, groupId, msgId: quoted.id, via: 'emoji' });
+    return (compact === '算開團' ? '已登記，以後傳這個表情貼開團的人算 +1' : '已登記，以後這個表情貼算 +1') + undo;
+}
 function normalizeBotMention(event) {
     const msg = event && event.message;
     if (!msg || msg.type !== 'text' || typeof msg.text !== 'string') return;
@@ -3164,7 +3249,7 @@ const HOWTO_FAQ = [
     [/(名單|誰報名|幾個人|看報名)/, '打「名單」就能看今天誰報名，「明天名單」看明天的 📋'],
     [/(生通知|排名單|通知|排時間|排場)/, '打「生通知」我就幫大家排好搶場地的名單 📝'],
     [/(記點|禁用)/, '打「記點 名字」或「禁用 名字」，取消打「取消記點 名字」；看禁用中的打「禁用名單」🚫'],
-    [/(貼圖)/, '長按那張貼圖按「回覆」，打「算+1」，之後那張貼圖就算 +1 ✨'],
+    [/(貼圖|表情貼)/, '長按那張貼圖或表情貼按「回覆」，打「算+1」，之後傳它就算 +1 ✨（表情貼要整則只有它才算）'],
     [/(不成團|流團|滅團)/, '人不夠就打「今天不成團」，人頭卡今天就不記點；弄錯打「恢復成團」'],
 ];
 // 要像在問用法：「(請問)(要)怎麼報名(呢)？」「報名要怎麼弄」「貼圖怎麼設定」；「怎麼報名的人這麼少」這種不算
@@ -3205,7 +3290,7 @@ const CLUB_TOPICS = [
     { re: /^(人頭|人頭卡)(的)?(說明|教學|怎麼用|規則|指令|怎麼排|用法)$|^人頭卡?要?怎麼(用|排|設定|說)$/, key: 'head' },
     { re: /^(記點|禁用|禁卡)(的)?(說明|教學|怎麼用|規則|幾天|多久)$|^(記點|禁用)要?幾天$|^禁用規則$/, key: 'ban' },
     { re: /^(搶場|搶場打勾|搶到|搶場地)(的)?(說明|教學|怎麼用|規則)$/, key: 'grab' },
-    { re: /^(貼圖|加球員|加人|新球員|加入球員)(的)?(說明|教學|怎麼用|規則)$/, key: 'more' },
+    { re: /^(貼圖|表情貼|加球員|加人|新球員|加入球員)(的)?(說明|教學|怎麼用|規則)$/, key: 'more' },
     { re: /^(網站|設定頁|設定|密碼|配對)(的)?(說明|教學|怎麼用|在哪|在哪裡|連結)?$|^(網站|設定頁)在哪(裡)?$/, key: 'site' },
     { re: /^(ai|AI|Ai)(的)?(說明|教學|怎麼用|是什麼)$|^(聽不懂|看不懂)怎麼辦$/, key: 'ai' },
 ];
@@ -3408,7 +3493,7 @@ function helpPages() {
     pages.push({ key: 'more', title: '貼圖和加球員', say: '貼圖說明', sum: '貼圖算報名、加新球員', rows: [
         R('回覆貼圖打 算+1', '這張貼圖算 +1'), R('回覆貼圖打 算+2', '算帶一位朋友'), R('回覆貼圖打 取消貼圖', '不算了'),
         R('加入球員', '卡號 全名 暱稱 末三碼', 'fill', 'addp'), R('幫我加小明', '問要報名還是加名單', 'fill', 'casual'), R('我是 富翔', club ? '先認我，名字跟名單上一樣' : '第一次用先認我', 'fill', 'iam'),
-    ], notes: ['回覆貼圖：長按貼圖按「回覆」'] });
+    ], notes: ['長按貼圖或表情貼按「回覆」'] });
     pages.push({ key: 'site', title: '網站和其他', say: '網站說明', sum: '網站、成團了沒、問球經', rows: [
         club ? R('這團的連結', '網站和設定頁', 'do') : R('網站說明', '網站在哪、能做什麼', 'do'), R('工具', '網站小工具按鈕', 'do'), R('今天有成團嗎', '4 人以上就成團', 'do'),
         R('管理員是誰', '問誰管球經', 'do'), R('球經 問問題', 'AI 開著時陪聊、回答', 'fill', 'ask'), R('功能', '再看一次這組卡片', 'do'),
@@ -3949,7 +4034,7 @@ const HELP_TEXT = '我是可愛球經 🏸 我會這些：\n' +
     '• 開團問「打球嗎」「今天有人要打嗎」的人也算 +1\n' +
     '• 名單、今天有誰、誰要打、幾個人了：看今天誰報名；「明天名單」看明天的\n' +
     '• 今天全部取消、明天全部取消：清掉一整天的報名（要回「確定」，30 分鐘內打「復原名單」可以放回去）\n' +
-    '• 想讓某張貼圖也算 +1：長按那張貼圖按「回覆」，打「算+1」；+2 的貼圖打「算+2」（取消打「取消貼圖」）\n' +
+    '• 想讓某張貼圖也算 +1：長按那張貼圖按「回覆」，打「算+1」；+2 的貼圖打「算+2」（取消打「取消貼圖」）；表情貼也一樣，要整則只有表情貼才算\n' +
     '\n【排場地】\n' +
     '• 生通知（或排名單）：排好搶場地名單，18:30 自動排兩張可用的人頭卡，並自動設成禁用\n' +
     '• 生過通知之後有人 +1、-1：我會直接排進名單，回覆裡列出每個時段是誰（這一步不記點；要完整通知再打「生通知」）\n' +
@@ -4706,8 +4791,9 @@ async function handleLineEvent(env, event) {
     if (event && event.type === 'postback' && /^tools\|/.test(String((event.postback || {}).data || ''))) return dmChoice() ? await dmToolsPostback(env, event) : null; // 私訊選了哪一團的網站工具
     if (event && event.type === 'postback') return await grabPostback(env, event); // 卡片上的「搶到了」
     const msg = event && event.message;
-    if (!msg || msg.type !== 'text') {
-        if (msg) await rememberMedia(env, event);
+    if (!msg || msg.type !== 'text' || msg._emoOnly) {
+        // 整則只有表情貼：跟貼圖一樣只記「傳了一個表情貼」，不交給規則的文字比對、也不交給 AI
+        if (msg) await rememberMedia(env, event, msg._emoOnly ? 'emoji' : msg.type);
         return await handleLineEventCore(env, event);
     }
     await rememberRecentChat(env, event);
@@ -5009,7 +5095,7 @@ export class ChatLog extends DurableObject {
     }
 }
 // 圖片、貼圖這類（m）連著傳只留最後一筆、算張數，洗版時不會把真的對話擠掉
-const MEDIA_WORD = { image: '張圖片', video: '段影片', audio: '段語音', file: '個檔案', sticker: '張貼圖', location: '個位置' };
+const MEDIA_WORD = { image: '張圖片', video: '段影片', audio: '段語音', file: '個檔案', sticker: '張貼圖', emoji: '個表情貼', location: '個位置' };
 function mediaText(kind, count) { return `（傳了${count > 1 ? ` ${count} ` : '一'}${MEDIA_WORD[kind] || '個東西'}，你看不到內容）`; }
 function pushChatEntry(log, entry) {
     const last = log[log.length - 1];
@@ -5076,6 +5162,7 @@ async function maybeDayAnswer(env, event, userId, compact) {
     for (const day of days) {
         for (const it of pend.items) {
             const message = it.sticker ? { id: `${it.msgId}_d${day.slice(-2)}`, type: 'sticker', packageId: it.sticker.packageId, stickerId: it.sticker.stickerId }
+                : it.emoji ? { id: `${it.msgId}_d${day.slice(-2)}`, type: 'text', text: '', _emoDone: true, _emoOnly: true, _emo: it.emoji }
                 : { id: `${it.msgId}_d${day.slice(-2)}`, type: 'text', text: it.text };
             const r = await inScope({ ...scope(), forceDay: day }, () => handleLineEventCore(env, { ...event, message }));
             if (r) out.push(...(Array.isArray(r) ? r : [r]));
@@ -5140,13 +5227,14 @@ async function chatLogFind(env, id, msgId) {
 }
 
 // 圖片、影片、檔案、貼圖：只記「誰傳了什麼類型」，不下載內容（AI 才知道剛剛有人傳圖，不會亂猜）
-async function rememberMedia(env, event) {
+async function rememberMedia(env, event, kind) {
     try {
         const msg = event.message;
         const id = chatIdOf(event);
-        if (!id || !msg || !msg.id || !MEDIA_WORD[msg.type] || !(await kvGetJson(env, KV_AI_CHATS, {}))[id]) return;
+        kind = kind || (msg && msg.type);
+        if (!id || !msg || !msg.id || !MEDIA_WORD[kind] || !(await kvGetJson(env, KV_AI_CHATS, {}))[id]) return;
         const src = event.source || {};
-        await chatLogAdd(env, id, { id: msg.id, n: await nameOfUser(env, src.userId, src.groupId || src.roomId), t: mediaText(msg.type, 1), m: msg.type, at: Date.now() });
+        await chatLogAdd(env, id, { id: msg.id, n: await nameOfUser(env, src.userId, src.groupId || src.roomId), t: mediaText(kind, 1), m: kind, at: Date.now() });
     } catch (e) { /* 記不到不影響回覆 */ }
 }
 async function rememberRecentChat(env, event) {
@@ -5839,7 +5927,31 @@ async function handleLineEventCore(env, event) {
     if (msg.id && userId) {
         // 文字也記一點（200 字內），AI 才看得懂別人「回覆」的是哪一句；同一筆寫入，不多花額度
         const text = msg.type === 'text' ? String(msg.text || '').slice(0, 200) : undefined;
-        await env.BALL_KV.put(`line_msg:${msg.id}`, JSON.stringify({ id: msg.id, userId, type: msg.type, packageId: msg.packageId, stickerId: msg.stickerId, text }), { expirationTtl: MSG_TTL });
+        // 表情貼也記下（em），之後有人回覆它打「算+1」才知道是哪一個；ev 表示這則是看得懂表情貼之後記的
+        const emo = msg.type === 'text' && msg._emoDone ? { ev: 1, ...(msg._emo ? { em: msg._emo.slice(0, 8) } : {}), ...(msg._emoOnly ? { eo: 1 } : {}) } : {};
+        await env.BALL_KV.put(`line_msg:${msg.id}`, JSON.stringify({ id: msg.id, userId, type: msg.type, packageId: msg.packageId, stickerId: msg.stickerId, text, ...emo }), { expirationTtl: MSG_TTL });
+    }
+
+    // 整則只有表情貼：登記過的算報名（跟貼圖一樣），沒登記的不出聲
+    if (msg.type === 'text' && msg._emoOnly) {
+        const stickers = await kvGetJson(env, KV_STICKERS, []);
+        const n = userId ? emojiCount(stickers, msg._emo) : 0;
+        if (!n) {
+            // 後台「貼圖」頁列得出最近傳過、還沒設定的表情貼（只有一種、有編號的才列）
+            const a = auditStore.getStore(), one = emojiPicked(msg._emo);
+            if (a && groupId && env.SCOPE !== 'group' && one.length === 1 && one[0].p) a.stk = { p: EMOJI_PKG + one[0].p, s: one[0].e };
+            return null;
+        }
+        let sday = await plusDayOf(env, event, '');
+        if (sday === 'ask') {
+            const tmr = addDays(taipeiToday(), 1);
+            if (n > 1 || !(await userSignedOn(env, userId, tmr))) return await askWhichDay(env, event, userId, { emoji: msg._emo, msgId: msg.id }, false);
+            sday = null;
+        }
+        if (sday && !scope().forceDay) await noteTmrCall(env, event, '', sday);
+        if (n > 1) return await startPlusN(env, userId, groupId, msg.id, n, sday, 'emoji');
+        const res = await addSignup(env, { userId, groupId, msgId: msg.id, via: 'emoji', date: sday });
+        return joinLines(signupConfirm(res), sday ? null : await unbanSelfHead(env, userId), await whoAskLine(env, userId, res));
     }
 
     if (msg.type === 'sticker') {
@@ -6047,13 +6159,14 @@ async function handleLineEventCore(env, event) {
     }
 
     // 用「回覆」登記貼圖：大家都可以（登記錯了，任何人回覆那張貼圖打「取消貼圖」就好）
-    if (msg.quotedMessageId && /^(算\+[1-5]|算開團|取消貼圖)$/.test(compact)) {
+    if (msg.quotedMessageId && /^(算\+[1-5]|算開團|取消貼圖|取消表情貼)$/.test(compact)) {
         const quoted = await kvGetJson(env, `line_msg:${msg.quotedMessageId}`, null);
         if (!quoted) return '找不到你回覆的那則訊息（bot 只記得加入後的最近訊息），請回覆比較新的訊息';
-        if (quoted.type !== 'sticker') return '要長按「貼圖」回覆才能登記喔';
+        if (quoted.type === 'text' && (quoted.em || (!quoted.ev && /\([^()\n]{1,24}\)/.test(quoted.text || '')))) return await registerEmoji(env, quoted, compact, groupId);
+        if (quoted.type !== 'sticker') return '要長按「貼圖」或「表情貼」回覆才能登記喔';
         const stickers = await kvGetJson(env, KV_STICKERS, []);
         const same = s => s.packageId === quoted.packageId && s.stickerId === quoted.stickerId;
-        if (compact === '取消貼圖') {
+        if (/^取消/.test(compact)) {
             if (!stickers.some(same)) return '這張貼圖本來就沒有登記';
             await kvPutJson(env, KV_STICKERS, stickers.filter(s => !same(s)));
             return '已取消，這張貼圖不再算 +1';

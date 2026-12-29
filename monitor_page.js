@@ -517,7 +517,7 @@ const VIEW = {
                 const over = miss.filter(r => r.out === '再約一場'), notIn = miss.filter(r => r.out !== '再約一場');
                 if (over.length && x.slots.length) o += '<p><span class="out">再約一場：</span>' + over.map(r => h(r.name)).join('、') + '</p>';
                 if (notIn.length && x.slots.length) o += '<p><span class="out">沒排到：</span>' + notIn.map(r => h(r.name) + '（' + h(r.out) + '）').join('、') + '</p>';
-                if (x.n) o += '<details><summary>報名順序，誰幾點喊的</summary><div>' + x.list.map(r => '<a class="row" href="#p-' + h(r.key) + '"><time>' + hm(r.at) + '</time><span class="m">' + h(r.name) + (r.by ? ' <small>' + h(r.by) + (r.src === 'schedule' ? ' 貼名單' : ' 幫報') + '</small>' : r.via === 'sticker' ? ' <small>貼圖</small>' : '') + '</span>' + (dOf(r.at) !== day ? '<span class="e">' + md(dOf(r.at)) + ' 喊的</span>' : '') + '</a>').join('') + '</div></details>';
+                if (x.n) o += '<details><summary>報名順序，誰幾點喊的</summary><div>' + x.list.map(r => '<a class="row" href="#p-' + h(r.key) + '"><time>' + hm(r.at) + '</time><span class="m">' + h(r.name) + (r.by ? ' <small>' + h(r.by) + (r.src === 'schedule' ? ' 貼名單' : ' 幫報') + '</small>' : r.via === 'sticker' ? ' <small>貼圖</small>' : r.via === 'emoji' ? ' <small>表情貼</small>' : '') + '</span>' + (dOf(r.at) !== day ? '<span class="e">' + md(dOf(r.at)) + ' 喊的</span>' : '') + '</a>').join('') + '</div></details>';
                 o += '<p class="sub">AI ' + (g.ai ? '開著' : '關著') + '，喊缺人' + (g.short ? '開著' : '關著') + '，名單 ' + g.players + ' 人' + (g.unpaired ? '，' + g.unpaired + ' 個 LINE 帳號還沒配對' : '') + (g.last ? '，最後動作 ' + (dOf(g.last) === d.today ? '' : md(dOf(g.last)) + ' ') + hm(g.last) : '') + '</p>' + linkRows(g, d.groups.indexOf(g)) + '<a class="lk go" href="#m-' + h(g.key) + '">改名單、開關功能</a></section>';
             }
             if (d.left.length) o += '<h2>已經離開的群組</h2>' + d.left.map(g => '<div class="row"><span class="m">' + h(g.name) + '</span><span class="e">' + md(dOf(g.at)) + ' 離開，連結打不開</span></div>').join('');
@@ -693,13 +693,15 @@ const VIEW = {
         load: () => ['stickers'],
         draw() {
             const d = data, all = d.on.concat(d.seen);
-            head(d.on.length ? d.on.length + ' 張貼圖算報名' : '還沒有貼圖算報名', '傳這些貼圖就等於打 +1，每一團分開設', d.on.length ? 'happy' : 'wait', 'flag');
-            const card = (x, i) => '<div class="sk"><span class="si"><img src="' + h(demo ? skDemo(x.s) : 'https://stickershop.line-scdn.net/stickershop/v1/sticker/' + x.s + '/android/sticker.png') + '" alt="貼圖" loading="lazy"><small hidden>圖片載不出來<br>編號 ' + h(x.s) + '</small></span><div class="sg">' +
+            head(d.on.length ? d.on.length + ' 個貼圖、表情貼算報名' : '還沒有貼圖算報名', '傳這些貼圖或表情貼就等於打 +1，每一團分開設', d.on.length ? 'happy' : 'wait', 'flag');
+            // 表情貼：packageId 是 emoji:<productId>；只有替代字的（Android 內建）沒有圖，寫替代字
+            const emo = x => /^emoji/.test(x.p), pic = x => demo ? skDemo(Number(x.s) || 0) : /^emoji:/.test(x.p) ? 'https://stickershop.line-scdn.net/sticonshop/v1/sticon/' + x.p.slice(6) + '/iPhone/' + x.s + '.png' : x.p === 'emoji-text' ? '' : 'https://stickershop.line-scdn.net/stickershop/v1/sticker/' + x.s + '/android/sticker.png';
+            const card = (x, i) => '<div class="sk"><span class="si">' + (pic(x) ? '<img src="' + h(pic(x)) + '" alt="' + (emo(x) ? '表情貼' : '貼圖') + '" loading="lazy"><small hidden>圖片載不出來<br>' + (emo(x) ? '表情貼 ' + h(x.t || x.s) : '編號 ' + h(x.s)) + '</small>' : '<small>表情貼<br>' + h(x.s) + '</small>') + '</span><div class="sg">' + (emo(x) ? '<small>表情貼</small>' : '') +
                 (x.seen.length ? '<small>' + x.seen.map(k => h(gname(k))).join('、') + ' 傳過</small>' : '') +
                 d.live.map(g => '<label><span>' + h(g.name) + '</span><select data-i="' + i + '" data-g="' + h(g.key) + '">' + ['不算', '+1', '+2', '+3', '+4', '+5'].map((t, n) => '<option value="' + n + '"' + (n === (x.n[g.key] || 0) ? ' selected' : '') + '>' + t + '</option>').join('') + '</select></label>').join('') + '</div></div>';
             $('v').innerHTML = (d.on.length ? '<div class="card">' + d.on.map((x, i) => card(x, i)).join('') + '</div>' : '') +
                 (d.seen.length ? '<h2>最近傳過，還沒設定的</h2><p class="sub">選 +1 就開始算。只記哪一張貼圖、哪一團傳過，不記是誰。</p><div>' + d.seen.map((x, i) => card(x, d.on.length + i)).join('') + '</div>' : '') +
-                '<h2>想加新的貼圖</h2><p>先在群組傳一次那張貼圖，再回來按「更新」，就會出現在這頁。</p><p>也可以在群組長按那張貼圖，按「回覆」，打「算+1」。不要了就回覆「取消貼圖」。</p>';
+                '<h2>想加新的貼圖</h2><p>先在群組傳一次那張貼圖，再回來按「更新」，就會出現在這頁。</p><p>也可以在群組長按那張貼圖，按「回覆」，打「算+1」。不要了就回覆「取消貼圖」。</p><p>表情貼也一樣：整則只有那個表情貼才算。用 Android 傳的內建表情貼，LINE 不給編號，請用 iPhone 傳一次再設。</p>';
             // 圖片載不出來就換成編號，不影響設定
             $('v').querySelectorAll('.si img').forEach(m => { const bad = () => { m.hidden = true; m.nextElementSibling.hidden = false; }; m.onerror = bad; if (m.complete && !m.naturalWidth) bad(); });
             $('v').querySelectorAll('.sk select').forEach(s => {
@@ -707,7 +709,8 @@ const VIEW = {
                 s.onchange = () => {
                     const n = Number(s.value);
                     s.value = was;
-                    ask({ title: n ? '這張貼圖在' + g.name + '算 +' + n + '？' : '這張貼圖在' + g.name + '不算報名？', html: '<img class="sb" alt="" src="' + h(s.closest('.sk').querySelector('img').src) + '">',
+                    const im0 = s.closest('.sk').querySelector('img'), kw = emo(x) ? '這個表情貼' : '這張貼圖';
+                    ask({ title: n ? kw + '在' + g.name + '算 +' + n + '？' : kw + '在' + g.name + '不算報名？', html: im0 ? '<img class="sb" alt="" src="' + h(im0.src) + '">' : '<p>' + h(x.s) + '</p>',
                         body: !n ? '以後在這團傳這張，球經不會當成報名。已經報名的不會取消。' : n === 1 ? '以後在這團傳這張，就等於打 +1。之前傳過的不會補報名。' : '以後在這團傳這張，就等於打 +' + n + '，球經會問另外 ' + (n - 1) + ' 位是誰。之前傳過的不會補報名。',
                         yes: n ? '對，算 +' + n : '不算', no: '先不要', run: () => post({ act: 'sticker', g: g.key, p: x.p, s: x.s, n }) });
                     const im = $('dx').querySelector('img'); if (im) { im.onerror = () => { im.hidden = true; }; }
@@ -909,7 +912,7 @@ function evRow(e, showG) {
         sched: ['', '貼名單', w + '，' + (x.n || (x.list || []).length) + ' 位'], nogame: ['no', '不成團', w + ' 說的'], regame: ['ok', '恢復成團', w + ' 說的'], clear: ['no', '清空', w + ' 清掉 ' + names(x.list)], restore: ['ok', '復原', w + ' 放回 ' + names(x.list)],
         ban: ['mid', '記點', names(x.list) + (x.list && x.list[0] && x.list[0].avail ? '，' + md(x.list[0].avail) + ' 可再用' : '') + (x.auto ? '（自動）' : '')], unban: ['', '取消記點', names(x.list)], addp: ['', '加球員', w + ' 加了 ' + me], set: ['', '改設定', w + ' ' + h(x.t)], grab: ['ok', '搶到場地', w + '：' + h(x.t)], ungrab: ['', '取消搶到', w + '：' + h(x.t)], backup: ['', '備份', w + ' 做了一份備份'],
     }[e.act] || ['', e.act, w];
-    const tags = [e.tday && e.tday !== day ? (e.tday === add(day, 1) ? '打明天的' : '打 ' + md(e.tday) + ' 的') : '', x.via === 'sticker' ? '貼圖' : '', x.src === 'ai' ? 'AI 看懂的' : '', e.src === 'dm' ? '私訊' : e.src === 'admin' ? '在後台改的' : ''].filter(Boolean).join('，');
+    const tags = [e.tday && e.tday !== day ? (e.tday === add(day, 1) ? '打明天的' : '打 ' + md(e.tday) + ' 的') : '', x.via === 'sticker' ? '貼圖' : x.via === 'emoji' ? '表情貼' : '', x.src === 'ai' ? 'AI 看懂的' : '', e.src === 'dm' ? '私訊' : e.src === 'admin' ? '在後台改的' : ''].filter(Boolean).join('，');
     const key = e.card || e.wcard;
     return '<' + (showG && key ? 'a href="#p-' + h(key) + '"' : 'div') + ' class="row"><time>' + (showG ? hm(e.at) : md(day)) + '</time><span class="m"><span class="k ' + T[0] + '">' + ico(KI[e.act] || 'list') + h(T[1]) + '</span> ' + T[2] + (tags ? ' <small>' + tags + '</small>' : '') + '</span><span class="e">' + (showG ? h(gname(e.g)) : hm(e.at)) + '</span></' + (showG && key ? 'a' : 'div') + '>';
 }

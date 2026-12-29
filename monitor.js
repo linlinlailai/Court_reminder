@@ -609,7 +609,7 @@ const VIEWS = {
         const live = st.groups.filter(g => !g.left), map = new Map(), id = (p, s) => p + '/' + s;
         const of = (p, s) => map.get(id(p, s)) || map.set(id(p, s), { p, s, n: {}, seen: [] }).get(id(p, s));
         const lists = await Promise.all(live.map(g => d.kvGetJson(env, (g.gid === 'main' ? '' : 'g:' + g.gid + ':') + 'line_stickers', [])));
-        live.forEach((g, i) => { for (const x of lists[i]) if (x && x.stickerId) of(String(x.packageId || ''), String(x.stickerId)).n[g.key] = x.count || 1; });
+        live.forEach((g, i) => { for (const x of lists[i]) if (x && x.stickerId) { const o = of(String(x.packageId || ''), String(x.stickerId)); o.n[g.key] = x.count || 1; if (x.text) o.t = String(x.text).slice(0, 30); } });
         const set = [...map.keys()];
         for (const x of await stub.stickersSeen()) { const g = live.find(y => y.gid === x.gid); if (g && !set.includes(id(x.p, x.s))) of(x.p, x.s).seen.push(g.key); }
         const all = [...map.values()];
