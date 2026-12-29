@@ -3166,6 +3166,96 @@ const CUTE_LATE = [
 // 「明天名單」「明天 名單」「名單 明天」「明天的報名名單」「明天幾個人」「明天誰要打」：看明天的報名（不用 AI）
 const TOMORROW_LIST_RE = /^(看)?明天(的)?(報名|打球)?名單(呢)?[?？]?$|^(報名|打球)?名單明天(的)?[?？]?$|^明天(的)?(人數|幾個人|幾人|幾位|多少人)(了|呢|啊)?[?？]*$|^明天(有)?誰(報名|要打|要打球|\+1|會來|來)?(了|呢|啊)?[?？]?$/;
 const LIST_SIGNUPS_RE = /^(看)?(今天|今晚)?(的)?(報名|打球)?名單(呢)?[?？]?$|^(今天|今晚|現在|目前)?(的)?(人數|幾個人|幾人|幾位|多少人)(了|呢|啊)?[?？]*$|^(今天|今晚)?誰(有)?(報名|要打|要打球|\+1|會來|來)(了|呢|啊)?[?？]?$|^(今天|今晚)?有誰(報名|要打|要打球|\+1|會來|來)?(了|呢|啊)?[?？]?$|^(今天|今晚)誰(了|呢|啊)?[?？]?$/;
+// === 星期幾、日期報名（韋伶 12-29「一週內都記」：UC 的 Carol 週二打「週三+1，週四+1」）===
+// 「週三+1」「星期四-1」「禮拜五+1」「12/31+1」「1月2日+1」「31號+1」「小明 週四+1」：今天起一週內（今天～第 6 天）的都記在那天，
+// 到那天就是那天的名單。剛好是今天就是今天、是明天就是明天。超過一週、已經過了、看不懂的日子：不記，回一句。
+// 一則裡只有一個日子才算（「本週打球改週三或週四」是聊天）；名單上真的有人叫這個名字，人名優先。
+const DAY_EXPR_SRC = '(?:(下|這|本)個?)?(?:週|周|星期|禮拜|拜)([一二三四五六日天1-7])|(\\d{1,2})[/／](\\d{1,2})(?!\\d)|(?:(\\d{1,2})月)?(\\d{1,2})[日號号]';
+const DAY_EXPR_ALL = new RegExp(DAY_EXPR_SRC, 'g');
+const DAY_AHEAD_MAX = 6; // 今天起第 6 天（一週內）
+function wdIndexMon(dateStr) { return (new Date(dateStr + 'T00:00:00Z').getUTCDay() + 6) % 7; } // 週一 0 … 週日 6
+function dayOfMonthDay(month, d, today) {
+    const y0 = Number(today.slice(0, 4));
+    let best = null;
+    for (const y of [y0 - 1, y0, y0 + 1]) {
+        const s = `${y}-${String(month).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+        const dt = new Date(s + 'T00:00:00Z');
+        if (isNaN(dt) || dt.getUTCMonth() + 1 !== month || dt.getUTCDate() !== d) return null; // 2/30 這種沒有的日子
+        const diff = Math.round((dt - new Date(today + 'T00:00:00Z')) / 86400000);
+        if (!best || Math.abs(diff) < Math.abs(best.diff)) best = { date: s, diff };
+    }
+    return best;
+}
+// 一個日子的字 → { date, diff } 或 { bad }
+function resolveDayExpr(m, today) {
+    if (m[2]) {
+        const idx = '一二三四五六'.indexOf(m[2]) >= 0 ? '一二三四五六'.indexOf(m[2]) : /[日天7]/.test(m[2]) ? 6 : Number(m[2]) - 1;
+        const w0 = wdIndexMon(today);
+        let diff;
+        if (m[1] === '下') diff = 7 - w0 + idx;
+        else if (m[1]) { diff = idx - w0; if (diff < 0) return { bad: 'past' }; }
+        else diff = (idx - w0 + 7) % 7;
+        return { date: addDays(today, diff), diff };
+    }
+    const month = Number(m[3] || m[5] || 0), d = Number(m[4] || m[6]);
+    if (!month) { // 「31號」：這個月的，過了就是下個月的
+        const t = new Date(today + 'T00:00:00Z');
+        const mo = d >= t.getUTCDate() ? t.getUTCMonth() + 1 : (t.getUTCMonth() + 1) % 12 + 1;
+        return dayOfMonthDay(mo, d, today) || { bad: 'invalid' };
+    }
+    if (month < 1 || month > 12) return { bad: 'invalid' };
+    return dayOfMonthDay(month, d, today) || { bad: 'invalid' };
+}
+function dayExprsIn(s) { return [...String(s).matchAll(DAY_EXPR_ALL)]; }
+// 這句話裡唯一的一個日子（名單上有人叫這個名字的不算）：{ expr, date, diff } / { expr, bad } / null
+async function dayExprOf(s, today = taipeiToday()) {
+    const ms = dayExprsIn(s);
+    if (ms.length !== 1 || /今天|今晚|今日|明天|明日/.test(s)) return null;
+    const expr = ms[0][0];
+    const players = await loadSitePlayers().catch(() => []);
+    if (players.some(p => playerNameTokens(p).includes(expr.toLowerCase()))) return null;
+    const r = resolveDayExpr(ms[0], today);
+    if (r.bad) return { expr, bad: r.bad };
+    if (r.diff < 0) return { expr, bad: 'past' };
+    if (r.diff > DAY_AHEAD_MAX) return { expr, bad: 'far', date: r.date };
+    return { expr, date: r.date, diff: r.diff };
+}
+function dayBadText(dd, today = taipeiToday()) {
+    if (dd.bad === 'past') return `「${dd.expr}」已經過了，這次沒有記`;
+    if (dd.bad === 'invalid') return `「${dd.expr}」沒有這一天喔，這次沒有記`;
+    return `「${dd.expr}」${dd.date ? `是 ${fmtMD(dd.date)}，` : ''}超過一週了，只能先報到 ${fmtMD(addDays(today, DAY_AHEAD_MAX))}，這次沒有記；前一週再報就好`;
+}
+// 回覆裡的「今天／明天／週四（12/31）」
+function dayWordOf(date) {
+    const today = taipeiToday();
+    if (!date || date === today) return '今天';
+    const d = new Date(date + 'T00:00:00Z');
+    const wd = '日一二三四五六'[d.getUTCDay()];
+    if (date === addDays(today, 1)) { const sc = scopeStore.getStore(); return sc && sc.daySaid ? `明天（週${wd}）` : '明天'; }
+    return `週${wd}（${d.getUTCMonth() + 1}/${d.getUTCDate()}）`;
+}
+// 「週三+1，週四+1」「週三週四+1」「週三、週四都+1」「週三+1 週四+1」：拆成一天一段
+const DAY_MULTI_SEP = '[\\s、,，和跟及/／&]*';
+function daySplitSegs(text) {
+    const t = String(text).trim().replace(/＋/g, '+').replace(/－/g, '-').replace(/１/g, '1');
+    if (dayExprsIn(t).length < 2 || /今天|今晚|明天/.test(t)) return null;
+    const each = new RegExp(`^(?:(?:${DAY_EXPR_SRC})${DAY_MULTI_SEP}(?:也|我)?\\s*(?:\\+1|-1)${DAY_MULTI_SEP})+$`);
+    if (each.test(t)) return [...t.matchAll(new RegExp(`(${DAY_EXPR_SRC})${DAY_MULTI_SEP}((?:也|我)?\\s*(?:\\+1|-1))`, 'g'))].map(m => m[1] + m[8].replace(/\s+/g, ''));
+    const shared = t.match(new RegExp(`^((?:(?:${DAY_EXPR_SRC})${DAY_MULTI_SEP}){2,7})(?:都|我都|我)?\\s*(\\+1|-1)$`));
+    if (shared) return dayExprsIn(shared[1]).map(m => m[0] + shared[shared.length - 1]);
+    return null;
+}
+// 「週四名單」「12/31 幾個人」「週四有誰」
+const DAY_LIST_TAIL_RE = /^(的)?(報名|打球)?名單(呢)?[?？]?$|^(的)?(人數|幾個人|幾人|幾位|多少人)(了|呢|啊)?[?？]*$|^(有)?誰(報名|要打|要打球|\+1|會來|來)?(了|呢|啊)?[?？]?$/;
+async function dayListAsk(env, compact) {
+    const m = compact.match(/^看?(.+)$/);
+    const ms = dayExprsIn(m[1]);
+    if (ms.length !== 1 || ms[0].index !== 0 || !DAY_LIST_TAIL_RE.test(m[1].slice(ms[0][0].length))) return null;
+    const dd = await dayExprOf(m[1]);
+    if (!dd) return null;
+    if (dd.bad) return dd.bad === 'far' ? `${dd.date ? fmtMD(dd.date) : `「${dd.expr}」`}超過一週，還沒開放報名` : dayBadText(dd);
+    return await lineListSignups(env, dd.date);
+}
 
 async function kvGetJson(env, key, fallback) {
     const raw = await env.BALL_KV.get(key);
@@ -3404,6 +3494,7 @@ function clubTopicText(key) {
             '• 宇溢+1、宇溢 裕生 +1：幫別人報名\n' +
             '• -1：取消自己的；幫別人取消打「宇溢-1」\n' +
             '• 明天+1、明天-1：先報明天的\n' +
+            '• 週四+1、12/31+1：先報一週內的那天；週四名單：看那天的\n' +
             '• 名單、今天有誰：看誰報名；明天名單：看明天的\n' +
             '• 今天全部取消、明天全部取消：清掉一整天（要回「確定」，30 分鐘內「復原名單」）\n' +
             '• 今天有成團嗎：4 個人以上就成團\n' +
@@ -3523,7 +3614,7 @@ function helpPages() {
         R('+1', '報名今天', 'do'), R('-1', '取消自己的', 'do'), R('明天+1', '報名明天', 'do'), R('明天-1', '取消明天的', 'do'),
         R('幫報名 富翔', '幫別人報名（富翔+1 也行）', 'fill', 'proxyplus'), R('幫取消 富翔', '幫別人取消（富翔-1 也行）', 'fill', 'proxyminus'),
         R('+2', '帶一位朋友，我問名字', 'do'), R('名單', '看今天誰報名', 'do'), R('明天名單', '看明天誰報名', 'do'),
-    ], notes: ['晚到+1、算我一個、開團問「打球嗎」都算報名', '我今天不打了、今天請假 也算 -1'] });
+    ], notes: ['晚到+1、算我一個、開團問「打球嗎」都算報名', '我今天不打了、今天請假 也算 -1', '週四+1、12/31+1 先報一週內的那天，週四名單看那天'] });
     pages.push({ key: 'notice', title: '排名單', say: '排名單說明', sum: '生通知、明天的名單、不成團', rows: [
         ...(scope().dm ? [
             // 私訊裡點：跟打字一樣只給預覽，不用先問
@@ -4096,6 +4187,7 @@ const HELP_TEXT = '我是可愛球經 🏸 我會這些：\n' +
     '• 冠勳 宇溢 +1、我跟Roger+1：一次幫好幾個人報名\n' +
     '• -1、我今天不打了：取消自己今天的報名（別人幫你報的也會取消）；幫別人取消打「名字-1」，例如「富翔-1」\n' +
     '• 明天+1、明天-1：先報名／取消明天的（要講「明天」才算明天）\n' +
+    '• 週四+1、12/31+1、週四-1：先報名／取消一週內的那天；週四名單：看那天誰報名\n' +
     '• 宇溢也+1：幫別人報名\n' +
     '• 開團問「打球嗎」「今天有人要打嗎」的人也算 +1\n' +
     '• 名單、今天有誰、誰要打、幾個人了：看今天誰報名；「明天名單」看明天的\n' +
@@ -5006,7 +5098,7 @@ const AI_CHAT_PROMPT = `你是「可愛球經」，{WHO}，個性可愛、活潑
 - 他在問今天誰報名、幾個人、幾點打、誰被禁用、天氣時，才用【今天的資料】直接回答，要把人數、名字、時間、溫度講出來；資料裡沒有的不要編。
 - 跟羽球無關的問題（吃什麼、閒聊、常識、生活、推薦）也要像朋友一樣認真給具體的回答，例如問晚餐就直接推薦 2～3 樣（打完球可以補充蛋白質，像雞胸便當、牛肉麵、火鍋）；不要說「我只懂羽球」「不知道」來推掉。你查不到即時的店家、營業時間、新聞，就給一般的建議，不要編店名、地址、價格。
 - 對方像是要報名、取消、改時間，或問怎麼用，就照下面的指令簡單教他，想看全部打「功能」：
-  報名打「+1」、幫別人報「名字+1」、明天的「明天+1」；取消打「-1」、幫別人「名字-1」；看誰報名打「名單」；
+  報名打「+1」、幫別人報「名字+1」、明天的「明天+1」、一週內別天的「週四+1」；取消打「-1」、幫別人「名字-1」；看誰報名打「名單」；
   排搶場地名單打「生通知」；改時間打「改 20:00」、幫別人「名字 改 20:00」；記點打「記點 名字」、看禁用打「禁用名單」；
   人不夠打「今天不成團」。不要說出這裡沒有的指令。
 - 他的訊息前面如果有「（他在「回覆」…這一句：…）」，他說的「這句」「這個」「他說的」就是那一句，直接針對那一句回答（翻譯、看文法、解釋都可以），不要再叫他貼一次；只有寫找不到原文、前面對話也看不出來時，才請他把那句打出來。
@@ -5914,6 +6006,8 @@ function aiIntentBlocked(msg, text, intent) {
     if (act === 'move') return !/\d/.test(normalizeClock(String(text || ''))) && !/[一二三四五六七八九十兩]+\s*點/.test(String(text || ''));
     if (!['plus', 'minus', 'proxy_plus', 'proxy_minus'].includes(act)) return false;
     const t = String(text || '');
+    // 寫了星期幾、日期（「本週打球改週三或週四」）：規則看得懂的已經記了，AI 不能自己猜是今天（韋伶 12-29）
+    if (dayExprsIn(t.normalize('NFKC')).length) return true;
     // 「我不行」「我不行了」：規則已經問過或當聊天，AI 不能自己當成 -1
     { const c = t.normalize('NFKC').replace(/@\S+/g, '').replace(/\s+/g, ''); if (NOT_OK_ONLY_RE.test(c) || NOT_OK_CHAT_RE.test(c) || LEAVE_ONLY_RE.test(c)) return true; if (/請假/.test(c) && !/不打|不去|不來|-1|取消/.test(c)) return true; }
     const others = mentionsOthers(msg) || /@(?!可愛球經)\S/.test(t);
@@ -6055,8 +6149,10 @@ async function handleLineEventCore(env, event) {
 
     const text = String(msg.text || '').trim();
     // 「我+1，冠勳也+1」：一則裡好幾段報名，一段一段處理再一起回
-    const segs = text.split(/[，,；;。\n]+/).map(t => t.trim()).filter(Boolean);
-    if (segs.length >= 2 && segs.length <= 6 && !/\d{1,2}[:：]\d{2}/.test(text) && segs.every(t => /(\+1|＋1|\+\+|-1|－1)\s*$/.test(t))) {
+    // 「週三+1，週四+1」「週三週四+1」：一天一段（韋伶 12-29「一週內都記」）
+    const daySegs = daySplitSegs(text);
+    const segs = daySegs || text.split(/[，,；;。\n]+/).map(t => t.trim()).filter(Boolean);
+    if (daySegs || (segs.length >= 2 && segs.length <= 6 && !/\d{1,2}[:：]\d{2}/.test(text) && segs.every(t => /(\+1|＋1|\+\+|-1|－1)\s*$/.test(t)))) {
         const out = [];
         for (let i = 0; i < segs.length; i++) {
             const r = await handleLineEventCore(env, { ...event, message: { ...msg, id: msg.id ? `${msg.id}_${i}` : msg.id, text: segs[i] } });
@@ -6074,6 +6170,8 @@ async function handleLineEventCore(env, event) {
     let remark = '';
     const tailM = compact.match(/^(.*?(?:\+1|\+\+|-1))((?:\+1)+|[^0-9+\-][^+\-]{0,14})$/);
     if (tailM && !/[嗎?？誰幾]/.test(tailM[2])) { remark = tailM[2]; compact = tailM[1]; }
+    // 「+1 週四」：日子寫在後面也算那天
+    if (remark && dayExprsIn(remark).length === 1 && !dayExprsIn(compact).length) { const e = dayExprsIn(remark)[0][0]; compact = e + compact; remark = remark.replace(e, ''); }
 
     // 14:00 後「重新生通知」先問過，2 分鐘內回「確定」才整份重排（韋伶 12-27「好」）
     if (groupId && CLEAR_YES_RE.test(compact)) {
@@ -6166,6 +6264,8 @@ async function handleLineEventCore(env, event) {
     if (GAME_ON_Q_RE.test(compact)) return await gameOnAnswer(env);
     if (TOMORROW_LIST_RE.test(compact)) return await lineListSignups(env, addDays(taipeiToday(), 1));
     if (LIST_SIGNUPS_RE.test(compact)) return await lineListSignups(env);
+    // 「週四名單」「12/31 幾個人」：那天報了誰（一週內）
+    if (dayExprsIn(compact).length === 1) { const dl = await dayListAsk(env, compact); if (dl) return dl; }
     // 別的球團：「功能」是短選單，細項打「人頭卡說明」這類；全部指令打「全部功能」
     { const ch = clubHelpReply(compact); if (ch) return ch; }
     if (HELP_RE.test(compact)) return helpAllCard();
@@ -6300,12 +6400,24 @@ async function handleLineEventCore(env, event) {
         day = addDays(taipeiToday(), 1);
         sc = compact.replace('明天', '');
     }
+    // 「週四+1」「12/31+1」「小明 週四+1」「週四打球嗎」：一週內的那天（韋伶 12-29「一週內都記」）；只有一個日子、而且去掉日子是報名的樣子才算
+    let dayExpr = null, saidToday = false;
+    if (day === null && dayExprsIn(compact).length === 1) {
+        const dd = await dayExprOf(compact);
+        const rest = dd ? compact.replace(dd.expr, '').replace(/^的/, '') : '';
+        if (dd && rest && (/(\+[1-9２-９]|\+\+|-1)$/.test(rest) || NATURAL_PLUS_RE.test(rest) || OPENER_RE.test(rest))) {
+            if (dd.bad) return dayBadText(dd);
+            dayExpr = dd.expr; sc = rest;
+            if (dd.diff === 0) saidToday = true; else day = dd.date;
+            const st = scopeStore.getStore(); if (st) st.daySaid = true;
+        }
+    }
     // 沒寫哪天的 +1／-1：剛有人喊「明天+1」就先問（回答時 forceDay 指定那天）
     let askDay = false;
     const plusMinusLike = /(\+[1-9２-９]|\+\+|-1)$/.test(sc) || NATURAL_PLUS_RE.test(sc) || NATURAL_MINUS_RE.test(sc);
     if (plusMinusLike) {
-        if (day === null) { const d = await plusDayOf(env, event, compact); if (d === 'ask') askDay = true; else day = d; }
-        await noteTmrCall(env, event, compact, day);
+        if (day === null && !saidToday) { const d = await plusDayOf(env, event, compact); if (d === 'ask') askDay = true; else day = d; }
+        await noteTmrCall(env, event, saidToday ? '今天' : compact, day);
     }
     const tmrDay = addDays(taipeiToday(), 1);
     const askItem = { text, msgId: msg.id };
@@ -6401,14 +6513,14 @@ async function handleLineEventCore(env, event) {
         if (!/[A-Za-z\u4e00-\u9fff]/.test(rawName)) return null;
         const players = await loadSitePlayers();
         // 很長的就看是不是一串名字（「冠勳 友志 Roger 富翔 顯德 +1」），不是就當聊天
-        if (rawName.length > 12) return await proxyMany(env, { userId, groupId, msgId: msg.id, text, day, players });
+        if (rawName.length > 12) return await proxyMany(env, { userId, groupId, msgId: msg.id, text, day, players, dayExpr });
         const { matches, bySound } = findPlayersByName(rawName, players, await loadPinyin());
         if (matches.length > 1) {
             return `「${rawName}」有 ${matches.length} 位：${matches.map(p => `${p.label}（${fullNameOf(p)}）`).join('、')}，請改打中文名，例如「${String(matches[0].label).split(/\s+/)[0]}也+1」`;
         }
         if (matches.length === 0) {
             // 「冠勳 宇溢 +1」「冠勳、宇溢+1」：一次幫好幾個人報名
-            const multi = await proxyMany(env, { userId, groupId, msgId: msg.id, text, day, players });
+            const multi = await proxyMany(env, { userId, groupId, msgId: msg.id, text, day, players, dayExpr });
             if (multi) return multi;
             // 中文長句（「要不要吃宵夜+1」）多半是聊天，不回；名字通常 2～4 個字，英文名可以長一點
             const looksLikeName = /[A-Za-z]/.test(rawName) ? rawName.length <= 12 : rawName.length <= 4;
@@ -7154,9 +7266,10 @@ async function plusAfterWho(env, userId, note) {
 }
 
 // 「冠勳 宇溢 +1」「冠勳、宇溢也+1」「我跟冠勳+1」：一次幫好幾個人報名；一個名字都對不到就回 null
-async function proxyMany(env, { userId, groupId, msgId, text, day, players }) {
+async function proxyMany(env, { userId, groupId, msgId, text, day, players, dayExpr = null }) {
     let t = text.replace(/＋/g, '+');
-    if (day) t = t.replace('明天', '');
+    if (dayExpr) { const e = dayExprsIn(t)[0]; if (e) t = t.slice(0, e.index) + ' ' + t.slice(e.index + e[0].length); }
+    else if (day) t = t.replace('明天', '');
     const m = t.match(/^(.*?)\s*也?\s*(\+\s*[1１一]|\+\+|加[一1]|\+)/);
     if (!m) return null;
     const split = re => m[1].split(re).map(x => x.replace(/也$/, '').trim()).filter(Boolean);
@@ -7185,7 +7298,7 @@ async function proxyMany(env, { userId, groupId, msgId, text, day, players }) {
         }
     }
     if (added.length === 0) return null;
-    const dayWord = (day || taipeiToday()) === taipeiToday() ? '今天' : '明天';
+    const dayWord = dayWordOf(day);
     const fresh = added.filter(r => r.status === 'added');
     const lines = [];
     if (fresh.length) lines.push(tidy(pickOne(CUTE_PROXY)(fresh.map(r => r.name).join('、'), dayWord, Math.max(...fresh.map(r => r.total)))));
@@ -7232,7 +7345,7 @@ async function handlePlusNames(env, userId, groupId, msgId, text, compact) {
             unknown.push(t);
         }
     }
-    const dayWord = pending.date === taipeiToday() ? '今天' : '明天';
+    const dayWord = dayWordOf(pending.date);
     if (added.length === 0 && ambiguous.length === 0) {
         // 一個都對不到：提醒一次，再對不到就當作他在聊天，不再追問
         if (pending.warned) { await env.BALL_KV.delete(plusPendingKey(userId)); return null; }
@@ -7302,22 +7415,23 @@ function tidy(t) {
 
 function signupConfirm(res, extra = null, proxy = false) {
     if (!res) return null;
-    const dayWord = res.date === taipeiToday() ? '今天' : '明天';
+    const dayWord = dayWordOf(res.date);
     if (res.status === 'already' && res.offList) return `${tidy(`${res.name} ${dayWord}有報名，但貼的名單上沒有`)}，要排進去打「${res.offList}」`;
     const line = tidy(pickOne(res.status === 'already' ? CUTE_ALREADY : CUTE_ADDED)(res.name, dayWord, res.pos));
     const out = extra && res.status !== 'already' ? `${line} ${extra}` : line;
     // 剛報名的：回覆下面一個「我要取消」（點了＝打 -1；幫別人報的＝打「小明-1」）
     // 只在私訊給：群組裡快速回覆按鈕每個人都看得到，別人點了會變成取消他自己（韋伶 12-28「為什麼有人+1我這邊會跳出一個按鈕」）
     if (HELP_QUICK_UNDO && res.status === 'added' && scope().dm) {
-        const tmr = dayWord === '明天';
-        regQuick(out, proxy ? [[`取消${res.name}${tmr ? '明天' : ''}`, `${res.name}${tmr ? '明天' : ''}-1`]] : [[tmr ? '我要取消明天的' : '我要取消（-1）', tmr ? '明天-1' : '-1']]);
+        const tmr = res.date === addDays(taipeiToday(), 1), later = res.date !== taipeiToday() && !tmr;
+        const dw = tmr ? '明天' : later ? res.date.slice(5).replace(/^0/, '').replace('-0', '/').replace('-', '/') : '';
+        regQuick(out, proxy ? [[`取消${res.name}${dw}`, `${res.name}${dw}-1`]] : [[dw ? `我要取消${dw}的` : '我要取消（-1）', dw ? `${dw}-1` : '-1']]);
     }
     return out;
 }
 
 async function minusConfirm(env, n, name, date) {
     const day = date || taipeiToday();
-    const dayWord = day === taipeiToday() ? '今天' : '明天';
+    const dayWord = dayWordOf(day);
     if (!n) return tidy(pickOne(CUTE_NOT_SIGNED)(name, dayWord));
     const left = (await loadSignups(env, day)).length;
     return tidy(pickOne(CUTE_MINUS)(name, dayWord, left));
@@ -7364,7 +7478,7 @@ async function removePlayerSignups(env, player, date = null) {
 
 async function lineListSignups(env, date = null) {
     const day = date || taipeiToday();
-    const word = day === taipeiToday() ? '今天' : '明天';
+    const word = dayWordOf(day);
     const list = await loadSignups(env, day);
     if (list.length === 0) return `${word}還沒有人報名`;
     return `${word}報名 ${list.length} 人：\n` + list.map(s => s.label || (s.rawName ? `${s.rawName}（名字對不到）` : `${s.displayName || 'LINE 用戶'}（未綁定）`)).join('\n');
@@ -9163,7 +9277,7 @@ async function shortCallLine(env, day) {
     if (cfg().shortCall !== true) return null;
     if (await kvGetJson(env, noGameKey(day), null)) return null;
     const n = (await playingSignups(env, day)).length;
-    const word = day === taipeiToday() ? '今天' : '明天';
+    const word = dayWordOf(day);
     // 名單裡有別人幫人頭卡 +1 的：人數會比「第幾位」少，說一下人頭卡不算
     const note = n < (await loadSignups(env, day)).length ? '（人頭卡不算）' : '';
     if (n === 3) return `📣 ${word}目前 3 人${note}，缺一就成團！想打的快 +1`;
