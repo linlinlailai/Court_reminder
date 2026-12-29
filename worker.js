@@ -6160,6 +6160,31 @@ async function handleLineEventCore(env, event) {
         }
         return out.length ? out.join('\n') : null;
     }
+    // 網站「貼到群組，大家一起換」貼來的：一行一個人，有的「名字 改 19:00」、有的「名字-1」（韋伶 12-29）
+    // 改時間那幾行本來就能一起看懂；混了 -1 的，先把 -1 那幾行當一則跑、再把改時間那幾行當一則跑
+    const lines = text.split(/\n+/).map(t => t.trim()).filter(Boolean);
+    if (lines.length >= 2 && lines.length <= 12) {
+        const isMinus = t => /^[^:：+\-\s][^:：+]{0,29}?(?:-1|－1)$/.test(t);
+        const isMove = t => !isMinus(t) && /^[^:：+\-\s][^:：+]{0,29}?改\s*\d{1,2}[:：]\d{2}$/.test(t);
+        const minus = lines.filter(isMinus), moves = lines.filter(isMove);
+        if (minus.length && moves.length && minus.length + moves.length === lines.length) {
+            const r1 = await handleLineEventCore(env, { ...event, message: { ...msg, id: msg.id ? `${msg.id}_m0` : msg.id, text: minus.join('\n') } });
+            // -1 的人先從存好的通知拿掉（改時間那則會重寫通知，之後就不會再自動排一次）
+            const sc = scopeStore.getStore();
+            if (sc && sc.signupTouched && sc.signupTouched.size) {
+                if (!sc.signupChanges) sc.signupChanges = [];
+                await autoPlaceRun(env, [...sc.signupTouched], () => false).catch(e => auditErr('autoplace', e));
+                sc.signupTouched.clear();
+            }
+            const r2 = await handleLineEventCore(env, { ...event, message: { ...msg, id: msg.id ? `${msg.id}_m1` : msg.id, text: moves.join('\n') } });
+            const a1 = [].concat(r1 || []), a2 = [].concat(r2 || []);
+            if (!a1.length) return r2;
+            if (!a2.length) return r1;
+            // -1 的那句接在改時間那則的第一段前面（整份通知那則不動）
+            return typeof a2[0] === 'string' && typeof a1[a1.length - 1] === 'string'
+                ? [...a1.slice(0, -1), a1[a1.length - 1] + '\n' + a2[0], ...a2.slice(1)] : [...a1, ...a2];
+        }
+    }
     let compact = text.replace(/\s+/g, '').replace(/＋/g, '+').replace(/[１1]/g, '1').replace(/－/g, '-')
         // 「+一」「加一」「加1」「減一」也算：結尾的中文數字換成阿拉伯數字
         .replace(/(?:\+|加)([一二三四五])$/, (m, c) => '+' + ('一二三四五'.indexOf(c) + 1)).replace(/加([1-9])$/, '+$1')

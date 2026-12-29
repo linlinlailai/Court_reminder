@@ -67,6 +67,13 @@
         p { margin: 0 0 10px; }
         .hint { color: var(--dim); font-size: 14px; line-height: 1.55; margin: 10px 0 0; }
         .grab-note { white-space: pre-line; }
+        .diff-box { background: var(--warnb); color: var(--ink); border-radius: 18px; padding: 14px 16px; margin: 0 0 14px; }
+        .diff-box h3 { margin: 0 0 6px; font-size: 16px; color: var(--warn); }
+        .diff-box ul { margin: 6px 0 0; padding-left: 20px; }
+        .diff-box li { margin: 3px 0; line-height: 1.5; }
+        .diff-box .hint { margin-top: 8px; font-size: 13.5px; }
+        .diff-box .action-buttons { margin-top: 12px; }
+        .diff-box .btn { flex: 1 1 160px; }
         h2 + .hint { margin: -6px 0 14px; }
         .card { background: var(--card); border-radius: 26px; padding: 18px 16px; margin: 14px 0; }
         .card > :last-child { margin-bottom: 0; }
@@ -569,6 +576,7 @@
 
             <section class="card output-section">
                 <h2><span class="day-word">今天</span>的通知</h2>
+                <div class="diff-box" id="diffBox" hidden></div>
                 <textarea id="output" readonly placeholder="選好時段和人，訊息就會出現在這裡" aria-label="生成的訊息"></textarea>
                 <p class="hint" id="swapNote" hidden></p>
                 <p class="hint grab-note" id="grabNote" hidden></p>
@@ -1359,6 +1367,7 @@
             document.getElementById("output").value = message.trim();
             paintSwapNote();
             paintGrabNote();
+            paintDiff();
             saveGeneratorState();
         }
 
@@ -1436,6 +1445,113 @@
             el.hidden = !lines.length;
             el.textContent = lines.length ? '群組搶場：\n' + lines.join('\n') : '';
         }
+        // === 自己點的跟群組的名單不一樣（韋伶 12-29「不然就在網站上提醒 你因為有自己點過 跟群組的名單不同 要怎樣怎樣才會連動」）===
+        // 只有這支手機看得到自己點的；提醒列出哪幾個人不同，「貼到群組」只貼這幾個人的「名字 改 19:00」「名字-1」（不貼整份、不記點），
+        // 球經照著改好之後切回來就一樣了，提醒自己消失；「換回群組的」把自己點的放掉。還沒生通知（沒有群組名單）、不成團的日子不比
+        let groupNotice = null, groupNoticeDate = '', groupNoGame = false;
+        function takeNotice(data, date) {
+            if (!data || typeof data !== 'object') return;
+            groupNotice = data.notice || null;
+            groupNoticeDate = date;
+            groupNoGame = data.noGame === true;
+        }
+        const c7 = id => String(id).slice(0, 7);
+        const shortOf = p => String(p.label || '').split(/\s+/)[0];
+        const fullOf = p => p.id.slice(7).replace(/\d{3}$/, '');
+        // 貼到群組用的名字：簡稱只有他一個人用就寫簡稱，不然寫全名；全名也撞就不貼（球經會改錯人）
+        function msgName(p) {
+            const keys = q => [shortOf(q), fullOf(q), ...String(q.nick || '').split(/[,，]/).map(s => s.trim()).filter(Boolean)];
+            const clash = nm => players.some(q => q.id !== p.id && keys(q).includes(nm));
+            if (!clash(shortOf(p))) return shortOf(p);
+            if (fullOf(p) && !clash(fullOf(p))) return fullOf(p);
+            return null;
+        }
+        function groupDiff() {
+            const n = groupNotice;
+            if (!n || groupNoticeDate !== shownDate || groupNoGame) return null;
+            const want = {};
+            Object.keys(n.slots || {}).forEach(t => (n.slots[t] || []).forEach(id => { if (!want[c7(id)]) want[c7(id)] = t; }));
+            if (!n.manual) (n.head || []).forEach(id => { if (!want[c7(id)]) want[c7(id)] = AUTO_HEAD_SLOT; });
+            const heads = new Set([...(n.head || []), ...(n.multiHead || [])].map(c7));
+            const isHead = p => p.headCard || heads.has(c7(p.id));
+            const site = {};
+            Object.keys(assignments).forEach(t => (assignments[t] || []).forEach(id => { if (!site[c7(id)]) site[c7(id)] = t; }));
+            const findC = c => players.find(p => c7(p.id) === c);
+            const rows = [];
+            let headDiff = false;
+            for (const c of new Set([...Object.keys(site), ...Object.keys(want)])) {
+                if (site[c] === want[c]) continue;
+                const p = findC(c);
+                if (!p) continue;
+                if (isHead(p)) { headDiff = true; continue; }
+                rows.push({ p, from: want[c] || null, to: site[c] || null });
+            }
+            rows.sort((a, b) => String(a.to || a.from).localeCompare(String(b.to || b.from)));
+            return { rows, headDiff };
+        }
+        function diffText(rows) {
+            const tmr = viewOffset !== 0;
+            const minus = [], moves = [];
+            rows.forEach(r => {
+                const nm = msgName(r.p);
+                if (!nm) return;
+                if (r.to) moves.push(`${nm} ${tmr ? '明天改' : '改'} ${r.to}`);
+                else minus.push(`${nm}${tmr ? '明天' : ''}-1`);
+            });
+            return [...minus, ...moves.slice(0, 8)].join('\n');
+        }
+        function paintDiff() {
+            const box = document.getElementById('diffBox');
+            if (!box) return;
+            const d = groupDiff();
+            if (!d || !d.rows.length) { box.hidden = true; box.innerHTML = ''; return; }
+            const esc = s => String(s).replace(/[&<>"]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
+            const li = d.rows.map(r => {
+                const nm = esc(shortOf(r.p));
+                const what = !r.from ? `群組沒有，你排 ${r.to}` : !r.to ? `群組 ${r.from}，你拿掉了` : `群組 ${r.from}，你排 ${r.to}`;
+                return `<li><b>${nm}</b>：${what}${msgName(r.p) ? '' : '（跟別人同名，要自己在群組打全名）'}</li>`;
+            }).join('');
+            const moves = d.rows.filter(r => r.to && msgName(r.p)).length;
+            const grabbed = grabOn && viewOffset === 0 && d.rows.some(r => [r.from, r.to].some(t => t && grabFor(t) && (grabFor(t).n || (grabFor(t).c || []).length)));
+            const can = diffText(d.rows);
+            box.innerHTML = `<h3>這份有你自己排的，跟群組的名單不一樣</h3>`
+                + `<p class="hint" style="margin-top:0">只有你這支手機看得到，群組和別人的網站還是群組那份。</p>`
+                + `<ul>${li}</ul>`
+                + `<div class="action-buttons">`
+                + (can ? `<button class="btn go sm" onclick="pasteDiff()"><svg class="i" aria-hidden="true"><use href="#i-chat"/></svg>貼到群組，大家一起換</button>` : '')
+                + `<button class="btn sm" onclick="revertDiff()">換回群組的</button></div>`
+                + (can ? `<p class="hint">「貼到群組」只貼這幾個人怎麼換，球經改好後切回這裡，這個提醒就會消失。${moves > 8 ? '一次最多改 8 個人，其他的請再貼一次。' : ''}${grabbed ? '已經搶到場的時段，球經會先問一句，按了「確定改」才會換。' : ''}</p>` : '')
+                + (d.headDiff ? `<p class="hint">人頭卡由球經自己排，你換的人頭卡不會貼過去。</p>` : '')
+                + `<p class="hint">下面的「複製文字」「分享到 LINE」會貼出你這整份，貼到群組的話群組的名單會整份換成你這份。</p>`;
+            box.hidden = false;
+        }
+        function pasteDiff() {
+            const d = groupDiff();
+            const text = d ? diffText(d.rows) : '';
+            if (!text) return;
+            // 只開 LINE 填好字，不記點（人頭卡記點只在複製、分享整份時）
+            window.open(`https://line.me/R/msg/text/?${encodeURIComponent(text)}`);
+            showSuccessMessage('貼到群組後，球經改好，切回這裡就會跟著換');
+        }
+        async function revertDiff() {
+            const d = groupDiff();
+            if (!d || !d.rows.length) return;
+            if (!await sure(`把你自己排的 ${d.rows.length} 位換回群組的名單？`, '換回群組的')) return;
+            d.rows.forEach(({ p, from }) => {
+                handPlaced.delete(p.id);
+                if (from) { placePlayer(p.id, from); noticeSeen[c7(p.id)] = from; autoPlaced.add(p.id); }
+                else if (playerStatus[p.id]) {
+                    const t = playerStatus[p.id];
+                    assignments[t] = (assignments[t] || []).filter(x => x !== p.id);
+                    if (!assignments[t].length) delete assignments[t];
+                    delete playerStatus[p.id];
+                }
+            });
+            updatePlayerButtons();
+            updateOutput();
+            showSuccessMessage('換回群組的名單了');
+        }
+
         // 照群組最新的通知換時段：群組換過的人跟著換、群組拿掉的人拿掉；群組沒動的照網站上的（你點過的不會被蓋掉）
         function syncWithNotice(notice, findP) {
             const want = {}; // 卡號 → 時段
@@ -1808,6 +1924,7 @@
                 const res = await fetch(`${WORKER_URL}/line-notice?date=${date}`);
                 const data = await res.json();
                 if (data && data.notice) notice = data.notice;
+                takeNotice(data, date);
                 takeSwaps(data, date);
                 takeGrab(data, date);
             } catch (e) { /* 沒有就自己排 */ }
@@ -1898,7 +2015,7 @@
             }
             if (pending.length && placeLikeBot(pending, notice, date)) changed = true;
             updatePlayerButtons();
-            if (changed) updateOutput(); else saveGeneratorState();
+            if (changed) updateOutput(); else { paintDiff(); saveGeneratorState(); }
         }
 
         // === 跟球經「生通知」一樣的排法（worker.js 的 openSlot / placeNewPlayer / fixedFirst / pairUpFixed 照抄，改這裡也要改那裡）===
