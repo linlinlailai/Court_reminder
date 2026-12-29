@@ -1077,7 +1077,7 @@ const router = {
                 // 借卡約場（群組打「韋伶 換卡 裕生」）：只有今天的才給，網站照群組卡片一樣顯示借來的卡
                 let swaps = {};
                 if (date === realToday()) for (const [c, x] of Object.entries((await kvGetJson(env, swapKey(date), null)) || {})) if (x && x.id) swaps[c] = { id: x.id, by: x.by || '' };
-                return jsonResp({ success: true, date, notice: await kvGetJson(env, noticeKey(date), null), noGame: !!(await kvGetJson(env, noGameKey(date), null)), swaps }, origin);
+                return jsonResp({ success: true, date, notice: await kvGetJson(env, noticeKey(date), null), noGame: !!(await kvGetJson(env, noGameKey(date), null)), swaps, grab: await siteGrab(env, date), grabOn: cfg().grabTick === true && date === realToday() }, origin);
             }
             if (url.pathname === '/line-nogame' && request.method === 'POST') {
                 const body = await request.json();
@@ -4306,7 +4306,7 @@ async function grabState(env, day) {
     if (!notice.manual && (notice.head || []).length) all[c.headCardSlot] = [...notice.head, ...(all[c.headCardSlot] || [])];
     const players = (await loadSiteData()).players;
     const nameOf = id => { const p = players.find(x => cardOf(x.id) === cardOf(id)); return shortName(p ? p.label : String(id).slice(7).replace(/\d+$/, '')); };
-    return { day, all, times: orderedSlots(Object.keys(all).sort()), courts: { ...(c.slotCourts || {}), ...(notice.courts || {}) }, nameOf, late: [...(notice.late || [])] };
+    return { day, all, times: orderedSlots(Object.keys(all).sort()), courts: { ...(c.slotCourts || {}), ...pastedCourts(notice.courts) }, nameOf, late: [...(notice.late || [])] };
 }
 function grabRows(s, ticks) {
     const rows = s.times.map(t => {
@@ -4740,7 +4740,7 @@ async function mvDo(env, event, uid, st, court, who) {
         const moved = fromIds.filter(id => set.has(cardOf(id)));
         if (moved.length !== set.size) { await chatMetaSet(env, event, mvKey(uid), null, 1).catch(() => {}); return `名單剛剛改過了，打「搶場狀況」看最新的，再按一次那個時段的「${MV_LABEL}」`; }
         const space = grabSpace(env, event), ticks = await grabRead(env, space, today);
-        const court0 = (notice.courts || {})[st.to] || (cfg().slotCourts || {})[st.to] || '';
+        const court0 = pastedCourts(notice.courts)[st.to] || (cfg().slotCourts || {})[st.to] || '';
         const hit = court && (ticks[st.to] || []).find((x, i) => grabEntryCourt(x, i, court0) === court);
         if (hit) {
             st.step = 'court'; await mvSave(env, event, uid, st);
@@ -7951,6 +7951,22 @@ async function lockTicks(env) {
     if (cfg().grabTick !== true || env.SCOPE === 'group') return {};
     try { return await grabRead(env, env.CLUB ? env.CLUB.gid : 'main', taipeiToday()); } catch (e) { return {}; }
 }
+// 網站「通知」頁用（韋伶 12-29「竟然沒有按照搶場地的最新資訊更換」）：今天每個時段搶到哪幾面、沒約到，只給顯示
+// { 'HH:MM': { c: ['B'], text: 'B' 或 null（通知文字要寫的場地，跟群組的文字一樣：寫的面都搶到了才換）, done, part, miss } }
+async function siteGrab(env, date) {
+    if (cfg().grabTick !== true || date !== realToday()) return {};
+    try {
+        const st = await grabState(env, date);
+        if (!st) return {};
+        const out = {};
+        for (const r of grabRows(st, await grabRead(env, env.CLUB ? env.CLUB.gid : 'main', date))) {
+            const cs = r.l.length ? [...new Set(r.l.map((x, i) => grabEntryCourt(x, i, r.court0)).filter(Boolean))] : [];
+            if (!cs.length && !r.missAll && !(r.miss || []).length) continue;
+            out[r.t] = { c: cs, text: cs.length && cs.length >= courtList(r.court0).length ? cs.join('、') : null, done: r.done, part: r.part, miss: !!r.missAll, missSome: !r.missAll && (r.miss || []).length > 0 };
+        }
+        return out;
+    } catch (e) { return {}; }
+}
 // 已經搶到場、人又不夠的時段（搶到的面×2 比人多）：晚來的可以補進去
 function lockGap(slots, ticks) {
     return orderedSlots(Object.keys(slots).sort()).find(t => t !== cfg().headCardSlot && slots[t] && (ticks[t] || []).length * 2 > slots[t].length) || null;
@@ -8260,13 +8276,18 @@ function showId(id) {
     const m = s.match(/^([A-Za-z]{2}[0-9A-Za-z]{5})([A-Za-z][A-Za-z .'-]*?)\s*(\d{3})?$/);
     return m ? [m[1], m[2].trim(), m[3]].filter(Boolean).join(' ') : s;
 }
+// 貼名單時寫的場地（「18:30 A」「19:00 A B」）只是想約哪一面（韋伶 12-29「早上在約搶場地的時候 雖然有指派場地 但是不應該連動到通知也變成會產生場地」）：
+// 開了搶場打勾的團，通知（文字、卡片、網站）不寫，真的搶到（按 A/B/C/D 或打「730a」）才寫那一面；沒說哪一面的勾也不拿它當真的。
+// 名單照樣讀得懂、notice.courts 照樣存著；設定頁自己填的每個時段場地（slotCourts）照舊；沒開搶場打勾的團照舊寫貼上來的
+function pastedCourts(courts) { return cfg().grabTick === true ? {} : (courts || {}); }
 function renderNotice(head, slots, courts = {}, late = []) {
     let notice = noticeHeader();
     const all = { ...slots };
     if (head.length) all[cfg().headCardSlot] = [...head, ...(slots[cfg().headCardSlot] || [])];
     const fixed = cfg().slotCourts || {};
+    const shown = pastedCourts(courts);
     for (const t of orderedSlots(Object.keys(all).sort())) if (all[t].length) {
-        const ct = courts[t] || fixed[t];
+        const ct = shown[t] || fixed[t];
         notice += `\n${t}${ct ? ' ' + ct : ''}\n` + all[t].map(id => { const w = swapOf(id); return w ? `${showId(w.id)}（${w.by}打）` : showId(id); }).join('\n');
     }
     regNotice(notice, head, slots, courts, late);
@@ -8301,8 +8322,8 @@ function noticeCardData(head, slots, courts = {}, late = []) {
     const c = cfg(), day = taipeiToday(), today = realToday();
     const all = { ...slots };
     if (head.length) all[c.headCardSlot] = [...head, ...(slots[c.headCardSlot] || [])];
-    const fixed = c.slotCourts || {};
-    const rows = orderedSlots(Object.keys(all).sort()).filter(t => all[t].length).map(t => ({ t, court: courts[t] || fixed[t] || '', people: all[t].map(id => { const w = swapOf(id); return w ? [...idParts(w.id), w.by + '打', idParts(id)[1]] : idParts(id); }), ids: all[t] }));
+    const fixed = c.slotCourts || {}, shown = pastedCourts(courts);
+    const rows = orderedSlots(Object.keys(all).sort()).filter(t => all[t].length).map(t => ({ t, court: shown[t] || fixed[t] || '', people: all[t].map(id => { const w = swapOf(id); return w ? [...idParts(w.id), w.by + '打', idParts(id)[1]] : idParts(id); }), ids: all[t] }));
     const word = day === today ? '今天' : day === addDays(today, 1) ? '明天' : '';
     const phone = c.venuePhone || '';
     return { day, word, title: `${word ? word + ' ' : ''}${fmtMD(day)}搶場地名單`, lines: noticeHeader().split('\n').map(x => x.trim()).filter(x => x && x !== phone), phone, rows, late: [...(late || [])], bt: c.bookingTime, ...(day === realToday() && !scope().tmr && pastBookingTime() ? { lock: true } : {}) };
@@ -9996,7 +10017,7 @@ async function callGymReminder(env, left, courts = {}) {
         if (grab) {
             const l = (ticks && ticks[x.t]) || [];
             if (!l.length) continue;
-            const court0 = courts[x.t] || (cfg().slotCourts || {})[x.t] || '';
+            const court0 = pastedCourts(courts)[x.t] || (cfg().slotCourts || {})[x.t] || '';
             const cs = [...new Set(l.map((y, i) => grabEntryCourt(y, i, court0)).filter(Boolean))].join('、');
             what = `${x.t}${cs ? ' ' + cs : ''} 已經搶到了`;
         }

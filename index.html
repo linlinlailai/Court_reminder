@@ -570,6 +570,7 @@
                 <h2><span class="day-word">今天</span>的通知</h2>
                 <textarea id="output" readonly placeholder="選好時段和人，訊息就會出現在這裡" aria-label="生成的訊息"></textarea>
                 <p class="hint" id="swapNote" hidden></p>
+                <p class="hint grab-note" id="grabNote" hidden></p>
                 <div class="action-buttons">
                     <button class="btn go copy-btn" onclick="copyToClipboard()"><svg class="i" aria-hidden="true"><use href="#i-copy"/></svg>複製文字</button>
                     <button class="btn line-btn" onclick="shareToLine()"><svg class="i" aria-hidden="true"><use href="#i-chat"/></svg>分享到 LINE</button>
@@ -1345,7 +1346,7 @@
             const sortedTimes = orderedTimes(Object.keys(assignments).sort());
             sortedTimes.forEach(time => {
                 if (assignments[time] && assignments[time].length > 0) {
-                    const court = slotCourts[time] || (GROUP.slotCourts || {})[time];
+                    const court = courtFor(time);
                     message += time + (court ? ' ' + court : '') + "\n";
                     assignments[time].forEach(playerId => {
                         // 群組打了「佳佳 換卡 阿光」：照群組卡片一樣寫借來的卡，後面寫誰打（只有今天）
@@ -1356,6 +1357,7 @@
             });
             document.getElementById("output").value = message.trim();
             paintSwapNote();
+            paintGrabNote();
             saveGeneratorState();
         }
 
@@ -1389,6 +1391,97 @@
             });
             el.hidden = !lines.length;
             el.textContent = lines.length ? `今天群組換了卡：${lines.join('、')}。來打的還是本人，名單和記點都照本人；要換回在群組打「名字 換回」。` : '';
+        }
+
+        // === 群組搶場的狀況（只顯示，網站不能按）===
+        // Worker 的 /line-notice 給今天每個時段搶到哪幾面、沒約到；複製的文字照群組寫實際搶到的面
+        let grabInfo = {};
+        let grabDate = '';
+        let grabOn = false; // 這團開了搶場打勾（今天）
+        function grabFor(time) {
+            if (viewOffset !== 0 || grabDate !== shownDate) return null;
+            return grabInfo[time] || null;
+        }
+        // 通知文字每個時段後面寫哪一面（韋伶 12-29「為啥我重新載入名單會出現場地啊」）：
+        // 開了搶場打勾的團、今天：搶到的寫真的那面，還沒搶到的只寫時間（設定頁有填每個時段場地的照填的），不寫貼名單時寫的想約場地
+        // 其他（明天、沒開搶場打勾的團）照舊：貼的名單寫的場地，沒有就設定頁的
+        function courtFor(time) {
+            if (grabOn && viewOffset === 0 && grabDate === shownDate) {
+                const g = grabInfo[time];
+                if (g && g.c && g.c.length) return g.c.join('、');
+                return (GROUP.slotCourts || {})[time] || '';
+            }
+            return slotCourts[time] || (GROUP.slotCourts || {})[time] || '';
+        }
+        function takeGrab(data, date) {
+            if (!data || date !== localDateStr(new Date()) || typeof data.grab !== 'object' || !data.grab) return;
+            const was = grabDate + grabOn + JSON.stringify(grabInfo);
+            grabInfo = data.grab;
+            grabOn = data.grabOn === true;
+            grabDate = date;
+            if (was !== grabDate + grabOn + JSON.stringify(grabInfo)) updateOutput();
+        }
+        function paintGrabNote() {
+            const el = document.getElementById('grabNote');
+            if (!el) return;
+            const lines = [];
+            orderedTimes(Object.keys(assignments).filter(t => (assignments[t] || []).length).sort()).forEach(t => {
+                const g = grabFor(t);
+                if (!g) return;
+                if (g.miss) lines.push(`❌ ${t} 沒約到`);
+                else if (g.c && g.c.length) lines.push(`✅ ${t} ${g.c.join('、')}${g.part ? '，還差一面' : ''}${g.missSome ? '（有人沒約到）' : ''}`);
+                else if (g.missSome) lines.push(`❌ ${t} 有人沒約到`);
+            });
+            el.hidden = !lines.length;
+            el.textContent = lines.length ? '群組搶場：' + lines.join('　') : '';
+        }
+        // 照群組最新的通知換時段：群組換過的人跟著換、群組拿掉的人拿掉；群組沒動的照網站上的（你點過的不會被蓋掉）
+        function syncWithNotice(notice, findP) {
+            const want = {}; // 卡號 → 時段
+            const order = {};
+            Object.keys(notice.slots || {}).forEach(t => (notice.slots[t] || []).forEach((id, i) => { const c = String(id).slice(0, 7); if (!want[c]) { want[c] = t; order[c] = i; } }));
+            if (!notice.manual) (notice.head || []).forEach((id, i) => { const c = String(id).slice(0, 7); if (!want[c]) { want[c] = AUTO_HEAD_SLOT; order[c] = -10 + i; } });
+            const first = !noticeSeenReady;
+            const before = JSON.stringify(assignments);
+            const moved = [], gone = [];
+            for (const c of Object.keys(want)) {
+                const p = findP(c);
+                if (!p) continue;
+                const t = want[c], cur = playerStatus[p.id], prev = noticeSeen[c];
+                noticeSeen[c] = t;
+                if (cur === t) continue;
+                // 群組換了他的時段（或第一次對、他不是你自己點的）就照群組；群組沒動、你自己點過的照你的
+                const follow = prev !== undefined ? prev !== t : (first || !cur || !handPlaced.has(p.id));
+                if (!follow) continue;
+                placePlayer(p.id, t);
+                handPlaced.delete(p.id);
+                autoPlaced.add(p.id);
+                if (cur) moved.push([p, cur, t]);
+            }
+            // 上次在群組通知裡、這次不在了（-1、改成再約一場、晚來的）：網站還在原本那個時段、不是你點的，就拿掉
+            for (const c of Object.keys(noticeSeen)) {
+                if (want[c]) continue;
+                const p = findP(c), prev = noticeSeen[c];
+                delete noticeSeen[c];
+                if (!p || playerStatus[p.id] !== prev || handPlaced.has(p.id)) continue;
+                assignments[prev] = (assignments[prev] || []).filter(x => x !== p.id);
+                if (!assignments[prev].length) delete assignments[prev];
+                delete playerStatus[p.id];
+                gone.push(p);
+            }
+            noticeSeenReady = true;
+            // 同一個時段裡照群組的順序（複製出去跟群組一樣），網站自己多點的人排在後面
+            for (const t of Object.keys(assignments)) {
+                const a = assignments[t] || [];
+                const rank = id => { const c = id.slice(0, 7); return want[c] === t ? order[c] : 1e6 + a.indexOf(id); };
+                assignments[t] = [...a].sort((x, y) => rank(x) - rank(y));
+            }
+            const nm = p => String(p.label || '').split(/\s+/)[0];
+            const byMove = {};
+            moved.forEach(([p, from, to]) => { const k = from + '→' + to; (byMove[k] = byMove[k] || []).push(nm(p)); });
+            const msg = [...Object.entries(byMove).map(([k, ns]) => `${ns.join('、')} ${k.replace('→', ' → ')}`), ...(gone.length ? [`${gone.map(nm).join('、')} 群組名單上沒有了，先拿掉`] : [])];
+            if (msg.length) showSuccessMessage('照群組最新的名單換了：' + msg.join('；'));
+            return JSON.stringify(assignments) !== before;
         }
 
         // === 禁用卡號管理 ===
@@ -1587,6 +1680,7 @@
                 const res = await fetch(`${WORKER_URL}/line-notice?date=${day}`);
                 const data = await res.json();
                 takeSwaps(data, day);
+                takeGrab(data, day);
                 if (data && typeof data.noGame === 'boolean') {
                     noGameToday = data.noGame;
                     noGameKnown = true;
@@ -1684,6 +1778,11 @@
         // 群組裡有人貼了自己改好的名單（bot 存成 manual）：照那份排，時段後面的場地字母（18:30 B）也帶進通知
         let manualAppliedAt = null;
         let slotCourts = {};
+        // 跟著群組最新的通知（韋伶 12-29「竟然沒有按照搶場地的最新資訊更換」）：
+        // noticeSeen 記每個人上次在群組通知裡的時段（卡號 → 'HH:MM'）。群組那邊換了（改時間、約不到換時段、+1/-1、重新生通知、貼名單）就照群組的換；
+        // 群組沒動、你在網站上自己點過的就照你點的。舊手機存的狀態沒有這份（noticeSeenReady = false）：第一次打開整份照群組對一次
+        let noticeSeen = {};
+        let noticeSeenReady = false;
 
         // 自己 +1 的球員卡號（別人幫忙 +1 的不算）；人頭卡本人 +1 就照一般人排、不記點
         function selfSignedCards() {
@@ -1709,6 +1808,7 @@
                 const data = await res.json();
                 if (data && data.notice) notice = data.notice;
                 takeSwaps(data, date);
+                takeGrab(data, date);
             } catch (e) { /* 沒有就自己排 */ }
             if (tok !== viewToken || date !== shownDate) return; // 等的時候換了另一天
             const findP = id => players.find(p => p.id === id || p.id.slice(0, 7) === String(id).slice(0, 7));
@@ -1742,6 +1842,7 @@
                 changed = true;
                 showSuccessMessage('已照群組裡貼的新名單更新');
             }
+            if (notice && syncWithNotice(notice, findP)) changed = true;
 
             // 別的球團配了很多張人頭卡（「配8個人頭 從19:00」）：照 bot 排的時段放，不另外挑
             const multiHead = notice && Array.isArray(notice.multiHead) ? notice.multiHead : [];
@@ -1907,6 +2008,8 @@
             headAutoDone = false;
             manualAppliedAt = null;
             slotCourts = {};
+            noticeSeen = {};
+            noticeSeenReady = false;
             await autoArrange(todaySignups);
         }
 
@@ -2095,7 +2198,8 @@
                 headAutoDone,
                 manualAppliedAt,
                 slotCourts,
-                handPlaced: [...handPlaced]
+                handPlaced: [...handPlaced],
+                noticeSeen
             };
             const store = readGenStore();
             store.days[shownDate] = state;
@@ -2116,6 +2220,8 @@
             headAutoDone = false;
             manualAppliedAt = null;
             slotCourts = {};
+            noticeSeen = {};
+            noticeSeenReady = false;
             todaySignups = [];
             document.querySelectorAll('.time-buttons button').forEach(b => b.classList.remove('active'));
             document.getElementById('output').value = '';
@@ -2134,6 +2240,8 @@
                 headAutoDone = !!state.headAutoDone;
                 manualAppliedAt = state.manualAppliedAt || null;
                 slotCourts = state.slotCourts || {};
+                noticeSeenReady = !!(state.noticeSeen && typeof state.noticeSeen === 'object');
+                noticeSeen = noticeSeenReady ? { ...state.noticeSeen } : {};
 
                 // 還原時間按鈕選取狀態
                 if (selectedTime) {
@@ -4484,7 +4592,8 @@
             paintDaySeg();
             initBanBlock();
             loadExtraPlayers().finally(() => pickStartDay().then(() => renderSignups()));
-            document.addEventListener('visibilitychange', () => { if (document.hidden) return; if (checkRollover()) renderSignups(); else refreshNoGame(); });
+            // 從別的 App 切回來：重新讀群組的報名和通知（群組改了時段、搶到場地，網站跟著換）
+            document.addEventListener('visibilitychange', () => { if (document.hidden) return; if (checkRollover()) renderSignups(); else { refreshNoGame(); renderSignups(); } });
             refreshNoGame();
             initFullscreen();
             // 網址帶分頁就直接打開那一頁（球經「工具」卡片的按鈕，例如 #scoreboard）；沒帶照舊停在通知產生器

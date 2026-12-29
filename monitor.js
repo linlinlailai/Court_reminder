@@ -525,7 +525,8 @@ function dayView(gi, day, rows, d, cardDays = new Map(), plan = null) {
             for (const p of all[t]) { placed.set(p.c, t); if (!p.h && !signed.has(p.c)) p.x = 1; if (!cardDays.has(day + p.c)) cardDays.set(day + p.c, new Set()); cardDays.get(day + p.c).add(gi.key); }
             // 搶場打勾：今天的名單才有；一個時段兩位一面，好幾面各自打勾
             const gl = !isPlan && day === dayOf(Date.now()) && gi.grab ? gi.grab[t] || [] : [], need = Math.max(1, Math.floor(all[t].length / 2));
-            const cl = String((j.courts || {})[t] || '').toUpperCase().match(/[A-Z]/g) || []; // 名單寫好幾面（「A B」）：第幾面沒說場地的算第幾個字母
+            // 名單寫好幾面（「A B」）：第幾面沒說場地的算第幾個字母。開了搶場打勾的團不算（韋伶 12-29：貼名單時寫的場地只是想約哪一面，真的搶到才寫）
+            const cl = gi.grabOn ? [] : String((j.courts || {})[t] || '').toUpperCase().match(/[A-Z]/g) || [];
             const gc = [...new Set(gl.map((x, i) => x.court || cl[i] || '').filter(Boolean))];
             // 時間下面只寫搶到哪一面（韋伶 12-27「用打勾表示搶到 不要再標後面誰搶到 會很亂」）：「D」「A、B」「A，差一面」；誰按的看時間軸
             const gn = gl.map((x, i) => x.court || cl[i] || '').filter(Boolean);
