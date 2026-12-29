@@ -4152,7 +4152,7 @@ async function grabState(env, day) {
 }
 function grabRows(s, ticks) {
     const rows = s.times.map(t => {
-        const l = ticks[t] || [], need = grabNeed(s.all[t].length), cs = [...new Set(l.map((x, i) => x.court || (i ? '' : s.courts[t])).filter(Boolean))]; // 第一面沒說場地的算名單上寫的
+        const l = ticks[t] || [], need = grabNeed(s.all[t].length), cs = [...new Set(l.map((x, i) => grabEntryCourt(x, i, s.courts[t])).filter(Boolean))]; // 沒說場地的算名單上寫的（第一面算第一個字母）
         const mlist = ticks[GRAB_MISS(t)] || [], v = grabMissView(s.all[t], l, mlist), done = l.length >= need;
         // 沒約到的不算在「還差」裡；整個時段都沒約到（missAll）另外寫
         return { t, l, need, done, part: l.length > 0 && l.length < need, court: cs.length ? cs.join('、') : (s.courts[t] || ''), names: s.all[t].map(s.nameOf), ids: s.all[t],
@@ -4247,11 +4247,16 @@ const GRAB_BTN = '#C22D63', GRAB_BTN_EDGE = '#8E1E47', GRAB_BTN2_EDGE = '#E6A9BE
 const grabCourtBase = (c = cfg()) => [...new Set(String((c && c.courtOrder) || '').toUpperCase().replace(/[^A-Z]/g, '').split('').filter(Boolean))];
 function grabCourts(court0 = '', base = grabCourtBase()) {
     const cs = [...base];
-    if (cs.length && court0 && !cs.includes(court0)) cs.push(court0);
+    if (cs.length) for (const c of courtList(court0)) if (!cs.includes(c)) cs.push(c);
     return cs;
 }
 // 第幾面搶到的場地：沒說場地的第一面算名單上寫的那面
-const grabEntryCourt = (x, i, court0) => x.court || (i === 0 ? court0 : '') || '';
+// 名單上一個時段可能寫了好幾面（「A B」）：沒說場地的第一面算 A、第二面算 B
+const grabEntryCourt = (x, i, court0) => x.court || courtList(court0)[i] || '';
+// 表格卡片時段下面的場地：名單寫的面數比人數要的少，補一句還沒定（韋伶 12-29「沒寫場或寫一場也要看得懂」）
+function courtNote(v, n) { const cl = courtList(v), miss = grabNeed(n) - cl.length; return '場地 ' + cl.join('、') + (miss > 0 ? `，${miss === 1 ? '另一面' : '還有' + courtWord(miss) + '面'}還沒定` : ''); }
+// 時段後面寫的場地字母，拆成一面一個：「A B」→ [A, B]
+function courtList(v) { return [...new Set(String(v || '').normalize('NFKC').toUpperCase().match(/[A-Z]/g) || [])]; }
 // 時段那一行（韋伶 12-27「用打勾表示搶到 不要再標後面誰搶到 會很亂」）：「19:00」「✅ 19:00 D」「✅ 20:00 A、B」「20:00 ✅ A，還差一面」
 function grabLine(t, l, need, court0) {
     if (!l.length) return t;
@@ -4276,7 +4281,7 @@ function grabSlotPress(t, day, l, need, court0, tag = grabTag(), level = 0, base
     const taken = new Set(l.map((x, i) => grabEntryCourt(x, i, court0)).filter(Boolean));
     const left = courts.filter(c => !taken.has(c));
     const one = l.length ? `我搶到第${'一二三四五六七八九十'[l.length] || l.length + 1}面` : '我搶到了';
-    if (!left.length) return { type: 'box', layout: 'vertical', margin: 'sm', contents: [grabPress(one, grabData(true, day, t, l.length ? '' : court0, tag, pk), `${one} ${t}`, {}, level === 1)] };
+    if (!left.length) return { type: 'box', layout: 'vertical', margin: 'sm', contents: [grabPress(one, grabData(true, day, t, courtList(court0)[l.length] || '', tag, pk), `${one} ${t}`, {}, level === 1)] };
     const rows = [];
     for (let i = 0; i < left.length; i += 4) {
         const row = left.slice(i, i + 4).map(c => grabPress(c, grabData(true, day, t, c, tag, pk), `${t} ${c}`, { flex: 1 }, level === 1));
@@ -4327,7 +4332,7 @@ function grabSlotBox(o) {
             if (p.e) {
                 const c = grabEntryCourt(p.e.x, p.e.i, court0);
                 blocks.push({ type: 'box', layout: 'horizontal', spacing: 'sm', margin: 'sm', contents: [fText(`✅ ${c || '搶到了'}`, { size: 'sm', weight: 'bold', color: '#1F6E3D', flex: 0, wrap: false }),
-                    fText(nm.join('、'), { size: 'md', scaling: true, color: '#333333', flex: 1 }), grabUndoBox(t, day, [p.e.x], 1, p.e.i === 0 ? court0 : '', tag, { paddingStart: '8px', paddingEnd: '4px' })] });
+                    fText(nm.join('、'), { size: 'md', scaling: true, color: '#333333', flex: 1 }), grabUndoBox(t, day, [p.e.x], 1, courtList(court0)[p.e.i] || '', tag, { paddingStart: '8px', paddingEnd: '4px' })] });
                 continue;
             }
             const press = grabSlotPress(t, day, l, need, court0, tag, level, base, p.h);
@@ -4359,7 +4364,7 @@ function grabSlotBox(o) {
         ...(press ? [press] : [])] };
 }
 // 卡片最上面一次說怎麼按
-const grabHint = row => `👆 搶到哪一面就按哪一面，或直接打「${grabShort(row ? row.t : '19:00', (row && row.court0) || 'c')}」`;
+const grabHint = row => `👆 搶到哪一面就按哪一面，或直接打「${grabShort(row ? row.t : '19:00', (row && courtList(row.court0)[0]) || 'c')}」`;
 // 打勾狀況的小卡片。卡片太大先退按鈕樣式，名單一定留著
 function grabFlex(rows, head, day, sub = '', level = 0) {
     const body = [];
@@ -4447,8 +4452,9 @@ async function grabDo(env, event, on, day, items, from) {
         })].join('\n');
     }
     if (!on && !did.length) return `${wn}，${ok.map(x => x.t + (x.court ? ' ' + x.court : '')).join('、')} 本來就還沒有人按搶到`;
-    const label = x => { const c = x.court || s.courts[x.t] || ''; return x.t + (c ? ' ' + c : ''); };
-    let head = on ? `${who.by}搶到 ${did.map(label).join('、')} 了 🎉` : `${wn}取消了 ${did.map(x => { const c = x.court || x.wasCourt || s.courts[x.t] || ''; return x.t + (c ? ' ' + c : ''); }).join('、')}` + (did.some(x => x.was && x.was !== who.by) ? `（原本是${[...new Set(did.filter(x => x.was && x.was !== who.by).map(x => x.was))].join('、')}搶到的）` : '') + '，改回還沒搶到';
+    const one = t => { const cl = courtList(s.courts[t]); return cl.length === 1 ? cl[0] : ''; }; // 名單寫好幾面的，沒說哪一面就不寫
+    const label = x => { const c = x.court || one(x.t); return x.t + (c ? ' ' + c : ''); };
+    let head = on ? `${who.by}搶到 ${did.map(label).join('、')} 了 🎉` : `${wn}取消了 ${did.map(x => { const c = x.court || x.wasCourt || one(x.t); return x.t + (c ? ' ' + c : ''); }).join('、')}` + (did.some(x => x.was && x.was !== who.by) ? `（原本是${[...new Set(did.filter(x => x.was && x.was !== who.by).map(x => x.was))].join('、')}搶到的）` : '') + '，改回還沒搶到';
     if (off.length && from !== 'report') head += `\n${off.map(x => x.t).join('、')} 不在今天的名單上，沒記`;
     return grabReply(rows, head, today);
 }
@@ -4757,7 +4763,8 @@ async function grabShow(env, event, out, notices) {
             let text = n.text;
             for (const r of n.data.rows) {
                 const cs = [...new Set((ticks[r.t] || []).map((x, i) => grabEntryCourt(x, i, r.court)).filter(Boolean))];
-                if (cs.length) text = text.replace(new RegExp(`(^|\\n)${r.t}(?: [A-Z](?:、[A-Z])*)?(?=\\n|$)`), `$1${r.t} ${cs.join('、')}`);
+                // 名單寫了好幾面（「A B」）、還沒全部搶到：先照寫的，免得看起來只約一面
+                if (cs.length && cs.length >= courtList(r.court).length) text = text.replace(new RegExp(`(^|\\n)${r.t}(?: [A-Z](?:[、 ][A-Z])*)?(?=\\n|$)`), `$1${r.t} ${cs.join('、')}`);
             }
             if (text === n.text) continue;
             for (let i = 0; i < out.length; i++) if (typeof out[i] === 'string' && out[i].includes(n.text)) out[i] = out[i].replace(n.text, () => text);
@@ -8128,7 +8135,7 @@ function noticeFlex(data, extra = [], notes = []) {
         if (!data.grab) people.push(...lone);
         const g = data.grab;
         if (!g) return { type: 'box', layout: 'horizontal', spacing: 'sm', backgroundColor: bg, cornerRadius: '10px', paddingAll: '6px', contents: [
-            { type: 'box', layout: 'vertical', width: W.time, flex: 0, justifyContent: 'center', contents: [{ type: 'text', text: r.t, size: 'md', weight: 'bold', color: fg, adjustMode: 'shrink-to-fit' }, ...(r.court ? [fText('場地 ' + r.court, { size: 'xs', color: fg })] : [])] },
+            { type: 'box', layout: 'vertical', width: W.time, flex: 0, justifyContent: 'center', contents: [{ type: 'text', text: r.t, size: 'md', weight: 'bold', color: fg, adjustMode: 'shrink-to-fit' }, ...(r.court ? [fText(courtNote(r.court, r.people.length), { size: 'xs', color: fg })] : [])] },
             { type: 'box', layout: 'vertical', flex: 1, spacing: 'xs', contents: people }] };
         // 搶場打勾：時段和場地按鈕同一行，下面名單；搶完了縮成一行「✅ 19:00 D　名字　取消」
         const l = g.ticks[r.t] || [], need = grabNeed(r.people.length);
@@ -8682,7 +8689,8 @@ async function unbanSelfHead(env, userId) {
 // 時段後面可以接場地字母（A、B），要有兩個以上時段、兩個以上的人；時段之間夾一般聊天的句子就不當成名單。
 // 收到後：今天的安排換成這份（網站也會照這份排），名單上的人頭卡記點、不在名單上的人頭卡今天的記點取消
 // （不成團、人頭卡本人 +1 的規則照舊）。都對得到就不回話；有對不到的卡號或禁用中的卡才回一句。
-const SLOT_HEADER_RE = /^(\d{1,2})[:：](\d{2})\s*([A-Da-dＡ-Ｄａ-ｄ])?\s*$/;
+// 時段後面可以寫好幾面場地（韋伶 12-29：群組貼「19:00  A   B」整份沒收）：「A B」「A、B」「AB」「A/B」「A,B」，全形也算，最多四面
+const SLOT_HEADER_RE = /^(\d{1,2})[:：](\d{2})\s*([A-Ha-hＡ-Ｈａ-ｈ](?:\s*[、,，/／&＆+＋]?\s*[A-Ha-hＡ-Ｈａ-ｈ]){0,3})?\s*$/;
 
 function parseScheduleText(text, times, players) {
     const lines = String(text).split(/\r?\n/).map(l => l.trim()).filter(Boolean);
@@ -8697,7 +8705,7 @@ function parseScheduleText(text, times, players) {
             if (!times.includes(t) && !OPEN_SLOT_OK(t)) return null; // 設定頁沒有的整點、半點也照貼的排（韋伶 12-27）
             cur = t; headers++;
             slots[t] = slots[t] || [];
-            if (h[3]) courts[t] = h[3].normalize('NFKC').toUpperCase();
+            if (h[3]) courts[t] = courtList(h[3]).join(' ');
             continue;
         }
         if (!cur) continue; // 第一個時段前面的說明（像「麻煩14:00幫忙一起搶場地」）不管
