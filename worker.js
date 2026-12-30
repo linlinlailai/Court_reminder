@@ -6147,7 +6147,7 @@ async function handleLineEventCore(env, event) {
     }
     if (msg.type !== 'text') return null;
 
-    const text = String(msg.text || '').trim();
+    let text = String(msg.text || '').trim();
     // 「我+1，冠勳也+1」：一則裡好幾段報名，一段一段處理再一起回
     // 「週三+1，週四+1」「週三週四+1」：一天一段（韋伶 12-29「一週內都記」）
     const daySegs = daySplitSegs(text);
@@ -6191,6 +6191,12 @@ async function handleLineEventCore(env, event) {
         .replace(/(?:-|減)一$/, '-1').replace(/減1$/, '-1')
         // 只打一個「+」（或「奧斯卡+」）也算 +1；「++」照舊
         .replace(/(^|[^+])\+$/, '$1+1');
+    // 「十1」：注音／手寫把「+」打成國字「十」（UC 12-30「以倫 今天 十1」）。前面是自己（空的、我、今天…）
+    // 或全部是名單上的名字才算 +1；其他（「這題選十1」「加十1分」）照舊當聊天
+    if (/(^|[^一二三四五六七八九十零兩百千0-9])十[1-9]$/.test(compact) && await tenPlusOk(text)) {
+        compact = compact.replace(/十([1-9])$/, '+$1');
+        text = text.replace(/十\s*([1１-９1-9])\s*$/, '+$1');
+    }
     // 「+1 會晚到」「+1!!」「+1+1」「-1 抱歉」：+1／-1 後面的附註不影響報名（問句不算）
     let remark = '';
     const tailM = compact.match(/^(.*?(?:\+1|\+\+|-1))((?:\+1)+|[^0-9+\-][^+\-]{0,14})$/);
@@ -6421,13 +6427,31 @@ async function handleLineEventCore(env, event) {
     // 明確說「明天」才算明天的報名：明天+1、我明天也+1、宇溢明天+1、明天打球嗎、明天-1（0 點換日不變）
     let day = null;
     let sc = compact;
+    let dayExpr = null, saidToday = false;
     if ((compact.match(/明天/g) || []).length === 1 && /(\+[1-9２-９]|\+\+|-1|打)/.test(compact)) {
         day = addDays(taipeiToday(), 1);
         sc = compact.replace('明天', '');
     }
+    // 「以倫今天+1」「以倫 今天 +1」「今天 小明 小華 +1」「以倫今天-1」：今天／今晚寫在名字旁邊也算今天，
+    // 拿掉再找名字（UC 12-30，本來把「以倫今天」當成一個名字）。自己的（「今天+1」「我今天也+1」）照舊；
+    // 名單上有人的名字就含這兩個字的不拆
+    let todayWord = null;
+    if (day === null && !dayExprsIn(compact).length && !/明天|明日/.test(compact)) {
+        const tw = compact.match(/今天|今晚|今日/g) || [];
+        if (tw.length === 1) {
+            const rest = compact.replace(tw[0], '').replace(/^的/, '');
+            const sm = rest.match(/^(.*?)(\+[1-9２-９]|\+\+|-1)$/);
+            if (sm && !SELF_FILLER_RE.test(sm[1]) && !SELF_MINUS_FILLER_RE.test(sm[1])) {
+                const players = await loadSitePlayers().catch(() => []);
+                const low = compact.toLowerCase();
+                if (!players.some(p => playerNameTokens(p).some(t => t.includes(tw[0]) && low.includes(t)))) {
+                    todayWord = tw[0]; sc = rest; saidToday = true;
+                }
+            }
+        }
+    }
     // 「週四+1」「12/31+1」「小明 週四+1」「週四打球嗎」：一週內的那天（韋伶 12-29「一週內都記」）；只有一個日子、而且去掉日子是報名的樣子才算
-    let dayExpr = null, saidToday = false;
-    if (day === null && dayExprsIn(compact).length === 1) {
+    if (day === null && !todayWord && dayExprsIn(compact).length === 1) {
         const dd = await dayExprOf(compact);
         const rest = dd ? compact.replace(dd.expr, '').replace(/^的/, '') : '';
         if (dd && rest && (/(\+[1-9２-９]|\+\+|-1)$/.test(rest) || NATURAL_PLUS_RE.test(rest) || OPENER_RE.test(rest))) {
@@ -6483,7 +6507,7 @@ async function handleLineEventCore(env, event) {
             return `「${rawName}」有 ${matches.length} 位：${matches.map(p => `${p.label}（${fullNameOf(p)}）`).join('、')}，請改打中文名，例如「${String(matches[0].label).split(/\s+/)[0]}-1」`;
         }
         if (matches.length === 0) {
-            return rawName.length <= 6 ? `名單裡找不到「${rawName}」，要幫誰 -1？請打網站上的名字` : null;
+            return rawName.length + (todayWord ? todayWord.length : 0) <= 6 ? `名單裡找不到「${rawName}」，要幫誰 -1？請打網站上的名字` : null;
         }
         if (askDay) {
             const [t, m] = [await playerSignedOn(env, matches[0], taipeiToday()), await playerSignedOn(env, matches[0], tmrDay)];
@@ -6538,17 +6562,19 @@ async function handleLineEventCore(env, event) {
         if (!/[A-Za-z\u4e00-\u9fff]/.test(rawName)) return null;
         const players = await loadSitePlayers();
         // 很長的就看是不是一串名字（「冠勳 友志 Roger 富翔 顯德 +1」），不是就當聊天
-        if (rawName.length > 12) return await proxyMany(env, { userId, groupId, msgId: msg.id, text, day, players, dayExpr });
+        if (rawName.length > 12) return await proxyMany(env, { userId, groupId, msgId: msg.id, text, day, players, dayExpr, todayWord });
         const { matches, bySound } = findPlayersByName(rawName, players, await loadPinyin());
         if (matches.length > 1) {
             return `「${rawName}」有 ${matches.length} 位：${matches.map(p => `${p.label}（${fullNameOf(p)}）`).join('、')}，請改打中文名，例如「${String(matches[0].label).split(/\s+/)[0]}也+1」`;
         }
         if (matches.length === 0) {
             // 「冠勳 宇溢 +1」「冠勳、宇溢+1」：一次幫好幾個人報名
-            const multi = await proxyMany(env, { userId, groupId, msgId: msg.id, text, day, players, dayExpr });
+            const multi = await proxyMany(env, { userId, groupId, msgId: msg.id, text, day, players, dayExpr, todayWord });
             if (multi) return multi;
             // 中文長句（「要不要吃宵夜+1」）多半是聊天，不回；名字通常 2～4 個字，英文名可以長一點
-            const looksLikeName = /[A-Za-z]/.test(rawName) ? rawName.length <= 12 : rawName.length <= 4;
+            // 拿掉「今天」的照原本整串的長度算（「今天天氣好+1」跟以前一樣不回）
+            const len = rawName.length + (todayWord ? todayWord.length : 0);
+            const looksLikeName = /[A-Za-z]/.test(rawName) ? len <= 12 : len <= 4;
             return looksLikeName ? `名單裡找不到「${rawName}」，要幫誰 +1？請打網站上的名字` : null;
         }
         const res = await addSignup(env, { userId, groupId, msgId: msg.id, via: 'proxy', player: matches[0], date: day });
@@ -7290,16 +7316,47 @@ async function plusAfterWho(env, userId, note) {
     return note ? null : plusAskLine(p.need);
 }
 
+// 「小明小華」→ ['小明','小華']：只用中文，整串切成 2～4 段、每段剛好是名單上一位的名字（不比讀音），切法只有一種才算
+function splitGluedNames(s, players) {
+    if (!/^[\u4e00-\u9fff]{4,16}$/.test(s)) return null;
+    const one = x => players.filter(p => playerNameTokens(p).includes(x)).length === 1;
+    const found = [];
+    const walk = (i, acc) => {
+        if (found.length > 1) return;
+        if (i === s.length) { if (acc.length >= 2) found.push(acc); return; }
+        if (acc.length >= 4) return;
+        for (let j = i + 2; j <= Math.min(s.length, i + 4); j++) if (one(s.slice(i, j))) walk(j, [...acc, s.slice(i, j)]);
+    };
+    walk(0, []);
+    return found.length === 1 ? found[0] : null;
+}
+// 「十1」前面那段是不是報名的樣子：空的、我、今天…，或每個詞都剛好對到名單上一位（不比讀音）
+async function tenPlusOk(text) {
+    const m = String(text).match(/^(.*?)十\s*[1１-９1-9]\s*$/);
+    if (!m) return false;
+    const pre = m[1].replace(/@可愛球經/g, ' ').replace(/今天|今晚|今日|明天|明日/g, ' ').replace(DAY_EXPR_ALL, ' ').trim();
+    const compactPre = pre.replace(/\s+/g, '').replace(/也$/, '');
+    if (SELF_FILLER_RE.test(compactPre) || LATE_PREFIX_RE.test(compactPre)) return true;
+    const players = await loadSitePlayers().catch(() => []);
+    const one = n => { const x = String(n).toLowerCase(); return players.filter(p => playerNameTokens(p).includes(x)).length === 1; };
+    if (one(compactPre)) return true;
+    const tokens = pre.split(/[\s、,，/／&]+|和|跟|還有/).map(x => x.replace(/也$/, '').trim()).filter(Boolean);
+    return tokens.length >= 2 && tokens.length <= 10 && tokens.every(tk => tk === '我' || one(tk));
+}
+
 // 「冠勳 宇溢 +1」「冠勳、宇溢也+1」「我跟冠勳+1」：一次幫好幾個人報名；一個名字都對不到就回 null
-async function proxyMany(env, { userId, groupId, msgId, text, day, players, dayExpr = null }) {
+async function proxyMany(env, { userId, groupId, msgId, text, day, players, dayExpr = null, todayWord = null }) {
     let t = text.replace(/＋/g, '+');
     if (dayExpr) { const e = dayExprsIn(t)[0]; if (e) t = t.slice(0, e.index) + ' ' + t.slice(e.index + e[0].length); }
     else if (day) t = t.replace('明天', '');
-    const m = t.match(/^(.*?)\s*也?\s*(\+\s*[1１一]|\+\+|加[一1]|\+)/);
+    else if (todayWord) t = t.replace(todayWord, ' ');
+    const m = t.match(/^(.*?)\s*也?\s*(\+\s*[1１一]|\+\+|加[一1]|十\s*1|\+)/);
     if (!m) return null;
     const split = re => m[1].split(re).map(x => x.replace(/也$/, '').trim()).filter(Boolean);
     let tokens = split(/[\s、,，/／&]+/);
     if (tokens.length < 2) tokens = split(/和|跟|還有/);
+    // 「小明小華+1」名字黏在一起：整串剛好切成名單上的名字（每段都只對到一位）才算
+    if (tokens.length < 2) { const seg = splitGluedNames(m[1].replace(/\s+/g, '').replace(/也$/, ''), players); if (seg) tokens = seg; }
     if (tokens.length < 2 || tokens.length > 10) return null;
     const py = await loadPinyin();
     const added = [], unknown = [], ambiguous = [], sounds = [];
