@@ -9688,11 +9688,49 @@ function normalizeClock(t) {
 // 時間寫在前面也可以：「20:00 Roger」「7點半 冠勳 友志」（後面要全部都是名單上的名字，免得把「730a」這種搶場回報當成改時間）
 const TIME_FIRST_RE = /^(?:改到?|換到?|排到?)?\s*(\d{1,2}[:：]?\d{2})\s*(?:改|換|排|給|是)?\s*[:：]?\s*([^\d:：].*)$/;
 
+// 改時間句子前面的客氣話：「請」「麻煩」「幫我」「把」「將」
+const RESCHED_POLITE_RE = /^(?:請|麻煩|那|可以)?(?:幫忙|幫我|幫)?(?:把|將)?/;
+// 「20:30的時間」「20:30 那組」：說的是一個時段
+const SLOT_FROM_RE = /^(\d{1,2}[:：]?\d{2})\s*(的時間|的時段|的人|時段|那組|那一組|那場|的場)?$/;
+// 「將20:30的時間改成19:30」：那個時段的人一起搬（還沒搶場前）；1～2 位直接搬，3 位以上先問搬哪幾位（韋伶 12-28 四個人不能一起搬）
+async function slotMove(env, fromText, toText, userId) {
+    const site = await loadSiteData();
+    const times = (site.times.length ? site.times : cfg().times).filter(t => t >= cfg().firstPlayerSlot);
+    const from = parseSlotTimes(fromText, times, true)[0], to = parseSlotTimes(toText, times, true)[0];
+    if (!from || !to || from === to) return null;
+    const state = await kvGetJson(env, noticeKey(taipeiToday()), null);
+    if (!state || !state.slots) return `還沒生通知，時段還沒排。要改誰就打「名字 改 ${to}」`;
+    const head = new Set([...(state.head || []), ...(state.multiHead || [])].map(cardOf));
+    const ids = (state.slots[from] || []).filter(id => !head.has(cardOf(id)));
+    const pl = id => site.players.find(p => cardOf(p.id) === cardOf(id));
+    const nm = id => shortName((pl(id) || {}).label || id);
+    if (!ids.length) return `${from} 現在沒有人，要搬誰？打「名字 改 ${to}」`;
+    if (ids.length > 2) return `${from} 有 ${ids.length} 位（${ids.map(nm).join('、')}），要搬哪幾位到 ${to}？打「名字 改 ${to}」，好幾位可以寫在一起，例如「${nm(ids[0])} ${nm(ids[1])} 改 ${to}」`;
+    const moves = ids.map(id => ({ player: pl(id) || { id, label: nm(id) }, target: to }));
+    return await rescheduleMoves(env, site, times, moves, { userId });
+}
+// 自己改時間之前先看：句子寫的是別人或某個時段，就不能搬說話的人（UC 12-30「將經絡改成20:00」搬成 Carol）
+// 回 'ask'（沒說誰去哪：問一句）、'other'（說的是別人：不搬自己）、null（說自己，照舊）
+function reschedNotSelf(raw, players, me) {
+    const t = normalizeClock(String(raw).normalize('NFKC')).replace(/\s+/g, '');
+    const m = t.match(/^(.*?)(改成|改到|改去|改|換到|換成|換去|換|調到|調成|調|移到|移)(.*)$/);
+    if (!m) return null;
+    const pre = m[1].replace(RESCHED_POLITE_RE, '').replace(/(的)?(時間|時段|那場|場|那組|那一組|的人)$/, '');
+    if (!pre) return new Set(t.match(/\d{1,2}[:：]\d{2}/g) || []).size >= 2 ? 'ask' : null;
+    if (/^\d{1,2}[:：]?\d{2}$/.test(pre)) return 'ask';
+    const low = pre.toLowerCase();
+    const hit = (players || []).filter(p => playerNameTokens(p).some(tk => tk.length >= 2 && low.includes(tk)));
+    if (hit.length) return hit.some(p => me && cardOf(p.id) === cardOf(me.playerId)) ? null : 'other';
+    return null;
+}
+const RESCHED_WHO_TEXT = '要把誰改到幾點？打「名字 改 19:30」就好，好幾位可以一行一個';
+
 async function maybeProxyReschedule(env, text, userId = null) {
     if (text.length > 150) return null;
     const segs = normalizeClock(text).split(/[，,；;。\n]+/).map(t => t.trim()).filter(Boolean);
     if (!segs.length || segs.length > 8) return null;
     const parsed = [];
+    let clearAsk = null; // 「將阿貓改成19:30」：寫明要搬別人但名單上找不到，回一句，不當聊天
     for (let seg of segs) {
         let strict = false;
         if (!PROXY_RESCHED_RE.test(seg)) {
@@ -9701,9 +9739,16 @@ async function maybeProxyReschedule(env, text, userId = null) {
         }
         const m = seg.length <= 40 && seg.match(PROXY_RESCHED_RE);
         if (!m) return null;
-        const rawAll = (m[1] || m[3]).replace(/[，,、\s]+$/, '').replace(/也$/, '');
+        let rawAll = (m[1] || m[3]).replace(/[，,、\s]+$/, '').replace(/也$/, '');
+        // 「將經絡改成20:00」「請把小明改到 19:30」「麻煩幫小明改 20:00」：前面的「將、把、請、幫、麻煩」不是名字（UC 12-30 搬錯成說話的人）
+        const polite = rawAll.match(RESCHED_POLITE_RE)[0];
+        if (polite && rawAll.length > polite.length) rawAll = rawAll.slice(polite.length).trim();
+        // 「將20:30的時間改成19:30」「把 20:30 那組改到 19:30」：搬那個時段的人（只寫一句時才算）
+        const slotFrom = rawAll.match(SLOT_FROM_RE);
+        if (slotFrom && (/[把將]/.test(polite) || slotFrom[2]) && segs.length === 1) return await slotMove(env, slotFrom[1], m[2] || m[4], userId);
         // 「我改 20:00」「這時間我不行」是自己改，交給 maybeReschedule
         if (!rawAll || /^(我|我要|我想|我可以|那我|這時間我|這個時間我|時間|時段)$/.test(rawAll) || rawAll.length > 30) return null;
+        if (/[把將]/.test(polite)) clearAsk = rawAll;
         // 名單鎖住後「19:30 沒了 改 20:30」：名字那段有時間，是在講電話，不是幫人改
         if (/\d{1,2}[:：]\d{2}|\d{3,4}/.test(rawAll) && pastBookingTime() && await env.BALL_KV.get(noticeKey(realToday()))) return null; // 明天那份試排也一樣不理
         parsed.push({ rawAll, timeText: m[2] || m[4], strict });
@@ -9722,6 +9767,7 @@ async function maybeProxyReschedule(env, text, userId = null) {
             const { matches, bySound } = groups.length === 1 ? whole : findPlayersByName(raw, site.players, py);
             if (matches.length > 1) { errors.push(`「${raw}」有 ${matches.length} 位：${matches.map(p => `${p.label}（${fullNameOf(p)}）`).join('、')}，請打中文名`); continue; }
             if (matches.length === 0) {
+                if (single && groups.length === 1 && clearAsk) return `名單上找不到「${raw}」，要搬誰？打「名字 改 ${timeText}」，名字照名單上的寫`;
                 if (strict || (single && groups.length === 1)) return null; // 對不到名字的多半是聊天或搶場回報
                 errors.push(`「${raw}」不在名單上`); continue;
             }
@@ -9919,6 +9965,11 @@ async function maybeReschedule(env, userId, raw) {
     const today = taipeiToday();
     const state = await kvGetJson(env, noticeKey(today), null);
     if (raw.length > 25) return null; // 長句多半是聊天，不當成改時間
+    {
+        const ns = reschedNotSelf(raw, (await loadSitePlayers().catch(() => [])) || [], (await kvGetJson(env, KV_MEMBERS, {}))[userId]);
+        if (ns === 'other') return null;
+        if (ns === 'ask') return RESCHED_WHO_TEXT;
+    }
     if (!state) return await selfRemember(env, userId, raw);
     const text = normalizeClock(raw); // 「8點可以」「7點半可以」也算時間（還沒生通知時本來就認得）
     const members = await kvGetJson(env, KV_MEMBERS, {});
